@@ -123,9 +123,9 @@ void ShapePanel::take(std::optional<ShapeNumbers> shape, const QString& why) {
     const bool areOthers =
         !m_shape || !shape || m_shape->id() != shape->id() || &m_shape->tool() != &shape->tool();
     const bool isPutOff = areOthers && m_shape && typed().isAny();
-    const bool isOtherKind = m_shape && shape && m_shape->id() == shape->id();
+    const doc::Id before = m_shape ? m_shape->id() : doc::Id();
     if (isPutOff)
-        m_waiting.put(m_shape->id(), typed());
+        m_waiting.put(before, typed());
     m_shape = std::move(shape);
     m_why = why;
     // Its numbers are only asked for again when the change was made or refused.
@@ -136,7 +136,7 @@ void ShapePanel::take(std::optional<ShapeNumbers> shape, const QString& why) {
         if (const auto waiting = m_waiting.take(m_shape->id(), *m_tool))
             putBack(*waiting, typed());
     if (isPutOff)
-        emit putOff(isOtherKind);
+        emit putOff(before);
 }
 
 bool ShapePanel::hasKeyboard() const {
@@ -303,7 +303,26 @@ QStringList ShapePanel::waitingWords() const {
 }
 
 bool ShapePanel::isAnyButWords() const {
-    return m_waiting.isAnyButWords() || (call() && typed().withoutWords().isAny());
+    if (m_waiting.isAnyButWords())
+        return true;
+    // What does not fit can still be worked on. Only what changes nothing does not count.
+    QString why;
+    return m_shape && typed().withoutWords().isAny() && (call(why) || !why.isEmpty());
+}
+
+QJsonArray ShapePanel::parts() const {
+    WaitingTyping all = m_waiting;
+    if (m_shape)
+        all.put(m_shape->id(), typed());
+    return all.parts();
+}
+
+bool ShapePanel::hasNewerWords() const {
+    if (!m_waiting.sent)
+        return false;
+    const ShapeNumbers& shape = m_waiting.sent->shape;
+    return (m_shape && m_shape->id() == shape.id() && isTextChanged()) ||
+           m_waiting.hasWords(shape.id(), shape.tool());
 }
 
 WaitingTyping ShapePanel::leave(bool isAll) {

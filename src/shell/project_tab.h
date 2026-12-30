@@ -195,6 +195,7 @@ private:
     const proto::ViewLayer* activeLayer() const; // or null, also while the host is asked to close
     QString whyNotDrawn() const;                 // empty if it can be
     void showDrawing();
+    void takeTool(const Tool& tool, bool isShapeGivenUp);
     void leaveTool();
     void placeText(bool isAlong); // at a point, or along a line
     void beginToCut();
@@ -282,6 +283,7 @@ private:
     bool closeShapePanel(bool isAllKept); // or only the words of the shape that it shows
     bool giveUpTyped();
     QString shapeWaits() const;
+    void sayPutOff(const doc::Id& shape);
     bool isWaitedFor() const;
     void stayOpen(const proto::RpcError& why);
     void stayOpen();

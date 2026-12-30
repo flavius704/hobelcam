@@ -84,6 +84,11 @@ bool WaitingTyping::isAnyButWords() const {
                                [](const auto& each) { return each.second.withoutWords().isAny(); });
 }
 
+bool WaitingTyping::hasWords(const doc::Id& shape, const DrawTool& tool) const {
+    const auto typed = m_typed.find({shape, &tool});
+    return typed != m_typed.end() && typed->second.hasWords();
+}
+
 QStringList WaitingTyping::words() const {
     QStringList all;
     for (const auto& [shape, typed] : m_typed)

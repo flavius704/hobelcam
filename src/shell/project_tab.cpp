@@ -1373,6 +1373,10 @@ Tool ProjectTab::tool() const {
 }
 
 void ProjectTab::useTool(const Tool& tool) {
+    takeTool(tool, false);
+}
+
+void ProjectTab::takeTool(const Tool& tool, bool isShapeGivenUp) {
     if (m_transformPanel && tool.kind == Tool::Kind::Transform)
         m_transformPanel->setFocusToFirst();
     if (m_shapePanel && tool.kind == Tool::Kind::Shape)
@@ -1381,10 +1385,9 @@ void ProjectTab::useTool(const Tool& tool) {
     if (tool.hasButtonOf(this->tool()) || (tool != Tool{} && !isReady()))
         return;
     if (m_shapePanel) {
-        // Who leaves the strip without a next tool is done with the shape in it. Its words are kept
-        // even so, as they can be long.
+        // Words are kept even so, as they can be long.
         QStringList told;
-        if (closeShapePanel(tool != Tool{}))
+        if (closeShapePanel(!isShapeGivenUp))
             told += tr("The changed text is kept for the text tool.");
         if (!m_typing.isEmpty())
             told += shapeWaits();
@@ -1760,13 +1763,10 @@ void ProjectTab::beginToChangeShape() {
     m_below->insertWidget(0, m_shapePanel);
     m_shapePanel->show(); // now, so that it can have the keyboard
     connect(m_shapePanel, &ShapePanel::asked, this, &ProjectTab::changeShape);
-    connect(m_shapePanel, &ShapePanel::escaped, this, [this] { useTool({}); });
-    connect(m_shapePanel, &ShapePanel::closed, this, [this] { useTool({}); });
-    connect(m_shapePanel, &ShapePanel::putOff, this, [this](bool isOtherKind) {
-        emit said(isOtherKind ? tr("What you had typed is about another kind of shape than this is "
-                                   "now. It is there again when Undo makes it the old one.")
-                              : shapeWaits());
-    });
+    // Only these two say that the person is done with the shape that the strip shows.
+    connect(m_shapePanel, &ShapePanel::escaped, this, [this] { takeTool({}, true); });
+    connect(m_shapePanel, &ShapePanel::closed, this, [this] { takeTool({}, true); });
+    connect(m_shapePanel, &ShapePanel::putOff, this, &ProjectTab::sayPutOff);
     m_goesToNumbers = true;
     showShape();
 }
@@ -1774,6 +1774,26 @@ void ProjectTab::beginToChangeShape() {
 QString ProjectTab::shapeWaits() const {
     return tr("What you have typed about the shape is not applied yet. It is there again when you "
               "select the shape with Change Shape.");
+}
+
+void ProjectTab::sayPutOff(const doc::Id& shape) {
+    if (m_canvas->selectedHere() == std::vector{shape}) {
+        emit said(tr("What you had typed is about another kind of shape than this is now. It is "
+                     "there again when Undo makes it the old one."));
+        return;
+    }
+    const auto isShape = [&](const proto::DrawablePtr& each) { return each->id == shape; };
+    const proto::ViewPtr view = m_client->view();
+    bool isThere = !view;
+    if (view)
+        for (const proto::ViewSheet& sheet : view->sheets)
+            for (const proto::ViewLayer& layer : sheet.layers)
+                isThere = isThere || std::ranges::any_of(layer.drawables, isShape);
+    // The view does not tell which of the two it is.
+    emit said(isThere ? shapeWaits()
+                      : shapeWaits() + u' ' +
+                            tr("If it is deleted, use Undo first. If it is in a group, ungroup it "
+                               "first."));
 }
 
 void ProjectTab::showShape() {
@@ -2773,7 +2793,7 @@ QString ProjectTab::halfDone() const {
     QStringList all;
     if (isText)
         all += tr("The text you have changed in %1 is not applied yet.").arg(nameOfFile());
-    if (isOfOthers || (!isText && m_shapePanel && m_shapePanel->call()))
+    if (isOfOthers || (!isText && isShapeTyped()))
         all += tr("What you have typed about a shape in %1 is not applied yet.").arg(nameOfFile());
     // It can wait beside something else, and then the person must hear of both.
     if (const QString other = halfDrawn(); !other.isEmpty())
@@ -2798,11 +2818,7 @@ QString ProjectTab::halfDrawn() const {
 
 QJsonArray ProjectTab::halfDoneParts() const {
     QJsonArray parts{m_unsentText, m_refusedTexts.size(), qint64(m_unplaced.size())};
-    if (const auto call = m_shapePanel ? m_shapePanel->call() : std::nullopt) {
-        parts.append(call->command);
-        parts.append(call->args);
-    }
-    parts.append((m_shapePanel ? m_shapePanel->waiting() : m_typing).parts());
+    parts.append(m_shapePanel ? m_shapePanel->parts() : m_typing.parts());
     if (const Drawing* drawing = m_canvas->drawing()) {
         parts.append(static_cast<int>(drawing->tool().shape));
         parts.append(drawing->lettering().text);
@@ -2855,7 +2871,11 @@ bool ProjectTab::closeShapePanel(bool isAllKept) {
     if (!m_shapePanel)
         return false;
     const QStringList words = m_shapePanel->waitingWords();
+    const bool areWordsOld = m_shapePanel->hasNewerWords();
     m_typing = m_shapePanel->leave(isAllKept);
+    // The newer ones are kept, and if these are refused, they would be kept beside them.
+    if (areWordsOld)
+        m_typing.sent->typed = m_typing.sent->typed.withoutWords();
     m_shapePanel->hide();
     m_shapePanel->disconnect(this);
     m_shapePanel->deleteLater();

@@ -8418,23 +8418,26 @@ private slots:
 
     // The corners do not fit, so it cannot be applied as it is, but it was typed all the same.
     void numberThatDoesNotFit_data() {
+        QTest::addColumn<QString>("typed");
         QTest::addColumn<bool>("isKilled");
-        QTest::newRow("closed") << false;
-        QTest::newRow("the host is killed") << true;
+        QTest::newRow("closed") << str("20") << false;
+        QTest::newRow("half typed") << str("7+") << false;
+        QTest::newRow("the host is killed") << str("20") << true;
     }
     void numberThatDoesNotFit() {
+        QFETCH(const QString, typed);
         QFETCH(const bool, isKilled);
         Workshop shop(1);
         const ShapeStrip strip{shop};
         action(shop.window, "Change Shape")->trigger();
         shop.click({10, 20});
         QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
-        strip.type("radius", "20");
+        strip.type("radius", qPrintable(typed));
         QVERIFY(!strip.canApply());
         QVERIFY(
             shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("i.hbl"))}})));
         QVERIFY(shop.settles());
-        QCOMPARE(strip.shows(), str("Rectangle width 50 height 30 radius 20"));
+        QCOMPARE(strip.shows(), str("Rectangle width 50 height 30 radius ") + typed);
         if (isKilled) {
             QVERIFY(killHost(shop.window.project(0)));
             QTest::qWait(200);
@@ -8469,6 +8472,20 @@ private slots:
         QVERIFY(shop.settles());
         QVERIFY2(!shop.messages.back().contains(str("kept for the text tool")),
                  qPrintable(shop.messages.back()));
+    }
+
+    // The number is not there again before the shape is.
+    void numberOfADeletedShape() {
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "7");
+        QVERIFY(shop.isDoneUnseen("arrange.delete", obj({{"objects", "v1"}})));
+        QVERIFY(strip.becomes("nothing"));
+        const QString told = shop.messages.join(u' ');
+        QVERIFY2(told.contains(str("If it is deleted, use Undo first.")), qPrintable(told));
     }
 
     // Turned into a path, it has no numbers any more, until Undo.

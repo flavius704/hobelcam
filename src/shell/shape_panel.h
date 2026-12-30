@@ -46,7 +46,11 @@ public:
     QStringList waitingWords() const;
     const WaitingTyping& waiting() const { return m_waiting; }
     // Numbers, a font and the like that are typed and not applied, about any shape.
+    // They need not be of a kind that can be applied.
     bool isAnyButWords() const;
+    QJsonArray parts() const; // all that is typed, to be compared
+    // The person has written on since the words were sent, about which the host has not answered.
+    bool hasNewerWords() const;
     void setWaiting(WaitingTyping waiting) { m_waiting = std::move(waiting); }
     // The strip is about to go. This is all but the words, with or without what is typed about the
     // shape that it shows.
@@ -58,7 +62,7 @@ signals:
     void closed();
     // Another shape is there, or the same one as another kind. What was typed waits until it is as
     // before.
-    void putOff(bool isOtherKind);
+    void putOff(const doc::Id& shape);
 
 protected:
     void keyPressEvent(QKeyEvent* event) override;

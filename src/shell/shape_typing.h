@@ -47,6 +47,7 @@ public:
 
     bool isEmpty() const { return m_typed.empty(); }
     bool isAnyButWords() const;
+    bool hasWords(const doc::Id& shape, const DrawTool& tool) const;
     QStringList words() const;
     QStringList takeWords();  // The rest stays.
     QJsonArray parts() const; // all of it, to be compared
