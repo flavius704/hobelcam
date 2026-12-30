@@ -88,6 +88,7 @@ private slots:
     void signBeforeAccent();
     void readFromTheRight_data();
     void readFromTheRight();
+    void signBehindTurnedAccent();
     void signBehindWideAccent_data();
     void signBehindWideAccent();
     void copiesOnOnePlace();
@@ -283,6 +284,18 @@ void ReviewAnchors::readFromTheRight() {
         QVERIFY2(std::abs(found.low - low) < 1.5 && std::abs(found.high - high) < 1.5,
                  qPrintable(QStringLiteral("%1 to %2").arg(found.low).arg(found.high)));
     }
+}
+
+// The letter comes last in this group, and neither end of it is an accent.
+void ReviewAnchors::signBehindTurnedAccent() {
+    if (!QFontDatabase::families().contains(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    doc::TextShape shape = onLine(QStringLiteral("\u202Ex\u0301\u034F"), 0.0);
+    shape.em = 2048.0;
+    const Heights found = heightsOf(text::outlineOf(shape));
+    QEXPECT_FAIL("", "The way from the letter to its accents is guessed wrongly (M1-114)",
+                 Continue);
+    QVERIFY2(std::abs(found.high - 1638) < 1.5, qPrintable(QString::number(found.high)));
 }
 
 // A sign can stand between a letter and an accent with an advance of its own, where the direction
