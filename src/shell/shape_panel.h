@@ -49,8 +49,9 @@ public:
     // They need not be of a kind that can be applied.
     bool isAnyButWords() const;
     QJsonArray parts() const; // all that is typed, to be compared
-    // The person has written on since the words were sent, about which the host has not answered.
-    bool hasNewerWords() const;
+    // The words on their way to the host are also in what was written since, so that nothing is
+    // lost without them.
+    bool areSentWordsKept() const;
     void setWaiting(WaitingTyping waiting) { m_waiting = std::move(waiting); }
     // The strip is about to go. This is all but the words, with or without what is typed about the
     // shape that it shows.

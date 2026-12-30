@@ -397,7 +397,7 @@ void ProjectTab::start(proto::Mode mode) {
                 }
             }
             if (!isInFields && !(m_shapePanel ? m_shapePanel->waiting() : m_typing).isEmpty())
-                kept += u' ' + shapeWaits();
+                kept += u' ' + shapeWaits(false);
         }
         leaveOut();
         sayRefused(message + kept);
@@ -1387,10 +1387,12 @@ void ProjectTab::takeTool(const Tool& tool, bool isShapeGivenUp) {
     if (m_shapePanel) {
         // Words are kept even so, as they can be long.
         QStringList told;
+        // About the others the strip has not heard since what became of them.
+        const bool isOnlyShown = m_shapePanel->waiting().isEmpty();
         if (closeShapePanel(!isShapeGivenUp))
             told += tr("The changed text is kept for the text tool.");
         if (!m_typing.isEmpty())
-            told += shapeWaits();
+            told += shapeWaits(isOnlyShown);
         if (!told.isEmpty())
             emit said(told.join(u' '));
     }
@@ -1771,15 +1773,20 @@ void ProjectTab::beginToChangeShape() {
     showShape();
 }
 
-QString ProjectTab::shapeWaits() const {
-    return tr("What you have typed about the shape is not applied yet. It is there again when you "
-              "select the shape with Change Shape.");
+QString ProjectTab::shapeWaits(bool isSureToBeThere) const {
+    const QString waits = tr("What you have typed about the shape is not applied yet. It is there "
+                             "again when you select the shape with Change Shape.");
+    // The view does not tell which of these it is.
+    return isSureToBeThere ? waits
+                           : waits + u' ' +
+                                 tr("If it is deleted or of another kind now, use Undo or Redo "
+                                    "first. If it is in a group, ungroup it first.");
 }
 
 void ProjectTab::sayPutOff(const doc::Id& shape) {
     if (m_canvas->selectedHere() == std::vector{shape}) {
         emit said(tr("What you had typed is about another kind of shape than this is now. It is "
-                     "there again when Undo makes it the old one."));
+                     "there again when Undo or Redo makes it the old one."));
         return;
     }
     const auto isShape = [&](const proto::DrawablePtr& each) { return each->id == shape; };
@@ -1789,11 +1796,7 @@ void ProjectTab::sayPutOff(const doc::Id& shape) {
         for (const proto::ViewSheet& sheet : view->sheets)
             for (const proto::ViewLayer& layer : sheet.layers)
                 isThere = isThere || std::ranges::any_of(layer.drawables, isShape);
-    // The view does not tell which of the two it is.
-    emit said(isThere ? shapeWaits()
-                      : shapeWaits() + u' ' +
-                            tr("If it is deleted, use Undo first. If it is in a group, ungroup it "
-                               "first."));
+    emit said(shapeWaits(isThere));
 }
 
 void ProjectTab::showShape() {
@@ -2870,11 +2873,12 @@ bool ProjectTab::isShapeTyped() const {
 bool ProjectTab::closeShapePanel(bool isAllKept) {
     if (!m_shapePanel)
         return false;
-    const QStringList words = m_shapePanel->waitingWords();
-    const bool areWordsOld = m_shapePanel->hasNewerWords();
+    QStringList words = m_shapePanel->waitingWords();
+    words.removeIf([](const QString& each) { return each.trimmed().isEmpty(); });
+    const bool areSentKept = m_shapePanel->areSentWordsKept();
     m_typing = m_shapePanel->leave(isAllKept);
-    // The newer ones are kept, and if these are refused, they would be kept beside them.
-    if (areWordsOld)
+    // If they are refused, they would be kept once more beside the newer ones.
+    if (areSentKept)
         m_typing.sent->typed = m_typing.sent->typed.withoutWords();
     m_shapePanel->hide();
     m_shapePanel->disconnect(this);

@@ -13,7 +13,7 @@ ShapeTyping merged(const ShapeTyping& before, const ShapeTyping& since) {
         if (since.lines[i])
             all.lines[i] = since.lines[i];
     if (all.text && since.text) {
-        const bool isFontTouched = putTouched(*since.text, all.text->now);
+        const bool isFontTouched = putTouched(*laterThan(before, since).text, all.text->now);
         all.text->isFontChosen = all.text->isFontChosen || (isFontTouched && !all.text->hasFont);
     }
     return all;
@@ -61,6 +61,11 @@ ShapeTyping ShapeTyping::withoutWords() const {
     return rest;
 }
 
+ShapeTyping laterThan(const ShapeTyping& before, const ShapeTyping& since) {
+    const bool isBlank = since.text && since.text->now.text.trimmed().isEmpty();
+    return isBlank && before.hasWords() ? since.withoutWords() : since;
+}
+
 void WaitingTyping::put(const doc::Id& shape, const ShapeTyping& typed) {
     if (typed.isAny())
         m_typed[{shape, typed.tool}] = typed;
@@ -84,9 +89,10 @@ bool WaitingTyping::isAnyButWords() const {
                                [](const auto& each) { return each.second.withoutWords().isAny(); });
 }
 
-bool WaitingTyping::hasWords(const doc::Id& shape, const DrawTool& tool) const {
+QString WaitingTyping::words(const doc::Id& shape, const DrawTool& tool) const {
     const auto typed = m_typed.find({shape, &tool});
-    return typed != m_typed.end() && typed->second.hasWords();
+    return typed != m_typed.end() && typed->second.hasWords() ? typed->second.text->now.text
+                                                              : QString();
 }
 
 QStringList WaitingTyping::words() const {

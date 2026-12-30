@@ -25,6 +25,10 @@ struct ShapeTyping {
 };
 
 bool isSameFont(const Lettering& one, const Lettering& other);
+// What was typed since, without its words if they are blank and older ones wait. An empty box is no
+// text that could take their place.
+ShapeTyping laterThan(const ShapeTyping& before, const ShapeTyping& since);
+
 // The parts of a text that the person has touched. Says whether the font is one of them.
 bool putTouched(const ShapeNumbers::Rewritten& written, Lettering& into);
 
@@ -47,7 +51,7 @@ public:
 
     bool isEmpty() const { return m_typed.empty(); }
     bool isAnyButWords() const;
-    bool hasWords(const doc::Id& shape, const DrawTool& tool) const;
+    QString words(const doc::Id& shape, const DrawTool& tool) const; // empty if not written anew
     QStringList words() const;
     QStringList takeWords();  // The rest stays.
     QJsonArray parts() const; // all of it, to be compared

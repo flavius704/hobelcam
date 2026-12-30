@@ -317,12 +317,14 @@ QJsonArray ShapePanel::parts() const {
     return all.parts();
 }
 
-bool ShapePanel::hasNewerWords() const {
-    if (!m_waiting.sent)
+bool ShapePanel::areSentWordsKept() const {
+    if (!m_waiting.sent || !m_waiting.sent->typed.hasWords())
         return false;
     const ShapeNumbers& shape = m_waiting.sent->shape;
-    return (m_shape && m_shape->id() == shape.id() && isTextChanged()) ||
-           m_waiting.hasWords(shape.id(), shape.tool());
+    const QString words = m_waiting.sent->typed.text->now.text.trimmed();
+    return (m_shape && m_shape->id() == shape.id() && isTextChanged() &&
+            this->words().contains(words)) ||
+           m_waiting.words(shape.id(), shape.tool()).contains(words);
 }
 
 WaitingTyping ShapePanel::leave(bool isAll) {
@@ -380,7 +382,8 @@ void ShapePanel::putBack(const ShapeTyping& before, const ShapeTyping& since) {
         // Only what was touched. The rest may be older than what somebody else made of the text.
         Lettering again = m_written->shown;
         const bool wasFontTouched = putTouched(*before.text, again);
-        const bool isFontTouched = putTouched(*since.text, again) || wasFontTouched;
+        const bool isFontTouched =
+            putTouched(*laterThan(before, since).text, again) || wasFontTouched;
         if (again != m_written->shown)
             m_lettering->showAgain(again);
         // If the font of the text is missing, the box may show the chosen one in its place anyway.

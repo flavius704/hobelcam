@@ -282,7 +282,7 @@ private:
     bool isShapeTyped() const;
     bool closeShapePanel(bool isAllKept); // or only the words of the shape that it shows
     bool giveUpTyped();
-    QString shapeWaits() const;
+    QString shapeWaits(bool isSureToBeThere) const;
     void sayPutOff(const doc::Id& shape);
     bool isWaitedFor() const;
     void stayOpen(const proto::RpcError& why);

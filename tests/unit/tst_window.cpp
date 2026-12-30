@@ -8491,7 +8491,8 @@ private slots:
         QVERIFY(shop.isDoneUnseen("arrange.delete", obj({{"objects", "v1"}})));
         QVERIFY(strip.becomes("nothing"));
         const QString told = shop.messages.join(u' ');
-        QVERIFY2(told.contains(str("If it is deleted, use Undo first.")), qPrintable(told));
+        QVERIFY2(told.contains(str("If it is deleted or of another kind now, use Undo")),
+                 qPrintable(told));
     }
 
     // Turned into a path, it has no numbers any more, until Undo.
