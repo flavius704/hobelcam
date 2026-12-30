@@ -249,6 +249,11 @@ target_compile_definitions(tst_hbl_write PRIVATE
   HOBEL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
 hobel_test(review_held_open SOURCES unit/review_held_open.cpp unit/doc_samples.h
     DEPENDS hobel_hobel)
+hobel_test(review_small_repairs SOURCES unit/review_small_repairs.cpp unit/doc_samples.h
+    DEPENDS hobel_hobel)
+target_compile_definitions(review_small_repairs PRIVATE
+  HOBEL_STUB_HOST="$<TARGET_FILE:stub_host>")
+add_dependencies(review_small_repairs stub_host)
 hobel_test(review_hbl_write SOURCES unit/review_hbl_write.cpp unit/doc_samples.h
     DEPENDS hobel_io)
 hobel_test(review_text_align SOURCES unit/review_text_align.cpp unit/doc_samples.h
