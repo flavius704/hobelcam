@@ -579,6 +579,9 @@ private slots:
                 << QByteArray("D:P(A;;FA;;;OW)(A;;FA;;;BA)(A;;FR;;;WD)") << isByLink;
             QTest::addRow("refused to guests, %s", how)
                 << QByteArray("D:(D;;FA;;;BG)(A;ID;FA;;;OW)(A;ID;FA;;;BA)") << isByLink;
+            // As the system's own window sets them: the others go on following the folder.
+            QTest::addRow("refused to guests, others follow, %s", how)
+                << QByteArray("D:ARAI(D;;FA;;;BG)(A;ID;FA;;;OW)(A;ID;FA;;;BA)") << isByLink;
         }
     }
     void ownRights() {
@@ -702,6 +705,22 @@ private slots:
             QCOMPARE(listOfFile(path()), list(isRefused ? others : 6));
         else
             QCOMPARE(listOfFile(path()), QByteArray());
+    }
+
+    // By the reviewer of M1-120: the list of the file names somebody whom the sandbox does not
+    // know, so the system refuses it. The one that the folder gives must not stay in its place.
+    void listOfTheFolderWhereItsOwnIsRefused() {
+        const uid_t stranger = ::geteuid() + 1;
+        const uid_t notOnTheList = ::geteuid() + 2;
+        if (!setList(path(), kAccessList, listOf(6, 6, 4, 6, 0, stranger)) ||
+            !setList(m_dir->path(), "system.posix_acl_default",
+                     listOf(7, 6, 6, 7, 0, notOnTheList)))
+            QSKIP("This disk has no access lists.");
+        if (!savesWithoutOtherGroups(path()))
+            QSKIP("This user may not give up its groups.");
+        QCOMPARE(bytesOf(path()), "new");
+        QCOMPARE(listOfFile(path()), QByteArray());
+        QCOMPARE(modeOf(path()), 0640U);
     }
 #endif
 
