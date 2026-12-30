@@ -242,6 +242,9 @@ hobel_test(review_m2_readers
     SOURCES unit/review_m2_readers.cpp support/imported_text.h DEPENDS hobel_io
     PARTS 2)
 hobel_test(review_m2_repairs SOURCES unit/review_m2_repairs.cpp DEPENDS hobel_io PARTS 7)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux") # only there the highest use of memory can be reset
+    hobel_test(review_peak_memory SOURCES unit/review_peak_memory.cpp DEPENDS hobel_geom)
+endif()
 hobel_test(tst_svg_write SOURCES unit/tst_svg_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_dxf_write SOURCES unit/tst_dxf_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(review_writers SOURCES unit/review_writers.cpp unit/doc_samples.h DEPENDS hobel_io)

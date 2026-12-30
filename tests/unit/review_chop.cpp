@@ -18,10 +18,10 @@
 #include "geom/chop.h"
 #include "geom/tolerance.h"
 #include "geom/transform.h"
+#include "support/peak_memory.h"
 #include "support/test_parts.h"
 
 #include <QElapsedTimer>
-#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QTest>
@@ -1595,17 +1595,13 @@ void ReviewChop::time() {
             }
             drawn.push_back(polyline(ring, true));
         }
+    const hobel::test::PeakFromNow before;
     QElapsedTimer clock;
     clock.start();
     const auto result =
         chopLines(drawn, {{0, 0}, {width, height}}, std::nullopt, {lines, lines, clearance});
-    QFile status(str("/proc/self/status"));
-    QByteArray peak;
-    if (status.open(QIODevice::ReadOnly))
-        for (const QByteArray& line : status.readAll().split('\n'))
-            if (line.startsWith("VmHWM"))
-                peak = line.simplified();
-    qInfo("%lld ms, %s, %d interrupted", static_cast<long long>(clock.elapsed()), peak.constData(),
+    qInfo("%lld ms, %lld MiB more, %d interrupted", static_cast<long long>(clock.elapsed()),
+          static_cast<long long>(hobel::test::peakMemory() - before),
           int(std::ranges::count_if(result, &ChopLine::isInterrupted)));
 }
 

@@ -191,7 +191,7 @@ private slots:
                                        {2, "<</Type/Pages/Kids[3 0 R]>>"},
                                        {3, "<</Type/Page/Contents 4 0 R>>"},
                                        {4, streamOf(content)}});
-        const qint64 before = peakFromNow();
+        const PeakFromNow before;
         const Imported drawing = readPdf(file, {});
         QVERIFY(!drawing.error);
         QCOMPARE(drawing.layers.size(), 1U);
