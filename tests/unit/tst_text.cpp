@@ -641,7 +641,6 @@ void TestText::lettersAreUnits() {
             geom::tol::kSamePoint);
 }
 
-// Left and right are positions, and a number inside Hebrew reads from left to right.
 void TestText::accentsBehindSigns_data() {
     QTest::addColumn<QString>("plain");
     QTest::addColumn<QString>("parted");
@@ -685,6 +684,7 @@ void TestText::accentsBehindSigns() {
     QVERIFY(text::outlineOf(shape));
 }
 
+// Left and right are positions, and a number inside Hebrew reads from left to right.
 void TestText::rightToLeft() {
     if (!installed(kDejaVu))
         QSKIP("DejaVu Sans is not installed");

@@ -49,6 +49,7 @@ private:
     qsizetype covered(qsizetype coverage, quint32 glyph) const;
     Anchor anchor(qsizetype at) const;
     bool isAccent(quint32 glyph) const;
+    bool isLetter(quint32 glyph) const;
     std::vector<Anchor> anchorsOf(const Subtable& table, quint32 glyph, qsizetype kind) const;
 
     QByteArray m_gpos;

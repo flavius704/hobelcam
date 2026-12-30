@@ -271,6 +271,9 @@ void ReviewAnchors::readFromTheRight_data() {
     QTest::newRow("alef, dagesh, patah") << QStringLiteral("\u05D0\u05BC\u05B7") << -350 << 1120;
     QTest::newRow("alef, a sign that nobody sees, dagesh")
         << QStringLiteral("\u05D0\u200C\u05BC") << 0 << 1120;
+    // Forced to be read from the left. The sign stands at one end, as the letter would.
+    QTest::newRow("bet, dagesh, from the left, a sign")
+        << QStringLiteral("\u202D\u05D1\u05BC\u034F\u202C") << 0 << 1120;
 }
 
 void ReviewAnchors::readFromTheRight() {
@@ -296,10 +299,6 @@ void ReviewAnchors::signBehindTurnedAccent() {
     doc::TextShape shape = onLine(QStringLiteral("\u202Ex\u0301\u034F"), 0.0);
     shape.em = 2048.0;
     const Heights found = heightsOf(text::outlineOf(shape));
-#ifndef Q_OS_WIN // The reader of Windows puts these accents right by itself.
-    QEXPECT_FAIL("", "The way from the letter to its accents is guessed wrongly (M1-114)",
-                 Continue);
-#endif
     QVERIFY2(std::abs(found.high - 1638) < 1.5, qPrintable(QString::number(found.high)));
 }
 

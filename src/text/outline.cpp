@@ -614,7 +614,7 @@ public:
         });
         double end = 0.0;
         for (const Place& place : all) {
-            // Signs that nobody sees can stand within letters that move as one.
+            // Those without a width can stand within letters that move as one.
             if (place.advance == 0.0 && place.left < end)
                 continue;
             if (std::abs(place.left - end) >= kUnit)
