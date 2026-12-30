@@ -8,11 +8,14 @@
 
 #include <QCoreApplication>
 #include <QHBoxLayout>
+#include <QJsonArray>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QPushButton>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <tuple>
 #include <utility>
 
 namespace hobel::shell {
@@ -116,15 +119,61 @@ void ShapePanel::add(const PathField& field, QBoxLayout& row) {
 }
 
 void ShapePanel::take(std::optional<ShapeNumbers> shape, const QString& why) {
-    const bool areOthers = !m_shape || !shape || m_shape->id() != shape->id();
+    // It is another one as well if somebody has made something else of it.
+    const bool areOthers =
+        !m_shape || !shape || m_shape->id() != shape->id() || &m_shape->tool() != &shape->tool();
+    const bool isPutOff = areOthers && m_shape && typed().isAny();
+    const doc::Id before = m_shape ? m_shape->id() : doc::Id();
+    if (isPutOff)
+        m_waiting.put(before, typed());
     m_shape = std::move(shape);
     m_why = why;
-    m_before.reset();
+    // Its numbers are only asked for again when the change was made or refused.
+    if (m_shape && m_waiting.sent && m_waiting.sent->shape.id() == m_shape->id())
+        m_waiting.sent.reset();
     showNumbers(areOthers);
+    if (areOthers && m_shape)
+        if (const auto waiting = m_waiting.take(m_shape->id(), *m_tool))
+            putBack(*waiting, typed());
+    if (isPutOff)
+        emit putOff(before);
 }
 
 bool ShapePanel::hasKeyboard() const {
     return m_fields && m_fields->isAncestorOf(window()->focusWidget());
+}
+
+// The person is changing a part of the text. What they have not touched shows what the text has
+// now, or it would count as their change after a refusal, and undo what somebody else did.
+void ShapePanel::followOthers() {
+    const Lettering text = *m_shape->lettering();
+    const Lettering before = m_lettering->lettering();
+    Lettering& shown = m_written->shown;
+    const bool isFontTheirs = !m_written->isFontChosen && isSameFont(before, shown);
+    if (before.text == shown.text)
+        m_lettering->showText(text.text);
+    if (before.align == shown.align)
+        m_lettering->showAlign(text.align);
+    if (before.side == shown.side)
+        m_lettering->showSide(text.side);
+    // Not each time, as the person may be typing the name of another one.
+    if (isFontTheirs &&
+        (!isSameFont(text, m_followed) || (!m_written->hasFont && m_lettering->hasFont(text))))
+        m_written->hasFont = m_lettering->showFont(text);
+    const Lettering now = m_lettering->lettering();
+    if (before.text == shown.text)
+        shown.text = now.text;
+    if (before.align == shown.align)
+        shown.align = now.align;
+    if (before.side == shown.side)
+        shown.side = now.side;
+    if (isFontTheirs) {
+        shown.family = now.family;
+        shown.style = now.style;
+        shown.weight = now.weight;
+        shown.isItalic = now.isItalic;
+        m_followed = text;
+    }
 }
 
 void ShapePanel::showNumbers(bool areOthers) {
@@ -137,12 +186,11 @@ void ShapePanel::showNumbers(bool areOthers) {
     if (m_fields)
         m_fields->setEnabled(m_shape.has_value());
     for (std::size_t i = 0; i < m_lines.size(); ++i) {
-        const auto value = m_shape ? m_shape->numbers()[i].value : std::nullopt;
         NumberLine& line = *m_lines[i];
-        line.setEnabled(value.has_value());
+        line.setEnabled(m_shape && m_shape->numbers()[i].value);
         // What a person is typing stays as it is, for example a comma with nothing after it.
         if (areOthers || !line.isUndoAvailable())
-            line.showText(value ? numberText(roundedTo(*value, kShownPerMm) + 0.0) : QString());
+            line.showText(numberOf(i));
     }
     if (m_lettering && !m_shape) {
         m_lettering->showText({});
@@ -152,26 +200,20 @@ void ShapePanel::showNumbers(bool areOthers) {
                 (!m_written->isFontChosen && m_lettering->lettering() == m_written->shown))) {
         const bool hasFont = m_lettering->show(*m_shape->lettering());
         m_written = {m_lettering->lettering(), {}, hasFont};
-    } else if (m_lettering && !m_written->hasFont && m_lettering->hasFont(*m_shape->lettering())) {
-        // Somebody else gave the text a font that is installed. It stays, unless the person has
-        // chosen another one here.
-        const Lettering now = m_lettering->lettering();
-        Lettering& shown = m_written->shown;
-        if (!m_written->isFontChosen && now.family == shown.family && now.style == shown.style) {
-            m_lettering->showFont(*m_shape->lettering());
-            const Lettering font = m_lettering->lettering();
-            shown.family = font.family;
-            shown.style = font.style;
-            shown.weight = font.weight;
-            shown.isItalic = font.isItalic;
-            m_written->hasFont = true;
-        }
+        m_followed = *m_shape->lettering();
+    } else if (m_lettering) {
+        followOthers();
     }
     m_isFontHere = m_lettering && m_shape && m_lettering->hasFont(*m_shape->lettering());
     look();
     // The field that had it may be gone or off, and then it would be at a button.
     if (hadKeyboard && !hasKeyboard())
         setFocusToFirst();
+}
+
+QString ShapePanel::numberOf(std::size_t field) const {
+    const auto value = m_shape ? m_shape->numbers()[field].value : std::nullopt;
+    return value ? numberText(roundedTo(*value, kShownPerMm) + 0.0) : QString();
 }
 
 void ShapePanel::setFocusToFirst() {
@@ -194,23 +236,34 @@ std::optional<ShapeNumbers::Call> ShapePanel::call() const {
 std::optional<ShapeNumbers::Call> ShapePanel::call(QString& why) const {
     if (!m_shape)
         return std::nullopt;
-    std::vector<std::optional<double>> typed;
+    std::vector<std::optional<double>> numbers;
     for (std::size_t i = 0; i < m_lines.size(); ++i) {
-        typed.emplace_back();
+        numbers.emplace_back();
         // What was typed and taken back again was not typed.
         if (!m_lines[i]->isUndoAvailable())
             continue;
-        typed.back() = readNumber(m_lines[i]->text());
-        if (!typed.back()) {
+        numbers.back() = readNumber(m_lines[i]->text());
+        if (!numbers.back()) {
             const PathField& field = *m_shape->numbers()[i].field;
             why = toolText(field.label) + u' ' + whatItNeeds(field);
             return std::nullopt;
         }
     }
-    auto rewritten = m_written;
-    if (rewritten)
-        rewritten->now = m_lettering->lettering();
-    return m_shape->call(typed, rewritten, why);
+    return m_shape->call(numbers, typed().text, why);
+}
+
+ShapeTyping ShapePanel::typed() const {
+    ShapeTyping all{m_tool, {}, m_written};
+    for (std::size_t i = 0; i < m_lines.size(); ++i) {
+        const QString now = m_lines[i]->text();
+        // Typed over with the number that it had anyway.
+        const bool isSame = readNumber(now) && readNumber(now) == readNumber(numberOf(i));
+        all.lines.push_back(m_lines[i]->isUndoAvailable() && !isSame ? std::optional(now)
+                                                                     : std::nullopt);
+    }
+    if (all.text)
+        all.text->now = m_lettering->lettering();
+    return all;
 }
 
 bool ShapePanel::isTextChanged() const {
@@ -242,40 +295,101 @@ void ShapePanel::look() {
     m_hint->setText(why);
 }
 
-void ShapePanel::follow(const ShapeNumbers::Call& call) {
-    Before before{*m_shape, {}, {}};
-    for (const NumberLine* line : m_lines)
-        before.typed.push_back(line->isUndoAvailable() ? std::optional(line->text())
-                                                       : std::nullopt);
-    if (m_written && (m_written->isFontChosen || m_lettering->lettering() != m_written->shown))
-        before.lettering = m_lettering->lettering();
-    // One that was typed is chosen by now. If the font of the text is missing, the box has nothing
-    // else to show after a refusal, and it would no longer count as a change.
-    before.isFontChosen = m_written && (m_written->isFontChosen ||
-                                        (before.lettering && !m_written->hasFont &&
-                                         before.lettering->family != m_written->shown.family));
-    m_shape = m_shape->after(call);
-    showNumbers(true);
-    m_before = std::move(before);
+QStringList ShapePanel::waitingWords() const {
+    QStringList all;
+    if (isTextChanged())
+        all += words();
+    return all + m_waiting.words();
 }
 
-void ShapePanel::takeBack() {
-    if (!m_before)
-        return;
-    const Before before = *std::exchange(m_before, std::nullopt);
+bool ShapePanel::isAnyButWords() const {
+    if (m_waiting.isAnyButWords())
+        return true;
+    // What does not fit can still be worked on. Only what changes nothing does not count.
+    QString why;
+    return m_shape && typed().withoutWords().isAny() && (call(why) || !why.isEmpty());
+}
+
+QJsonArray ShapePanel::parts() const {
+    WaitingTyping all = m_waiting;
+    if (m_shape)
+        all.put(m_shape->id(), typed());
+    return all.parts();
+}
+
+bool ShapePanel::areSentWordsKept() const {
+    if (!m_waiting.sent || !m_waiting.sent->typed.hasWords())
+        return false;
+    const ShapeNumbers& shape = m_waiting.sent->shape;
+    const QString words = m_waiting.sent->typed.text->now.text.trimmed();
+    return (m_shape && m_shape->id() == shape.id() && isTextChanged() &&
+            this->words().contains(words)) ||
+           m_waiting.words(shape.id(), shape.tool()).contains(words);
+}
+
+WaitingTyping ShapePanel::leave(bool isAll) {
+    if (m_shape && isAll)
+        m_waiting.put(m_shape->id(), typed());
+    m_shape.reset();
+    m_waiting.takeWords();
+    return std::exchange(m_waiting, {});
+}
+
+void ShapePanel::follow(const ShapeNumbers::Call& call) {
+    WaitingTyping::Sent sent{*m_shape, typed()};
+    m_shape = m_shape->after(call);
+    showNumbers(true);
+    m_waiting.sent = std::move(sent);
+}
+
+bool ShapePanel::takeBack() {
+    if (!m_waiting.sent)
+        return false;
+    const DrawTool& tool = m_waiting.sent->shape.tool();
+    if (!m_shape || m_shape->id() != m_waiting.sent->shape.id() || &m_shape->tool() != &tool) {
+        m_waiting.takeBack();
+        return false;
+    }
+    const WaitingTyping::Sent before = *std::exchange(m_waiting.sent, std::nullopt);
+    // The person may have gone on before the refusal was here.
+    const ShapeTyping since = typed();
+    std::vector<int> places;
+    for (const NumberLine* line : m_lines)
+        places.push_back(line->cursorPosition());
+    const int place = m_lettering ? m_lettering->place() : 0;
     m_shape = before.shape;
     showNumbers(true);
+    putBack(before.typed, since);
+    for (std::size_t i = 0; i < m_lines.size(); ++i)
+        if (since.lines[i])
+            m_lines[i]->setCursorPosition(places[i]);
+    if (m_lettering && since.text && words() == since.text->now.text)
+        m_lettering->setPlace(place);
+    return true;
+}
+
+// The fields show the shape, and `since` is newer than `before`.
+void ShapePanel::putBack(const ShapeTyping& before, const ShapeTyping& since) {
     for (std::size_t i = 0; i < m_lines.size(); ++i) {
-        if (!before.typed[i])
+        const auto& again = since.lines[i] ? since.lines[i] : before.lines[i];
+        if (!again)
             continue;
         // As if by hand, so that it counts as typed.
         m_lines[i]->selectAll();
-        m_lines[i]->insert(*before.typed[i]);
+        m_lines[i]->insert(*again);
     }
-    if (before.lettering)
-        m_lettering->showAgain(*before.lettering);
-    if (m_written)
-        m_written->isFontChosen = before.isFontChosen;
+    if (m_written && before.text && since.text) {
+        // Only what was touched. The rest may be older than what somebody else made of the text.
+        Lettering again = m_written->shown;
+        const bool wasFontTouched = putTouched(*before.text, again);
+        const bool isFontTouched =
+            putTouched(*laterThan(before, since).text, again) || wasFontTouched;
+        if (again != m_written->shown)
+            m_lettering->showAgain(again);
+        // If the font of the text is missing, the box may show the chosen one in its place anyway.
+        // Then nothing else says that it was chosen.
+        m_written->isFontChosen = isFontTouched && !m_written->hasFont;
+    }
     look();
 }
 

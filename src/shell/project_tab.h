@@ -195,6 +195,7 @@ private:
     const proto::ViewLayer* activeLayer() const; // or null, also while the host is asked to close
     QString whyNotDrawn() const;                 // empty if it can be
     void showDrawing();
+    void takeTool(const Tool& tool, bool isShapeGivenUp);
     void leaveTool();
     void placeText(bool isAlong); // at a point, or along a line
     void beginToCut();
@@ -273,11 +274,16 @@ private:
     void closeInTurn();         // or not yet
     // What the person has begun and the project knows nothing of, in words, or nothing.
     QString halfDone() const;
+    QString halfDrawn() const; // the part of it that is not about a shape in the project
     // All that halfDone() is about, to see whether something has come to it.
     QJsonArray halfDoneParts() const;
     // Asks whether to close without it, and then does `next`. False if there is nothing to ask.
     bool askAboutHalfDone(std::function<void()> next);
-    void keepShapeText(); // that is changed and not applied, when its shape is about to go
+    bool isShapeTyped() const;
+    bool closeShapePanel(bool isAllKept); // or only the words of the shape that it shows
+    bool giveUpTyped();
+    QString shapeWaits(bool isSureToBeThere) const;
+    void sayPutOff(const doc::Id& shape);
     bool isWaitedFor() const;
     void stayOpen(const proto::RpcError& why);
     void stayOpen();
@@ -355,6 +361,8 @@ private:
     std::vector<Drawing> m_unplaced;
     bool m_isMissing = false; // one of those that cannot be shown again
     QStringList m_lostWords;  // of shapes that were to be changed and were not
+    bool m_isShapeLost = false; // The change from the strip was not carried out.
+    WaitingTyping m_typing;     // while the strip is closed
     // What the host was asked about last for a text along a line, and in what view. Only it knows
     // what is a group.
     struct AskedLine {

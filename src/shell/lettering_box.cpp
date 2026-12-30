@@ -226,13 +226,21 @@ void LetteringBox::showText(const QString& text) {
     m_text->moveCursor(QTextCursor::End);
 }
 
+void LetteringBox::showAlign(doc::TextAlign align) {
+    m_align->setCurrentIndex(std::max(0, m_align->findData(doc::alignName(align))));
+}
+
+void LetteringBox::showSide(doc::CurveSide side) {
+    if (m_side)
+        m_side->setCurrentIndex(std::max(0, m_side->findData(doc::sideName(side))));
+}
+
 bool LetteringBox::show(const Lettering& lettering) {
     const QSignalBlocker blocker(this);
     showText(lettering.text);
     m_text->document()->clearUndoRedoStacks();
-    m_align->setCurrentIndex(std::max(0, m_align->findData(doc::alignName(lettering.align))));
-    if (m_side)
-        m_side->setCurrentIndex(std::max(0, m_side->findData(doc::sideName(lettering.side))));
+    showAlign(lettering.align);
+    showSide(lettering.side);
     return showFont(lettering);
 }
 
@@ -286,6 +294,16 @@ void LetteringBox::showAgain(const Lettering& lettering) {
 
 void LetteringBox::setFocusToText() {
     m_text->setFocus();
+}
+
+int LetteringBox::place() const {
+    return m_text->textCursor().position();
+}
+
+void LetteringBox::setPlace(int place) {
+    QTextCursor cursor = m_text->textCursor();
+    cursor.setPosition(place);
+    m_text->setTextCursor(cursor);
 }
 
 void LetteringBox::remember(const Lettering& lettering) {
