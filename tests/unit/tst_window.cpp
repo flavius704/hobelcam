@@ -6699,6 +6699,72 @@ private slots:
         QSettings().remove(str("draw"));
     }
 
+    // For a text whose font is missing the box shows the font it began with, also after another one
+    // was chosen for, or shown with, another text.
+    void fontIsNotLeftOverFromAnotherText() {
+        const QString first = str("DejaVu Sans");
+        const QString typed = str("DejaVu Serif");
+        if (!QFontDatabase::families().contains(typed) ||
+            !QFontDatabase::families().contains(first))
+            QSKIP("needs these fonts");
+        QSettings().setValue(str("draw/text-family"), first);
+        const auto one = textIn("v1", str("No Such Font 525"));
+        const auto other = textIn("v2", str("No Such Font 525"));
+        for (const bool isChosen : {true, false}) {
+            ShapePanel strip;
+            strip.take(isChosen ? one : textIn("v1", typed), {});
+            auto* fonts = strip.findChild<QFontComboBox*>();
+            if (isChosen)
+                fonts->setCurrentIndex(fonts->findText(typed));
+            QCOMPARE(fonts->currentFont().family(), typed);
+            strip.take(other, {});
+            QCOMPARE(fonts->currentFont().family(), first);
+            QVERIFY(!strip.call());
+            auto* size = strip.findChild<QLineEdit*>(str("size"));
+            size->selectAll();
+            size->insert(str("30"));
+            QVERIFY(strip.call());
+            QCOMPARE(strip.call()->args[str("family")].toString(), first);
+        }
+        QSettings().remove(str("draw"));
+    }
+
+    // Somebody else gives the text a font that is installed while the person is changing it.
+    void missingFontReplacedMeanwhile() {
+        const QString first = str("DejaVu Sans");
+        const QString given = str("DejaVu Serif");
+        const QString chosen = str("DejaVu Sans Mono");
+        for (const QString& family : {first, given, chosen})
+            if (!QFontDatabase::families().contains(family))
+                QSKIP("needs these fonts");
+        QSettings().setValue(str("draw/text-family"), first);
+        const auto says = [](const ShapePanel& strip, const QString& words) {
+            const auto labels = strip.findChildren<QLabel*>();
+            return std::any_of(labels.begin(), labels.end(),
+                               [&](const QLabel* label) { return label->text().contains(words); });
+        };
+        for (const bool isChosen : {true, false}) {
+            ShapePanel strip;
+            strip.take(textIn("v1", str("No Such Font 525")), {});
+            QVERIFY(says(strip, str("is not installed here")));
+            auto* fonts = strip.findChild<QFontComboBox*>();
+            if (isChosen)
+                fonts->setCurrentIndex(fonts->findText(chosen));
+            else
+                strip.findChild<QPlainTextEdit*>()->setPlainText(str("Other"));
+            QVERIFY(strip.call());
+            strip.take(textIn("v1", given), {});
+            QVERIFY(!says(strip, str("is not installed here")));
+            QVERIFY(strip.call());
+            const QJsonObject args = strip.call()->args;
+            // What the person chose is sent, and what nobody chose is not.
+            QCOMPARE(fonts->currentFont().family(), isChosen ? chosen : given);
+            QCOMPARE(args[str("family")].toString(), isChosen ? chosen : QString());
+            QCOMPARE(args[str("text")].toString(), isChosen ? QString() : str("Other"));
+        }
+        QSettings().remove(str("draw"));
+    }
+
     // By the keyboard and the button in the window, which leaves the keyboard in the box.
     void typedFontTriedAgainInTheWindow() {
         const QString alias = str("Sans Serif");

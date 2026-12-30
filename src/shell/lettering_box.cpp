@@ -152,6 +152,7 @@ LetteringBox::LetteringBox(bool isAlong, QWidget* parent)
         m_family->setCurrentIndex(0);
     m_wanted = settings.value(text(kStyle)).toString();
     showStyles();
+    m_first = {m_family->currentFont().family(), m_wanted};
     m_align->setCurrentIndex(
         std::max(0, m_align->findData(settings.value(text(kAlign)).toString())));
 
@@ -232,6 +233,10 @@ bool LetteringBox::show(const Lettering& lettering) {
     m_align->setCurrentIndex(std::max(0, m_align->findData(doc::alignName(lettering.align))));
     if (m_side)
         m_side->setCurrentIndex(std::max(0, m_side->findData(doc::sideName(lettering.side))));
+    return showFont(lettering);
+}
+
+std::optional<LetteringBox::Font> LetteringBox::listed(const Lettering& lettering) const {
     QString family = lettering.family;
     QString same = lettering.style;
     if (!isInstalled(*m_family, family) ||
@@ -245,13 +250,29 @@ bool LetteringBox::show(const Lettering& lettering) {
         }
     }
     if (!isInstalled(*m_family, family))
-        return false;
-    m_family->setCurrentFont(QFont(family));
+        return std::nullopt;
     if (same.isEmpty())
         same = styleOf(family, lettering.weight, lettering.isItalic);
-    m_wanted = same;
+    return Font{family, same};
+}
+
+void LetteringBox::show(const Font& font) {
+    m_family->setCurrentFont(QFont(font.family));
+    m_wanted = font.style;
     showStyles();
-    return !same.isEmpty() && m_style->currentText() == same;
+}
+
+bool LetteringBox::showFont(const Lettering& lettering) {
+    const QSignalBlocker blocker(this);
+    const auto font = listed(lettering);
+    show(font.value_or(m_first));
+    return font && !font->style.isEmpty() && m_style->currentText() == font->style;
+}
+
+bool LetteringBox::hasFont(const Lettering& lettering) const {
+    const auto font = listed(lettering);
+    return font && !font->style.isEmpty() &&
+           QFontDatabase::styles(font->family).contains(font->style);
 }
 
 void LetteringBox::showAgain(const Lettering& lettering) {
