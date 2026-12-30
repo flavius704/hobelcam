@@ -31,6 +31,17 @@ using namespace hobel::proto;
 // How long to wait for another program, in milliseconds. Only there to end a test that hangs.
 inline constexpr int kPatience = kIsSanitized ? 100'000 : 20'000;
 
+// For tests that start a host and only want it to come. With sanitizers and a busy computer that
+// has taken longer than the time after which the program gives up.
+inline FindTimes patientTimes() {
+    FindTimes times;
+    if (kIsSanitized) {
+        times.total = std::chrono::seconds(50);
+        times.hello = std::chrono::seconds(25);
+    }
+    return times;
+}
+
 inline QString str(const char* text) {
     return QString::fromLatin1(text);
 }

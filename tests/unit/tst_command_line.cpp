@@ -176,7 +176,7 @@ class CommandLineTest : public QObject {
     std::unique_ptr<Peer> opened(const char* name, const char* program = HOBEL_PROGRAM) const {
         HostFinder finder(Registry::open().value(),
                           ProjectPath::of(file(name), ProjectPath::For::Existing).value(),
-                          Role::Gui, Mode::Open, str(program));
+                          Role::Gui, Mode::Open, str(program), test::patientTimes());
         std::unique_ptr<Peer> peer;
         connect(&finder, &HostFinder::found, &finder,
                 [&] { peer = std::make_unique<Peer>(finder.take()); });

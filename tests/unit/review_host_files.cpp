@@ -81,9 +81,7 @@ class ReviewHostFiles : public QObject {
     }
 
     static std::unique_ptr<Peer> connectTo(const ProjectPath& path, Role role, Mode mode,
-                                           bool mayStart, int ms = 10000) {
-        FindTimes times;
-        times.total = std::chrono::milliseconds(ms);
+                                           bool mayStart, FindTimes times = test::patientTimes()) {
         HostFinder finder(Registry::open().value(), path, role, mode,
                           mayStart ? str(HOBEL_SLOW_HOST) : QString(), times);
         std::unique_ptr<Peer> peer;
@@ -92,7 +90,7 @@ class ReviewHostFiles : public QObject {
                 [&] { peer = std::make_unique<Peer>(finder.take()); });
         connect(&finder, &HostFinder::failed, &finder, [&] { hasFailed = true; });
         finder.start();
-        (void)QTest::qWaitFor([&] { return peer || hasFailed; }, 20000);
+        (void)QTest::qWaitFor([&] { return peer || hasFailed; }, test::kPatience);
         return peer;
     }
     static std::unique_ptr<Peer> start(const ProjectPath& path, Mode mode, Role role = Role::Gui) {
@@ -106,7 +104,7 @@ class ReviewHostFiles : public QObject {
     }
     static std::unique_ptr<Peer> untitled() { return start(ProjectPath::untitled(), Mode::New); }
     static std::unique_ptr<Peer> join(const ProjectPath& path, Role role = Role::Mcp) {
-        return connectTo(path, role, Mode::Open, false, 5000);
+        return connectTo(path, role, Mode::Open, false, {.total = std::chrono::seconds(5)});
     }
 
     static QJsonObject draw(Peer& peer) {

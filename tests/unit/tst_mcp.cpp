@@ -251,7 +251,7 @@ class McpTest : public QObject {
                                  Role role = Role::Gui) const {
         HostFinder finder(Registry::open().value(),
                           ProjectPath::of(path, ProjectPath::For::Existing).value(), role,
-                          Mode::Open, str(program));
+                          Mode::Open, str(program), test::patientTimes());
         std::unique_ptr<Peer> peer;
         connect(&finder, &HostFinder::found, &finder,
                 [&] { peer = std::make_unique<Peer>(finder.take()); });
