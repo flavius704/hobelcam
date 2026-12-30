@@ -477,9 +477,9 @@ private slots:
     // An agent's paths are looked at before the host sees them.
     void readsWhatAnAgentNames_data() { readsWhatIsNamed_data(); }
     void readsWhatAnAgentNames() {
+#ifdef HOBEL_MCP
         QFETCH(const QString, name);
         QFETCH(const int, length);
-#ifdef HOBEL_MCP
         makeAll();
         const auto roots = mcp::Roots::of({m_dir->path()});
         QVERIFY(roots);

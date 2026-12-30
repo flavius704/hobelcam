@@ -4,6 +4,7 @@
 #include "doc/commands.h"
 #include "doc/session.h"
 #include "doc_samples.h"
+#include "support/test_main.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -216,5 +217,5 @@ void ReviewManySteps::insideGroups() {
     QCOMPARE(test::roomToSpare(session.project()), std::size_t{0});
 }
 
-QTEST_GUILESS_MAIN(ReviewManySteps)
+HOBEL_TEST_MAIN(ReviewManySteps)
 #include "review_many_steps.moc"

@@ -2,6 +2,7 @@
 // By the reviewer of M1-97. Where a chain of links ends is what the system itself says: it makes a
 // file through the same links in a second folder, and StagedFile has to make it in the same place.
 #include "io/staged_file.h"
+#include "support/test_main.h"
 
 #include <QDir>
 #include <QFile>
@@ -277,5 +278,5 @@ private slots:
 #endif
 };
 
-QTEST_GUILESS_MAIN(ReviewLinksToLinks)
+HOBEL_TEST_MAIN(ReviewLinksToLinks)
 #include "review_links_to_links.moc"

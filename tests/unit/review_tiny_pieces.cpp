@@ -5,6 +5,7 @@
 #include "geom/segment.h"
 #include "geom/tolerance.h"
 #include "io/import_builder.h"
+#include "support/test_main.h"
 
 #include <QTest>
 
@@ -250,5 +251,5 @@ void ReviewTinyPieces::lengthsWithoutANumberEnd() {
             Segment::cubic({0.0, 0.0}, {bad, 1.0}, {2.0, bad}, {3.0, 0.0}).length()));
 }
 
-QTEST_GUILESS_MAIN(ReviewTinyPieces)
+HOBEL_TEST_MAIN(ReviewTinyPieces)
 #include "review_tiny_pieces.moc"
