@@ -58,7 +58,8 @@ bool isRandomId(QStringView text);
 std::optional<QString> withoutLinks(const QString& path);
 struct Place {
     QString path;
-    // Windows does not say it for every kind of disk. Then junctions are still in the path.
+    // Windows does not say it for every kind of disk, nor for certain for folders on a server.
+    // Then junctions may still be in the path.
     bool isCertain = true;
 };
 std::optional<Place> placeBehind(const QString& path);

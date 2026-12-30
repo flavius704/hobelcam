@@ -183,8 +183,10 @@ std::optional<Place> placeBehind(const QString& path) {
     bool isCertain = true;
 #ifdef Q_OS_WIN
     // Qt keeps the names there as they were typed, and Windows has a second, short one for many.
+    // A server follows the junctions on its own disks itself, and the answer may still name them.
     if (const auto found = finalPath(doc::systemPath(path)))
-        return Place{QDir::fromNativeSeparators(QString::fromStdWString(*found))};
+        return Place{QDir::fromNativeSeparators(QString::fromStdWString(*found)),
+                     !found->starts_with(L"\\\\")};
     isCertain = false;
 #endif
     const auto found = doc::behindLinks(path);

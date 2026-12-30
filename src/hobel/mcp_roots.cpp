@@ -27,8 +27,8 @@ bool isWithin(const QString& path, const QString& folder) {
 }
 
 // Where a folder or file is that exists. Empty if that cannot be told: Windows does not say it for
-// every kind of disk, and Qt then takes a junction, a folder that stands for another one, for the
-// folder itself.
+// every kind of disk or server, and a junction, a folder that stands for another one, then looks
+// like the folder itself.
 std::optional<QString> placeOf(const QString& path) {
     const auto real = proto::placeBehind(path);
     if (!real)
