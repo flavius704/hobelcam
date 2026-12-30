@@ -47,6 +47,9 @@ public:
     // it is one of the list that is not installed.
     void showAgain(const Lettering& lettering);
     void setFocusToText();
+    // Of the cursor in the text.
+    int place() const;
+    void setPlace(int place);
     static void remember(const Lettering& lettering);
 
 signals:

@@ -7409,6 +7409,47 @@ private slots:
         words->setPlainText(str("Il and more"));
         strip.takeBack();
         QCOMPARE(words->toPlainText(), str("Il and more"));
+        QCOMPARE(strip.call()->args, (QJsonObject{{str("text"), str("Il and more")}}));
+    }
+
+    // Each part on its own: what was touched since is newer than what was sent, the rest is not.
+    void eachPartTypedSince() {
+        ShapePanel strip;
+        strip.take(textWith("v1", {{str("family"), str("DejaVu Sans")}}), {});
+        auto* words = strip.findChild<QPlainTextEdit*>();
+        auto* size = strip.findChild<QLineEdit*>(str("size"));
+        auto* align = strip.findChild<QComboBox*>(str("align"));
+        const auto type = [](QLineEdit* line, const char* number) {
+            line->selectAll();
+            line->insert(str(number));
+        };
+        words->setPlainText(str("Il"));
+        type(size, "70");
+        strip.follow(*strip.call());
+        align->setCurrentIndex(align->findData(str("right")));
+        emit align->activated(align->currentIndex());
+        type(size, "8,");
+        size->setCursorPosition(1);
+        strip.takeBack();
+        QCOMPARE(words->toPlainText(), str("Il"));
+        QCOMPARE(align->currentData().toString(), str("right"));
+        QCOMPARE(size->text(), str("8,"));
+        QCOMPARE(size->cursorPosition(), 1);
+
+        // Nothing since, and then back to what it was at first.
+        type(size, "70");
+        strip.follow(*strip.call());
+        strip.takeBack();
+        QCOMPARE(size->text(), str("70"));
+        QCOMPARE(words->toPlainText(), str("Il"));
+        QCOMPARE(align->currentData().toString(), str("right"));
+        strip.follow(*strip.call());
+        words->setPlainText(str("Hl"));
+        words->moveCursor(QTextCursor::Start);
+        strip.takeBack();
+        QCOMPARE(words->toPlainText(), str("Hl"));
+        QCOMPARE(words->textCursor().position(), 0);
+        QVERIFY(!strip.call()->args.contains(str("text")));
     }
 
     // With the host, and a size that it refuses. The person has taken back what they did to the

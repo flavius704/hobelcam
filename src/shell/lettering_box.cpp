@@ -296,6 +296,16 @@ void LetteringBox::setFocusToText() {
     m_text->setFocus();
 }
 
+int LetteringBox::place() const {
+    return m_text->textCursor().position();
+}
+
+void LetteringBox::setPlace(int place) {
+    QTextCursor cursor = m_text->textCursor();
+    cursor.setPosition(place);
+    m_text->setTextCursor(cursor);
+}
+
 void LetteringBox::remember(const Lettering& lettering) {
     QSettings settings;
     settings.setValue(text(kFamily), lettering.family);

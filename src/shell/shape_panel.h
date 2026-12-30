@@ -33,7 +33,7 @@ public:
     // It is on its way. From here on Undo is about that, and the next numbers are about the shape
     // as it will be.
     void follow(const ShapeNumbers::Call& call);
-    // It was refused. What was typed is there again, to be put right.
+    // It was refused. What was typed is there again, to be put right, with what was typed since.
     void takeBack();
     void setFocusToFirst();
     // The text was written anew, and nobody has asked for the change yet.
@@ -52,6 +52,8 @@ private:
     void build(); // the fields for this kind of shape
     void add(const PathField& field, QBoxLayout& row);
     void showNumbers(bool areOthers);
+    std::vector<std::optional<QString>> typed() const; // for each line, if something was
+    std::optional<ShapeNumbers::Rewritten> written() const;
     void followOthers();
     std::optional<ShapeNumbers::Call> call(QString& why) const;
     bool hasKeyboard() const; // one of the fields
@@ -69,13 +71,12 @@ private:
     // What the box had in it before the person did anything. The box can only show what is
     // installed, so this is not always what the text has.
     std::optional<ShapeNumbers::Rewritten> m_written;
-    Lettering m_followed;      // what the text had when the box was last brought up to date
+    Lettering m_followed;      // what the text had when the box last took over its font
     bool m_isFontHere = false; // the one the text has now, which others can change meanwhile
     struct Before {
         ShapeNumbers shape;
         std::vector<std::optional<QString>> typed;
-        std::optional<Lettering> lettering; // if something of it was new
-        bool isFontChosen = false;
+        std::optional<ShapeNumbers::Rewritten> written;
     };
     std::optional<Before> m_before; // follow(), until the shape is as that says
 };
