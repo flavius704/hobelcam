@@ -157,6 +157,8 @@ bool File::pay(qint64 work) {
 std::optional<Value> File::read(Lexer& lexer, qint64 workForByte) {
     const qint64 before = lexer.at() + lexer.readAgain();
     const qint64 takenBefore = lexer.taken();
+    // One value can take hundreds of megabytes, so it is not paid only when it is complete.
+    lexer.takeAtMost(std::max<qint64>(m_workLeft, 0));
     auto value = lexer.next();
     pay(std::max(workForByte * (lexer.at() + lexer.readAgain() - before),
                  lexer.taken() - takenBefore));

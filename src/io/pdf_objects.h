@@ -4,6 +4,7 @@
 #include <QByteArray>
 #include <QByteArrayView>
 
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -82,6 +83,9 @@ public:
     // About how many bytes of memory the values that were read so far take. That can be far more
     // than their text: "/A" takes eighty.
     qint64 taken() const { return m_taken; }
+    // Once the values take more than this from now on, lists keep nothing more, however deep they
+    // are. taken() tells the caller that something was left out.
+    void takeAtMost(qint64 bytes) { m_mostTaken = m_taken + bytes; }
     // Something that begins like a number was none, and 0 was read. Once for each time.
     bool takeBadNumber() { return std::exchange(m_isBadNumber, false); }
 
@@ -103,6 +107,7 @@ private:
     QByteArray nameText();
     Value numberOrWord();
     std::optional<Reference> referenceFrom(double number);
+    bool hasRoom(); // for one more part, which it counts
 
     QByteArrayView m_bytes;
     qsizetype m_at;
@@ -111,6 +116,7 @@ private:
     int m_parts = 0; // of the object that is read
     qint64 m_reads = 0;
     qint64 m_taken = 0;
+    qint64 m_mostTaken = std::numeric_limits<qint64>::max();
     bool m_isBadNumber = false;
     References m_references;
     Numbers m_numbers;

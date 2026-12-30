@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/pdf_read.h"
 #include "support/peak_memory.h"
+#include "support/test_parts.h"
 #include "support/work_timer.h"
 
 #include <QTest>
 
+#include <algorithm>
 #include <functional>
 #include <utility>
 #include <vector>
 
 using namespace Qt::StringLiterals;
 using hobel::io::ImportedPdf;
+using hobel::io::PdfOptions;
 using hobel::io::readPdf;
 
 namespace {
@@ -77,7 +80,7 @@ class TestPdfMemory : public QObject {
     Q_OBJECT
 
 private slots:
-    void staysBounded_data() {
+    void largeObjects_data() {
         QTest::addColumn<QByteArray>("file");
         constexpr int kParts = 950'000;
         const QByteArray keys = repeated(
@@ -88,21 +91,16 @@ private slots:
         QTest::newRow("entries") << large(17, "<<" + keys + ">>");
         QTest::newRow("a name and a list")
             << large(17, '[' + QByteArray("/A[]").repeated(kParts / 2) + ']');
+    }
+    void largeObjects() { staysBounded(); }
+
+    void smallObjects_data() {
+        QTest::addColumn<QByteArray>("file");
         QTest::newRow("objects of one byte") << small(8'300'000, "1 ");
         QTest::newRow("empty pages") << small(4'000'000, "<<>>");
         QTest::newRow("pages") << small(2'000'000, "<</Contents 4 0 R>>");
     }
-    void staysBounded() {
-        QFETCH(const QByteArray, file);
-        const qint64 before = hobel::test::peakFromNow();
-        const hobel::test::WorkTimer timer;
-        const ImportedPdf drawing = readPdf(file, {});
-        const qint64 more = hobel::test::peakMemory() - before;
-        qInfo("%lld MiB, %lld ms, file %lld KiB, %s", more, qint64(timer.elapsed()),
-              qint64(file.size() / 1024), drawing.error ? qPrintable(drawing.error->code) : "read");
-        // The sanitizers keep much of what is given back.
-        QVERIFY2(hobel::test::kIsSanitized || more < 600, QByteArray::number(more) + " MiB more");
-    }
+    void smallObjects() { staysBounded(); }
 
     // Large files that are no trick are still read.
     void manyPages() {
@@ -111,7 +109,49 @@ private slots:
         QVERIFY2(!drawing.error, drawing.error ? qPrintable(drawing.error->message) : "");
         QCOMPARE(drawing.layers.size(), 1U);
     }
+
+    // A part is left out, which is said, and the rest of the page is read. What is given back after
+    // each instruction does not add up.
+    void largeOperand() {
+        const auto pageWith = [](const QByteArray& content) {
+            return pdfOf({{2, "<</Kids[3 0 R]>>"},
+                          {3, "<</Type/Page/Contents 4 0 R/MediaBox[0 0 100 100]>>"},
+                          {4, streamOf(content)}});
+        };
+        const auto saysMistake = [](const ImportedPdf& drawing) {
+            return std::ranges::any_of(
+                drawing.notes, [](const auto& note) { return note.code == u"instructions"; });
+        };
+        const QByteArray draw = " 10 10 m 20 20 l S ";
+        const QByteArray names = '[' + QByteArray("/A").repeated(500'000) + "]TJ";
+        const ImportedPdf several = readPdf(pageWith(names + draw + names + draw), {});
+        QVERIFY2(!several.error, several.error ? qPrintable(several.error->message) : "");
+        QCOMPARE(several.layers.size(), 1U);
+        QCOMPARE(several.layers.front().objects.size(), 2U);
+        QVERIFY(!saysMistake(several));
+        const ImportedPdf large =
+            readPdf(pageWith(draw + '[' + QByteArray("/A").repeated(1'000'000) + "]TJ"), {});
+        QVERIFY(!large.error);
+        QCOMPARE(large.layers.front().objects.size(), 1U);
+        QVERIFY(saysMistake(large));
+    }
+
+private:
+    static void staysBounded() {
+        QFETCH(const QByteArray, file);
+        PdfOptions options;
+        if (hobel::test::kIsSanitized)
+            options.mostWork /= 16; // All of it takes minutes there.
+        const qint64 before = hobel::test::peakFromNow();
+        const hobel::test::WorkTimer timer;
+        const ImportedPdf drawing = readPdf(file, options);
+        const qint64 more = hobel::test::peakMemory() - before;
+        qInfo("%lld MiB, %lld ms, file %lld KiB, %s", more, qint64(timer.elapsed()),
+              qint64(file.size() / 1024), drawing.error ? qPrintable(drawing.error->code) : "read");
+        // The sanitizers keep much of what is given back.
+        QVERIFY2(hobel::test::kIsSanitized || more < 600, QByteArray::number(more) + " MiB more");
+    }
 };
 
-QTEST_GUILESS_MAIN(TestPdfMemory)
+HOBEL_PARTS_TEST_MAIN(TestPdfMemory)
 #include "tst_pdf_memory.moc"

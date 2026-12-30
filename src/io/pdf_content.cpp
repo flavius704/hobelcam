@@ -23,6 +23,8 @@ using geom::Vec2;
 constexpr int kDeepestForm = 16;
 constexpr std::size_t kMostSaved = 1024;  // states and marks. Real files have about ten
 constexpr std::size_t kMostOperands = 64; // 33 are allowed
+// Of memory, for one instruction. No program writes one that takes a thousandth of it.
+constexpr qint64 kMostForOperands = qint64(64) << 20;
 constexpr qsizetype kLongestKind = 200;   // bytes, in a note
 constexpr qint64 kWorkForName = 200;      // of a layer or colour space, for each stays known
 constexpr qint64 kWorkForWord = 3; // beside its bytes: a short one takes as long as a long one
@@ -334,6 +336,9 @@ bool Drawing::draw(QByteArrayView content, const Value& resources, State state,
     Run run{content, resources, std::move(state), depth, {}, {}, 0, {{group}}, 0, {}, {}, {},
             true,    false};
     Lexer lexer(content, Lexer::References::Unread);
+    // For each instruction again, as they are given back after it.
+    qint64 takenBefore = 0;
+    lexer.takeAtMost(kMostForOperands);
     qint64 paid = 0;
     const auto pay = [&] {
         const qint64 due = kWorkForWord * lexer.reads() + lexer.readAgain();
@@ -359,8 +364,12 @@ bool Drawing::draw(QByteArrayView content, const Value& resources, State state,
             mistake();
         else if (!carryOut(*found, run, lexer))
             return false;
+        if (lexer.taken() - takenBefore > kMostForOperands)
+            mistake(); // Some were left out.
         run.operands.clear();
         lexer.forgetParts();
+        takenBefore = lexer.taken();
+        lexer.takeAtMost(kMostForOperands);
     }
     takePath(run); // one that was never painted no longer counts
     return pay();

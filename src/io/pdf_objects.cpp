@@ -196,6 +196,10 @@ std::optional<Value> Lexer::read(int depth) {
     }
 }
 
+bool Lexer::hasRoom() {
+    return ++m_parts <= kMostParts && m_taken <= m_mostTaken;
+}
+
 // An array or dictionary that is not closed ends where the bytes do, or at a word that can only
 // come after it.
 Value Lexer::arrayOf(int depth) {
@@ -212,11 +216,13 @@ Value Lexer::arrayOf(int depth) {
             goBack(m_wordAt); // not over what is before it, or each one around this would too
             break;
         }
-        if (word.isEmpty() && ++m_parts <= kMostParts) {
+        if (word.isEmpty() && hasRoom()) {
             m_taken += kForItem;
             all->push_back(std::move(*item));
         }
     }
+    // It keeps the places that were made in advance.
+    m_taken += kForItem * static_cast<qint64>(all->capacity() - all->size());
     return {std::shared_ptr<const Array>(std::move(all))};
 }
 
@@ -244,7 +250,7 @@ Value Lexer::dictionaryOf(int depth) {
             goBack(m_wordAt);
             continue;
         }
-        if (++m_parts <= kMostParts) {
+        if (hasRoom()) {
             m_taken += kForEntry;
             all->insert_or_assign(name->text, std::move(*item));
         }
