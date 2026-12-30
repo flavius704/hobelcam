@@ -7,6 +7,7 @@
 #include "text/outline.h"
 
 #include <QFontDatabase>
+#include <QRawFont>
 #include <QtTest>
 
 #include <algorithm>
@@ -83,8 +84,14 @@ private slots:
     void rightByAnotherLookup();
     void onAccentThatGoesNowhere();
     void nearestOfSeveralLetters();
+    void signBeforeAccent_data();
+    void signBeforeAccent();
+    void copiesOnOnePlace();
+    void veryLongText();
     void damagedLists();
     void damagedJoinedLetter();
+    void damagedForManyAccents_data();
+    void damagedForManyAccents();
 };
 
 // The lowest and the highest place of the text in units of the font, from "hb-shape --show-extents"
@@ -97,6 +104,16 @@ void ReviewAnchors::likeAnotherShaper_data() {
     QTest::newRow("x, acute") << QStringLiteral("x\u0301") << 0 << 1638;
     QTest::newRow("x, a sign that nobody sees, acute")
         << QStringLiteral("x\u034f\u0301") << 0 << 1638;
+    // Unlike the one before, these begin a letter of their own.
+    QTest::newRow("x, a sign against joining, acute")
+        << QStringLiteral("x\u200c\u0301") << 0 << 1638;
+    QTest::newRow("x, two signs that nobody sees, acute")
+        << QStringLiteral("x\u200b\u2060\u0301") << 0 << 1638;
+    QTest::newRow("x, acute, a sign, x, a sign, acute")
+        << QStringLiteral("x\u0301\u200bx\u200b\u0301") << 0 << 1638;
+    QTest::newRow("x, space, a sign, acute") << QStringLiteral("x \u200b\u0301") << 0 << 1638;
+    QTest::newRow("x, dot below, acute, each behind a sign")
+        << QStringLiteral("x\u200b\u0323\u200c\u0301") << -375 << 1638;
     QTest::newRow("q, dot below, acute") << QStringLiteral("q\u0323\u0301") << -804 << 1638;
     QTest::newRow("a with ogonek, macron") << QStringLiteral("\u0105\u0304") << -395 << 1526;
     QTest::newRow("c, macron, acute") << QStringLiteral("c\u0304\u0301") << -29 << 1638;
@@ -147,7 +164,7 @@ void ReviewAnchors::rightByAnotherLookup() {
     const QByteArray accent = numbers({1, 100, 600});
     const QByteArray right = onLetter(accent, numbers({1, 300, 700}));
     const QByteArray other = onLetter(accent, numbers({2, 300, -700, 7}));
-    const Anchors anchors(gpos(isLast ? QList{other, right} : QList{right, other}));
+    Anchors anchors(gpos(isLast ? QList{other, right} : QList{right, other}));
     const QList<QPointF> places{{0, 0}, {200, -100}};
     QCOMPARE(anchors.setRight({kLetter, kAccent}, {0, 0}, places), places);
 }
@@ -156,23 +173,116 @@ void ReviewAnchors::rightByAnotherLookup() {
 // (U+0361) of DejaVu Sans, which only the lookups for accents on accents know.
 void ReviewAnchors::onAccentThatGoesNowhere() {
     constexpr int kOnAccents = 6;
-    const Anchors anchors(
+    Anchors anchors(
         gpos({onLetter(numbers({1, 100, 600}), numbers({2, 300, 700, 7}))}, kOnAccents));
     const QList<QPointF> low{{0, 0}, {200, 700 + 600}};
     const QList<QPointF> right{{0, 0}, {200, -100}};
-    QEXPECT_FAIL("", "Only glyphs that some lookup places count as accents here", Continue);
     QCOMPARE(anchors.setRight({kLetter, kAccent}, {0, 0}, low), right);
     QCOMPARE(anchors.setRight({kLetter, kAccent}, {0, 0}, right), right);
 }
 
 // With letters that belong together, each accent goes by its own one.
 void ReviewAnchors::nearestOfSeveralLetters() {
-    const Anchors anchors(gpos({onLetter(numbers({1, 100, 600}), numbers({2, 300, 700, 7}))}));
+    Anchors anchors(gpos({onLetter(numbers({1, 100, 600}), numbers({2, 300, 700, 7}))}));
     const QList<quint32> glyphs{kLetter, kAccent, kLetter, kAccent};
     const QList<QPointF> low{{0, 0}, {200, 1300}, {900, 40}, {1100, 1340}};
     const QList<QPointF> right{{0, 0}, {200, -100}, {900, 40}, {1100, -60}};
     QCOMPARE(anchors.setRight(glyphs, {0, 0, 0, 0}, low), right);
     QCOMPARE(anchors.setRight(glyphs, {0, 0, 0, 0}, right), right);
+}
+
+// How far any side of a contour is from that of the other text.
+template <typename Made> static double farthest(const Made& one, const Made& other) {
+    if (!one || !other || one.value().size() != other.value().size())
+        return std::numeric_limits<double>::infinity();
+    double most = 0.0;
+    for (std::size_t i = 0; i < one.value().size(); ++i) {
+        const geom::Bounds a = one.value()[i].bounds();
+        const geom::Bounds b = other.value()[i].bounds();
+        most = std::max({most, std::abs(a.min.x - b.min.x), std::abs(a.min.y - b.min.y),
+                         std::abs(a.max.x - b.max.x), std::abs(a.max.y - b.max.y)});
+    }
+    return most;
+}
+
+static doc::TextShape onLine(const QString& text, double spacing) {
+    doc::TextShape shape;
+    shape.text = text;
+    shape.family = kDejaVu;
+    shape.em = 100.0;
+    shape.letterSpacing = spacing;
+    return shape;
+}
+
+static doc::CurveTextShape onArc(const QString& text) {
+    constexpr int kParts = 60;
+    constexpr double kRadius = 100.0;
+    geom::ContourBuilder arc({0, 0});
+    for (int i = 1; i <= kParts; ++i) {
+        const double turn = 3.0 * i / kParts;
+        arc.lineTo({kRadius * std::sin(turn), kRadius - kRadius * std::cos(turn)});
+    }
+    doc::CurveTextShape shape{.curve = *arc.open(), .text = text, .family = kDejaVu};
+    shape.em = 60.0;
+    return shape;
+}
+
+// A sign that nobody sees between a letter and its accent changes nothing that can be seen.
+void ReviewAnchors::signBeforeAccent_data() {
+    QTest::addColumn<double>("spacing");
+    QTest::addColumn<bool>("isRound");
+    QTest::newRow("on a line") << 0.0 << false;
+    QTest::newRow("on a line, spaced") << 0.1 << false;
+    QTest::newRow("on an arc") << 0.0 << true;
+}
+
+void ReviewAnchors::signBeforeAccent() {
+    if (!QFontDatabase::families().contains(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    QFETCH(const double, spacing);
+    QFETCH(const bool, isRound);
+    const QString plain = QStringLiteral("x\u0301x");
+    const QString parted = QStringLiteral("x\u200c\u0301x");
+    const double off =
+        isRound ? farthest(text::outlineAlong(onArc(plain)), text::outlineAlong(onArc(parted)))
+                : farthest(text::outlineOf(onLine(plain, spacing)),
+                           text::outlineOf(onLine(parted, spacing)));
+    if (isRound || spacing != 0.0)
+        QEXPECT_FAIL("", "The accent is spaced and turned as a letter of its own", Continue);
+    QVERIFY2(off < 0.01, qPrintable(QString::number(off)));
+}
+
+// Accents that come again and again, not only one behind the other.
+void ReviewAnchors::copiesOnOnePlace() {
+    if (!QFontDatabase::families().contains(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    // Both lie across the letter, and the font neither lifts a second one nor has a letter with
+    // them.
+    const QString accents = QStringLiteral("\u0334\u0338");
+    const QString once = QStringLiteral("o") + accents;
+    const QString often = QStringLiteral("o") + accents.repeated(5);
+    QVERIFY(farthest(text::outlineOf(onLine(once, 0.0)), text::outlineOf(onLine(often, 0.0))) <
+            0.01);
+    QVERIFY(farthest(text::outlineAlong(onArc(once)), text::outlineAlong(onArc(often))) < 0.01);
+}
+
+// The limit for damaged fonts is far away from what a sound font needs.
+void ReviewAnchors::veryLongText() {
+    if (!QFontDatabase::families().contains(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    QFont font(kDejaVu);
+    font.setPixelSize(2048);
+    const QRawFont raw = QRawFont::fromFont(font);
+    const quint32 letter = raw.glyphIndexesForString(QStringLiteral("x")).value(0);
+    const quint32 accent = raw.glyphIndexesForString(QStringLiteral("\u0301")).value(0);
+    Anchors anchors(raw.fontTable("GPOS"));
+    // As Qt 6.11 sets them, and as hb-shape does.
+    const QList<QPointF> high{{0, 0}, {1122, -2294}};
+    const QList<QPointF> right{{0, 0}, {1122, 0}};
+    constexpr int kLetters = 100000;
+    for (int i = 0; i < kLetters; ++i)
+        if (anchors.setRight({letter, accent}, {0, 0}, high) != right)
+            QFAIL(qPrintable(QStringLiteral("Letter %1").arg(i)));
 }
 
 // Every lookup is the same one, of another kind and with as many subtables as can be.
@@ -182,29 +292,56 @@ void ReviewAnchors::damagedLists() {
     put(table, 10, 10000);
     put(table, 14, 65535);
     const test::WorkTimer timer;
-    const Anchors anchors(table);
+    Anchors anchors(table);
     QVERIFY2(timer.isWithin(300), qPrintable(QString::number(timer.elapsed())));
 }
 
-// A joined letter of 65535 parts, named by 1000 subtables that are all the same one.
-void ReviewAnchors::damagedJoinedLetter() {
-    constexpr int kTables = 1000;
+// A joined letter of 65535 parts, named by subtables that are all the same one.
+static QByteArray endlessJoinedLetter(int tables) {
     constexpr int kLookup = 14;
-    constexpr int kAt = 3000;
+    constexpr int kAt = 6000;
     QByteArray table(200000, '\1');
     table.replace(0, kLookup, numbers({1, 0, 0, 0, 10, 1, 4}));
-    table.replace(kLookup, 6, numbers({5, 0, kTables}));
-    for (int i = 0; i < kTables; ++i)
+    table.replace(kLookup, 6, numbers({5, 0, tables}));
+    for (int i = 0; i < tables; ++i)
         put(table, kLookup + 6 + 2 * i, kAt - kLookup);
     const QByteArray joined = numbers({1, 12, 18, 1, 24, 36}) + numbers({1, 1, int(kAccent)}) +
                               numbers({1, 1, int(kLetter)}) + numbers({1, 0, 6, 1, 0, 0}) +
                               numbers({1, 4, 65535});
     table.replace(kAt, joined.size(), joined);
-    const Anchors anchors(table);
+    return table;
+}
+
+void ReviewAnchors::damagedJoinedLetter() {
+    const QByteArray table = endlessJoinedLetter(1000);
+    Anchors anchors(table);
     const test::WorkTimer timer;
     const QList<QPointF> places{{0, 0}, {9000, 9000}};
     QCOMPARE(anchors.setRight({kLetter, kAccent}, {0, 0}, places), places);
     QVERIFY2(timer.isWithin(300), qPrintable(QString::number(timer.elapsed())));
+}
+
+// Of a whole line, in one letter or as spaced text, where each has a call of its own.
+void ReviewAnchors::damagedForManyAccents_data() {
+    QTest::addColumn<int>("calls");
+    QTest::addColumn<int>("accents");
+    QTest::newRow("on one letter") << 1 << 4000;
+    QTest::newRow("spaced") << 2000 << 1;
+}
+
+void ReviewAnchors::damagedForManyAccents() {
+    QFETCH(const int, calls);
+    QFETCH(const int, accents);
+    Anchors anchors(endlessJoinedLetter(2048));
+    QList<quint32> glyphs(accents + 1, kAccent);
+    glyphs.front() = kLetter;
+    QList<QPointF> places(accents + 1, {9000, 9000});
+    places.front() = {0, 0};
+    const QList<qsizetype> starts(accents + 1, 0);
+    const test::WorkTimer timer;
+    for (int i = 0; i < calls; ++i)
+        QCOMPARE(anchors.setRight(glyphs, starts, places), places);
+    QVERIFY2(timer.isWithin(2000), qPrintable(QString::number(timer.elapsed())));
 }
 
 QTEST_MAIN(ReviewAnchors)

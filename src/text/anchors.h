@@ -24,8 +24,12 @@ public:
     // puts them, with the accents that stand on them. All others stay, also once Qt is right.
     // The positions are in units of the font with y downwards, and the starts say which glyphs
     // belong to one letter: neighbours with the same number.
+    //
+    // It goes by the places alone, as Qt does not tell which rule of the font it took. In a font
+    // with many rules an accent can by chance be where another one wants it, and stays there.
+    // After too many steps, which only broken fonts need, all others stay as well.
     QList<QPointF> setRight(const QList<quint32>& glyphs, const QList<qsizetype>& starts,
-                            QList<QPointF> positions) const;
+                            QList<QPointF> positions);
 
 private:
     // Accents on letters, on joined letters, or on other accents.
@@ -49,6 +53,7 @@ private:
 
     QByteArray m_gpos;
     std::vector<Subtable> m_subtables; // in the order of the font
+    qsizetype m_steps = 0;             // of all calls, since spaced text has one for every letter
 };
 
 } // namespace hobel::text

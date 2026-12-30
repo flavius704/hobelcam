@@ -17,6 +17,7 @@
 #include <QHash>
 #include <QPainterPath>
 #include <QRawFont>
+#include <QSet>
 #include <QTextLayout>
 
 #include <algorithm>
@@ -467,6 +468,7 @@ public:
                 m_starts.push_back(start);
         std::sort(m_starts.begin(), m_starts.end());
         m_starts.erase(std::unique(m_starts.begin(), m_starts.end()), m_starts.end());
+        findAccented();
     }
 
     const QList<QGlyphRun>& runs() const { return m_runs; }
@@ -491,6 +493,14 @@ public:
                                         m_starts.begin());
     }
     std::size_t letters() const { return m_starts.size(); }
+    // The first of the letters that carry each other's accents. A sign that nobody sees parts the
+    // accent behind it from its letter, but the font still places it there.
+    QList<qsizetype> accentedAt(const QList<qsizetype>& starts) const {
+        QList<qsizetype> all;
+        for (const qsizetype start : starts)
+            all << static_cast<qsizetype>(m_accented[letterAt(start)]);
+        return all;
+    }
     QStringView letter(std::size_t which) const {
         return QStringView(m_text).sliced(m_starts[which], sizeOf(which));
     }
@@ -566,11 +576,28 @@ private:
                m_starts[which];
     }
 
+    void findAccented() {
+        std::size_t last = 0; // that is more than signs that nobody sees
+        for (std::size_t i = 0; i < letters(); ++i) {
+            m_accented.push_back(i);
+            const auto characters = letter(i).toUcs4();
+            const auto seen = std::find_if_not(characters.begin(), characters.end(),
+                                               [](char32_t c) { return isInvisible(c); });
+            if (seen == characters.end())
+                continue;
+            if (QChar::isMark(*seen))
+                std::fill(m_accented.begin() + static_cast<std::ptrdiff_t>(last), m_accented.end(),
+                          m_accented[last]);
+            last = i;
+        }
+    }
+
     QString m_text;
     QTextLayout m_layout;
     QTextLine m_line;
     QList<QGlyphRun> m_runs;
     std::vector<qsizetype> m_starts;
+    std::vector<std::size_t> m_accented; // for each letter
 };
 
 class Converter {
@@ -735,6 +762,18 @@ doc::Error cancelled() {
     return refusal("cancelled", QStringLiteral("The letters were not finished."), {}, "text");
 }
 
+// A glyph, and where it goes.
+struct Placed {
+    quint32 glyph = 0;
+    geom::Transform place;
+
+    friend bool operator==(const Placed&, const Placed&) = default;
+    friend std::size_t qHash(const Placed& placed, std::size_t seed = 0) {
+        const geom::Transform& t = placed.place;
+        return qHashMulti(seed, placed.glyph, t.a, t.b, t.c, t.d, t.e, t.f);
+    }
+};
+
 // Collects the letters of a text line by line.
 class Letters {
 public:
@@ -761,7 +800,8 @@ public:
                 m_anchors.emplace(raw.fontTable("GPOS"));
                 m_anchorsOf = raw;
             }
-            const auto positions = m_anchors->setRight(glyphs, starts, run.positions());
+            const auto positions =
+                m_anchors->setRight(glyphs, line.accentedAt(starts), run.positions());
             for (qsizetype i = 0; i < glyphs.size(); ++i) {
                 if (!goesOn())
                     return cancelled();
@@ -781,7 +821,13 @@ public:
                         return failed("The font \"%1\" has pictures instead of outlines.");
                 }
                 const geom::Vec2 pen{positions[i].x(), line.baseline() - positions[i].y()};
-                if (!m_converter.add(path, placeOf(which, pen)))
+                const geom::Transform place = placeOf(which, pen);
+                // Many accents on one letter all lie on the same place. That looks like one of
+                // them, but uniting them takes time with the square of their number.
+                if (m_placed.contains({glyphs[i], place}))
+                    continue;
+                m_placed.insert({glyphs[i], place});
+                if (!m_converter.add(path, place))
                     return failed("A letter of the font \"%1\" has an unusable outline.");
                 // united() would refuse them too, but only once all of them are in memory.
                 if (m_converter.edges() > kMostPieces)
@@ -844,6 +890,7 @@ private:
     std::optional<Anchors> m_anchors;
     const Font& m_font;
     Converter m_converter;
+    QSet<Placed> m_placed;
     QStringList m_missing;
 };
 

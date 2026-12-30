@@ -20,6 +20,10 @@ constexpr int kMostSubtables = 2048;
 // Letters that are joined to one. Broken fonts can have more here, too.
 constexpr qsizetype kMostJoined = 256;
 
+// Of the search for places, for a whole text: less than a second. The largest table seen here has
+// 174 subtables for accents, and so takes some hundred steps for each of them.
+constexpr qsizetype kMostSteps = 10'000'000;
+
 // An accent stands on the letter or accent before it, or on one a little further back: accents in
 // between can belong to another side of the letter, and signs that nobody sees to no side.
 constexpr std::ptrdiff_t kFarthest = 8;
@@ -122,7 +126,7 @@ std::vector<Anchors::Anchor> Anchors::anchorsOf(const Subtable& table, quint32 g
 }
 
 QList<QPointF> Anchors::setRight(const QList<quint32>& glyphs, const QList<qsizetype>& starts,
-                                 QList<QPointF> positions) const {
+                                 QList<QPointF> positions) {
     const qsizetype count = std::min({glyphs.size(), starts.size(), positions.size()});
     if (m_subtables.empty())
         return positions;
@@ -138,7 +142,9 @@ QList<QPointF> Anchors::setRight(const QList<quint32>& glyphs, const QList<qsize
         const Anchor own = anchor(accents + number(record + 2));
         const QPointF way = positions[accent] - positions[other];
         std::optional<double> wrong;
-        for (const Anchor& at : anchorsOf(table, glyphs[other], number(record))) {
+        const std::vector<Anchor> places = anchorsOf(table, glyphs[other], number(record));
+        m_steps += 1 + std::ssize(places);
+        for (const Anchor& at : places) {
             if (std::abs(way.x() - (at.x - own.x)) > kNear)
                 continue;
             const double right = at.y - own.y;
@@ -160,6 +166,9 @@ QList<QPointF> Anchors::setRight(const QList<quint32>& glyphs, const QList<qsize
                             const std::vector<qsizetype>& accents) {
         std::optional<Move> move;
         for (const Subtable& table : m_subtables | std::views::reverse) {
+            ++m_steps;
+            if (covered(table.at + number(table.at + 2), glyphs[accent]) < 0)
+                continue;
             const std::vector<qsizetype>& others = table.on == On::Accent ? accents : letters;
             for (const qsizetype on : others | std::views::reverse | std::views::take(kFarthest)) {
                 const std::optional<double> up = lift(accent, on, table);
@@ -178,9 +187,12 @@ QList<QPointF> Anchors::setRight(const QList<quint32>& glyphs, const QList<qsize
             ++end;
         if (end - first < 2)
             continue;
+        if (m_steps > kMostSteps)
+            break;
         std::vector<bool> areAccents;
         for (qsizetype i = first; i < end; ++i)
             areAccents.push_back(isAccent(glyphs[i]));
+        m_steps += (end - first) * std::ssize(m_subtables);
         // From the letter to its accents, whichever way the text is read.
         const bool isTurned = areAccents.front() && !areAccents.back();
         const auto at = [&](qsizetype step) { return isTurned ? end - 1 - step : first + step; };
@@ -189,10 +201,13 @@ QList<QPointF> Anchors::setRight(const QList<quint32>& glyphs, const QList<qsize
         for (qsizetype step = 0; step < end - first; ++step) {
             const qsizetype i = at(step);
             const bool isAccentHere = areAccents[static_cast<std::size_t>(i - first)];
-            if (isAccentHere)
+            if (isAccentHere && m_steps <= kMostSteps)
                 if (const std::optional<Move> move = moveOf(i, letters, accents))
                     result[i].ry() += result[move->on].y() - positions[move->on].y() - move->up;
-            (isAccentHere ? accents : letters).push_back(i);
+            // The font can place accents on one that it places nowhere itself.
+            accents.push_back(i);
+            if (!isAccentHere)
+                letters.push_back(i);
         }
     }
     return result;
