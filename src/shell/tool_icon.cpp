@@ -72,7 +72,7 @@ void paintShape(QPainter& painter, const DrawTool& tool) {
         // From one end over the top to the other, which are 8 beside the centre and 3 below it.
         const double radius = std::hypot(8.0, 3.0);
         painter.drawArc(QRectF(12 - radius, 15 - radius, 2 * radius, 2 * radius), -329, 3538);
-        paintPoints(painter, QPolygonF({{4, 18}, {20, 18}}));
+        paintPoints(painter, QList<QPointF>{{4, 18}, {20, 18}});
         break;
     }
     case DrawTool::Shape::Ellipse:
@@ -99,7 +99,7 @@ void paintShape(QPainter& painter, const DrawTool& tool) {
         QPainterPath path(QPointF(4, 18));
         path.cubicTo({6, 0}, {16, 26}, {20, 6});
         painter.drawPath(path);
-        paintPoints(painter, QPolygonF({{4, 18}, {20, 6}}));
+        paintPoints(painter, QList<QPointF>{{4, 18}, {20, 6}});
         break;
     }
     }

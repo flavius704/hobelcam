@@ -256,7 +256,9 @@ jobs:
         with:
           path: .ccache
           key: mac-${{ github.sha }}-${{ github.run_attempt }}
+      # Also after a build that failed: what did compile can say a lot already.
       - name: Test
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
         run: |
           result=0
           ctest --preset dev -j 2 --no-tests=error || result=$?
