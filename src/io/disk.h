@@ -6,6 +6,8 @@
 #include <functional>
 #include <optional>
 
+class QFileDevice;
+
 // What it takes for a file to survive a power cut, and to have a long name.
 namespace hobel::io {
 
@@ -35,9 +37,10 @@ bool moveToFreeName(const QString& from, const QString& to);
 // False if it is still there. Waits less, as what is left behind does no harm.
 bool removeFile(const QString& path);
 
-// On Windows a new file has the rights that its folder gives. If `from` has some of its own, `to`
-// gets the same, or others could read what a person has closed to them. Does its best, as the
-// permissions elsewhere: a folder on the network may let nobody change them.
-void takeOwnRights(const QString& from, const QString& to);
+// Gives the open and still empty file `to` the rights that `from` has of its own: on Windows those
+// that do not come from the folder, elsewhere the permissions with the group and on Linux the
+// access list. Otherwise others could read what a person has closed to them. Does its best, as a
+// folder on the network may let nobody change them, but never gives the group more for that.
+void takeRights(const QString& from, QFileDevice& to);
 
 } // namespace hobel::io

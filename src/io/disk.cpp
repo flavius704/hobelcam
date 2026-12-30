@@ -4,10 +4,13 @@
 #include "doc/system_path.h"
 
 #include <QFile>
+#include <QFileDevice>
 #include <QFileInfo>
+#include <QtEndian>
 
 #include <cerrno>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -19,12 +22,69 @@
 #include <qt_windows.h>
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#endif
+
+#ifdef Q_OS_LINUX
+#include <linux/posix_acl.h>
+#include <linux/posix_acl_xattr.h>
+#include <sys/xattr.h>
 #endif
 
 namespace hobel::io {
 
 namespace {
+
+#ifdef Q_OS_LINUX
+constexpr const char* kAccessList = "system.posix_acl_access";
+
+// Who else may do what with a file, as the system keeps it: a head, then one entry after another.
+class AccessList {
+public:
+    explicit AccessList(const std::filesystem::path& path) {
+        const ssize_t size = ::getxattr(path.c_str(), kAccessList, nullptr, 0);
+        if (size <= 0)
+            return;
+        m_bytes.resize(static_cast<std::size_t>(size));
+        // If it has just grown, what stays is a list that no file takes and that allows nothing.
+        const ssize_t got = ::getxattr(path.c_str(), kAccessList, m_bytes.data(), m_bytes.size());
+        if (got > 0)
+            m_bytes.resize(static_cast<std::size_t>(got));
+    }
+
+    bool isThere() const { return !m_bytes.empty(); }
+    unsigned ofGroup() const { return may(ACL_GROUP_OBJ); }
+    void closeToGroup() {
+        const unsigned rest = may(ACL_GROUP_OBJ) & may(ACL_OTHER);
+        const std::size_t at = placeOf(ACL_GROUP_OBJ);
+        if (at < m_bytes.size())
+            qToLittleEndian(static_cast<quint16>(rest), &m_bytes[at + kMay]);
+    }
+    bool giveTo(int file) const {
+        return ::fsetxattr(file, kAccessList, m_bytes.data(), m_bytes.size(), 0) == 0;
+    }
+
+private:
+    static constexpr std::size_t kMay = offsetof(posix_acl_xattr_entry, e_perm);
+
+    // The end if there is none.
+    std::size_t placeOf(unsigned whom) const {
+        constexpr std::size_t kEntry = sizeof(posix_acl_xattr_entry);
+        std::size_t at = sizeof(posix_acl_xattr_header);
+        for (; at + kEntry <= m_bytes.size(); at += kEntry)
+            if (qFromLittleEndian<quint16>(&m_bytes[at]) == whom)
+                return at;
+        return m_bytes.size();
+    }
+    unsigned may(unsigned whom) const {
+        const std::size_t at = placeOf(whom);
+        return at < m_bytes.size() ? qFromLittleEndian<quint16>(&m_bytes[at + kMay]) : 0U;
+    }
+
+    std::vector<unsigned char> m_bytes;
+};
+#endif
 
 #ifdef Q_OS_WIN
 // Until it works, or is refused for another reason than that somebody has the file open. The system
@@ -157,7 +217,7 @@ bool moveToFreeName(const QString& from, const QString& to) {
 #endif
 }
 
-void takeOwnRights([[maybe_unused]] const QString& from, [[maybe_unused]] const QString& to) {
+void takeRights(const QString& from, QFileDevice& to) {
 #ifdef Q_OS_WIN
     const std::filesystem::path old = doc::systemPath(from);
     DWORD size = 0;
@@ -174,7 +234,35 @@ void takeOwnRights([[maybe_unused]] const QString& from, [[maybe_unused]] const 
         (control & SE_DACL_AUTO_INHERITED))
         (void)::SetSecurityDescriptorControl(room.data(), SE_DACL_AUTO_INHERIT_REQ,
                                              SE_DACL_AUTO_INHERIT_REQ);
-    (void)::SetFileSecurityW(doc::systemPath(to).c_str(), DACL_SECURITY_INFORMATION, room.data());
+    (void)::SetFileSecurityW(doc::systemPath(to.fileName()).c_str(), DACL_SECURITY_INFORMATION,
+                             room.data());
+#else
+    struct stat old{};
+    struct stat made{};
+    const std::filesystem::path name = doc::systemPath(from);
+    const int file = to.handle();
+    if (::stat(name.c_str(), &old) != 0 || ::fstat(file, &made) != 0)
+        return;
+    // Only somebody who belongs to a group can give a file to it. Another one gets no more than
+    // everybody.
+    const bool isSameGroup =
+        made.st_gid == old.st_gid || ::fchown(file, static_cast<uid_t>(-1), old.st_gid) == 0;
+    mode_t mode = old.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO);
+    const auto closeToGroup = [&] { mode &= ~mode_t{S_IRWXG} | ((mode & S_IRWXO) << 3); };
+#ifdef Q_OS_LINUX
+    if (AccessList list(name); list.isThere()) {
+        if (!isSameGroup)
+            list.closeToGroup();
+        if (list.giveTo(file))
+            return;
+        // With a list these permissions say what the most is that anybody on it may do.
+        mode = (mode & ~mode_t{S_IRWXG}) | (mode & (list.ofGroup() << 3));
+    }
+    (void)::fremovexattr(file, kAccessList); // the folder can give one to each new file
+#endif
+    if (!isSameGroup)
+        closeToGroup();
+    (void)::fchmod(file, mode);
 #endif
 }
 
