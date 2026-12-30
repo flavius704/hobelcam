@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/pdf_read.h"
 #include "support/peak_memory.h"
+#include "support/test_parts.h"
 #include "support/work_timer.h"
 
 #include <QTest>
@@ -294,5 +295,5 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(ReviewM2ManySmall)
+HOBEL_PARTS_TEST_MAIN(ReviewM2ManySmall)
 #include "review_m2_many_small.moc"
