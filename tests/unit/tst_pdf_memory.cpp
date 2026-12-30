@@ -83,14 +83,17 @@ private slots:
     void largeObjects_data() {
         QTest::addColumn<QByteArray>("file");
         constexpr int kParts = 950'000;
+        // Two are more than the sixteenth of the work allows, and reading them all takes minutes.
+        const auto count = [](int all) { return hobel::test::kIsSanitized ? 2 : all; };
         const QByteArray keys = repeated(
             300'000, [](int i) { return '/' + QByteArray::number(i + 50'000, 36) + " 1"; });
-        QTest::newRow("names") << large(17, '[' + QByteArray("/A").repeated(kParts) + ']');
-        QTest::newRow("strings") << large(12, '[' + QByteArray("(a)").repeated(kParts) + ']');
-        QTest::newRow("numbers") << large(17, '[' + QByteArray("1 ").repeated(kParts) + ']');
-        QTest::newRow("entries") << large(17, "<<" + keys + ">>");
+        QTest::newRow("names") << large(count(17), '[' + QByteArray("/A").repeated(kParts) + ']');
+        QTest::newRow("strings") << large(count(12),
+                                          '[' + QByteArray("(a)").repeated(kParts) + ']');
+        QTest::newRow("numbers") << large(count(17), '[' + QByteArray("1 ").repeated(kParts) + ']');
+        QTest::newRow("entries") << large(count(17), "<<" + keys + ">>");
         QTest::newRow("a name and a list")
-            << large(17, '[' + QByteArray("/A[]").repeated(kParts / 2) + ']');
+            << large(count(17), '[' + QByteArray("/A[]").repeated(kParts / 2) + ']');
     }
     void largeObjects() { staysBounded(); }
 
