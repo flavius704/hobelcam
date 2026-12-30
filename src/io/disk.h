@@ -35,4 +35,9 @@ bool moveToFreeName(const QString& from, const QString& to);
 // False if it is still there. Waits less, as what is left behind does no harm.
 bool removeFile(const QString& path);
 
+// On Windows a new file has the rights that its folder gives. If `from` has some of its own, `to`
+// gets the same, or others could read what a person has closed to them. Does its best, as the
+// permissions elsewhere: a folder on the network may let nobody change them.
+void takeOwnRights(const QString& from, const QString& to);
+
 } // namespace hobel::io

@@ -225,8 +225,10 @@ std::optional<FileError> StagedFile::begin(const std::function<bool()>& isCancel
         removeLeftOver(m_device->destination);
     if (!file.begin())
         return writeFailed(file.errorString());
-    if (isShort && old.exists())
+    if (isShort && old.exists()) {
+        takeOwnRights(m_device->destination, file.fileName());
         file.setPermissions(old.permissions());
+    }
     m_device->isCancelled = isCancelled;
     m_device->open(QIODevice::WriteOnly | QIODevice::Unbuffered);
     return std::nullopt;

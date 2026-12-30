@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <string>
 #include <system_error>
+#include <vector>
 
 #ifdef Q_OS_WIN
 #include <io.h>
@@ -59,6 +60,27 @@ std::error_code move(const QString& from, const QString& to, DWORD how,
     const std::filesystem::path place = doc::systemPath(to);
     return whileInUse(
         kToMove, [&] { return ::MoveFileExW(old.c_str(), place.c_str(), how); }, mayStill);
+}
+
+// Whether somebody gave or refused something for this file, and not for its folder.
+bool isAnyOwn(PSECURITY_DESCRIPTOR rights) {
+    SECURITY_DESCRIPTOR_CONTROL control = 0;
+    DWORD revision = 0;
+    BOOL isThere = FALSE;
+    BOOL isDefault = FALSE;
+    PACL list = nullptr;
+    if (!::GetSecurityDescriptorControl(rights, &control, &revision) ||
+        !::GetSecurityDescriptorDacl(rights, &isThere, &list, &isDefault) || !isThere || !list)
+        return false;
+    if (control & SE_DACL_PROTECTED)
+        return true;
+    for (DWORD i = 0; i < list->AceCount; ++i) {
+        void* entry = nullptr;
+        if (::GetAce(list, i, &entry) &&
+            !(static_cast<const ACE_HEADER*>(entry)->AceFlags & INHERITED_ACE))
+            return true;
+    }
+    return false;
 }
 #endif
 
@@ -132,6 +154,27 @@ bool moveToFreeName(const QString& from, const QString& to) {
     if (QFileInfo::exists(to) || QFileInfo(to).isSymLink())
         return false;
     return std::rename(QFile::encodeName(from).constData(), QFile::encodeName(to).constData()) == 0;
+#endif
+}
+
+void takeOwnRights([[maybe_unused]] const QString& from, [[maybe_unused]] const QString& to) {
+#ifdef Q_OS_WIN
+    const std::filesystem::path old = doc::systemPath(from);
+    DWORD size = 0;
+    (void)::GetFileSecurityW(old.c_str(), DACL_SECURITY_INFORMATION, nullptr, 0, &size);
+    std::vector<DWORD> room(size / sizeof(DWORD) + 1); // a list of rights starts at a whole number
+    if (size == 0 ||
+        !::GetFileSecurityW(old.c_str(), DACL_SECURITY_INFORMATION, room.data(), size, &size) ||
+        !isAnyOwn(room.data()))
+        return;
+    // Without this the system forgets that the others follow the folder.
+    SECURITY_DESCRIPTOR_CONTROL control = 0;
+    DWORD revision = 0;
+    if (::GetSecurityDescriptorControl(room.data(), &control, &revision) &&
+        (control & SE_DACL_AUTO_INHERITED))
+        (void)::SetSecurityDescriptorControl(room.data(), SE_DACL_AUTO_INHERIT_REQ,
+                                             SE_DACL_AUTO_INHERIT_REQ);
+    (void)::SetFileSecurityW(doc::systemPath(to).c_str(), DACL_SECURITY_INFORMATION, room.data());
 #endif
 }
 
