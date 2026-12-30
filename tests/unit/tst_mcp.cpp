@@ -6,6 +6,7 @@
 #include "hobel/mcp_server.h"
 #include "hobel/mcp_tools.h"
 #include "io/staged_file.h"
+#include "proto/project_path.h"
 #include "support/peer.h"
 #include "support/small_pdf.h"
 #include "support/test_main.h"
@@ -405,7 +406,7 @@ private slots:
         QCOMPARE(begun.value(str("serverInfo"))[str("name")], QJsonValue(str("hobelcam")));
         const QString advice = begun.value(str("instructions")).toString();
         QVERIFY(advice.contains(str("project_open")));
-        QVERIFY(advice.endsWith(u'\n' + QFileInfo(file("w")).canonicalFilePath()));
+        QVERIFY(advice.endsWith(u'\n' + hobel::proto::withoutLinks(file("w")).value()));
         agent.notify("notifications/initialized");
         const QJsonObject listed =
             agent.answer(agent.send("tools/list")).value(str("result")).toObject();
@@ -434,7 +435,7 @@ private slots:
         QVERIFY(found.value(str("capabilities")).toObject().contains(str("tools")));
         QVERIFY(found.value(str("instructions"))
                     .toString()
-                    .endsWith(u'\n' + QFileInfo(file("w")).canonicalFilePath()));
+                    .endsWith(u'\n' + hobel::proto::withoutLinks(file("w")).value()));
         const QJsonObject listed = ask("tools/list").value(str("result")).toObject();
         for (const QJsonObject& result : {found, listed}) {
             QVERIFY(result.value(str("ttlMs")).toInt() > 0);
@@ -776,7 +777,7 @@ private slots:
                  2);
         QCOMPARE(agent.tool("export_file", on(obj({{"sheet", "s1"}, {"file", "b.svg"}})))
                      .value(str("file")),
-                 QJsonValue(QFileInfo(file("w")).canonicalFilePath() + str("/b.svg")));
+                 QJsonValue(hobel::proto::withoutLinks(file("w")).value() + str("/b.svg")));
         QVERIFY(content(file("w/b.svg")).contains(str("<svg")));
         // The registry says no to a second one, and the agent has to ask for it.
         QCOMPARE(codeOf(agent.tool("export_file", on(obj({{"sheet", "s1"}, {"file", "b.svg"}})))),
@@ -1157,7 +1158,7 @@ private slots:
             agent.tool("project_new", obj({{"path", "new.hbl"}, {"size", QJsonArray{300, 200}}}));
         const QJsonObject handle = obj({{"project", made.value(str("project"))}});
         QCOMPARE(made.value(str("file")).toString(),
-                 QFileInfo(file("w")).canonicalFilePath() + str("/new.hbl"));
+                 hobel::proto::withoutLinks(file("w")).value() + str("/new.hbl"));
         QVERIFY(!QFileInfo::exists(file("w/new.hbl")));
         QVERIFY(!agent.tool("project_save", handle).contains(str("code")));
         QVERIFY(QFileInfo::exists(file("w/new.hbl")));

@@ -474,6 +474,9 @@ private slots:
         QTest::addColumn<QString>("name");
         QTest::newRow("as it was typed") << str("job.hbl");
         QTest::newRow("through a linked folder") << str("jobs/job.hbl");
+#ifdef Q_OS_WIN
+        QTest::newRow("through a junction") << str("same/job.hbl");
+#endif
     }
     void saveAsToOwnPath() {
         if (!canMakeLinks())
@@ -483,6 +486,9 @@ private slots:
         auto gui = create("job.hbl");
         QVERIFY(gui && doneAt(draw(*gui)) == 1 && doneAt(save(*gui)) == 1);
         QVERIFY(makeLink(m_dir->path(), file("jobs")));
+#ifdef Q_OS_WIN
+        QVERIFY(makeJunction(m_dir->path(), file("same")));
+#endif
         const QString path = file("job.hbl");
         const QByteArray before = bytesOf(path);
         QVERIFY(QFile::rename(path, file("other.hbl")) && makeLink(file("other.hbl"), path));

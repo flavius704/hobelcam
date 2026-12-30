@@ -138,16 +138,6 @@ std::optional<QString> absolute(const QString& path) {
     return result;
 }
 
-// As doc::behindLinks().
-std::optional<QString> withoutLinks(const QString& path) {
-#ifdef Q_OS_WIN
-    // Qt keeps the names there as they were typed, and Windows has a second, short one for many.
-    if (const auto found = finalPath(doc::systemPath(path)))
-        return QDir::fromNativeSeparators(QString::fromStdWString(*found));
-#endif
-    return doc::behindLinks(path);
-}
-
 // Whether programs on Windows, and Qt in this one, reach another file under this path: they take a
 // dot off the end of a folder's name. The lock would be for one file and the writing to the other.
 bool isTakenForAnother([[maybe_unused]] const QString& canonical) {
@@ -187,6 +177,15 @@ bool isRandomId(QStringView text) {
     return text.size() == 32 && std::ranges::all_of(text, [](QChar c) {
                return (c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f');
            });
+}
+
+std::optional<QString> withoutLinks(const QString& path) {
+#ifdef Q_OS_WIN
+    // Qt keeps the names there as they were typed, and Windows has a second, short one for many.
+    if (const auto found = finalPath(doc::systemPath(path)))
+        return QDir::fromNativeSeparators(QString::fromStdWString(*found));
+#endif
+    return doc::behindLinks(path);
 }
 
 ProjectPath ProjectPath::untitled() {

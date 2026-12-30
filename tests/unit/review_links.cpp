@@ -11,12 +11,6 @@
 #include <QTemporaryDir>
 
 #include <memory>
-#include <string>
-#include <vector>
-
-#ifdef Q_OS_WIN
-#include <winioctl.h>
-#endif
 
 using namespace hobel::test;
 
@@ -30,42 +24,6 @@ QByteArray bytesOf(const QString& path) {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
 }
-
-#ifdef Q_OS_WIN
-bool makeJunction(const QString& to, const QString& at) {
-    const std::wstring shown = QDir::toNativeSeparators(to).toStdWString();
-    const std::wstring real = L"\\??\\" + shown;
-    const std::wstring name = QDir::toNativeSeparators(at).toStdWString();
-    // Tag, length and nothing. Then where the two names begin and how long they are, in bytes.
-    const std::size_t realSize = real.size() * sizeof(wchar_t);
-    const std::size_t shownSize = shown.size() * sizeof(wchar_t);
-    std::vector<WORD> data{WORD(IO_REPARSE_TAG_MOUNT_POINT & 0xffff),
-                           WORD(IO_REPARSE_TAG_MOUNT_POINT >> 16),
-                           WORD(realSize + shownSize + 12),
-                           0,
-                           0,
-                           WORD(realSize),
-                           WORD(realSize + 2),
-                           WORD(shownSize)};
-    for (const std::wstring& each : {real, shown}) {
-        data.insert(data.end(), each.begin(), each.end());
-        data.push_back(0);
-    }
-    if (!::CreateDirectoryW(name.c_str(), nullptr))
-        return false;
-    HANDLE folder =
-        ::CreateFileW(name.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-                      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (folder == INVALID_HANDLE_VALUE)
-        return false;
-    DWORD size = 0;
-    const bool isDone =
-        ::DeviceIoControl(folder, FSCTL_SET_REPARSE_POINT, data.data(),
-                          DWORD(data.size() * sizeof(WORD)), nullptr, 0, &size, nullptr) != 0;
-    ::CloseHandle(folder);
-    return isDone;
-}
-#endif
 
 } // namespace
 
@@ -125,8 +83,124 @@ private slots:
         const auto roots = hobel::mcp::Roots::of({file("root")});
         QVERIFY(roots);
         const auto got = roots.value().inside(QStringLiteral("out/there"));
-        QEXPECT_FAIL("", "Qt does not follow junctions, and the server believes it", Continue);
         QVERIFY(!got);
+#endif
+    }
+
+    // Other spellings of places outside. Only asked for, nothing is written there.
+    void noWayOut_data() {
+        QTest::addColumn<QString>("path"); // %1 is the folder above both, %2 its short name
+        for (const char* path :
+             {R"(out/a.svg)", R"(OUT/a.svg)", R"(out\a.svg)", R"(out/new/a.svg)",
+              R"(new\..\out\a.svg)", R"(sub/..\out/a.svg)", R"(out./a.svg)", R"(out)", R"(out/)",
+              R"(out.)", R"(../wide/a.svg)", R"(..\wide\a.svg)",
+              // One after the other, and to the folder above.
+              R"(twice/a.svg)", R"(in/deep/a.svg)", R"(up/wide/a.svg)", R"(up/a.svg)",
+              R"(up/root/out/a.svg)", R"(out/back/out/a.svg)",
+              // Whole paths, for the system itself, for a device and on the network.
+              R"(%1/wide/a.svg)", R"(%1/root/out/a.svg)", R"(\\?\%1\root\out\a.svg)",
+              R"(\\?\%1\wide\a.svg)", R"(//?/%1/root/out/a.svg)", R"(\\.\%1\root\out\a.svg)",
+              R"(//./%1/wide/a.svg)", R"(\\?\%1\root\..\wide\a.svg)", R"(\\localhost\none\a.svg)",
+              R"(\\?\UNC\localhost\none\a.svg)", R"(%2/root/out/a.svg)", R"(%2/wide/a.svg)",
+              R"(%2/ROOT/OUT/a.svg)"})
+            QTest::newRow(path) << QString::fromLatin1(path);
+    }
+    void noWayOut() {
+#ifndef Q_OS_WIN
+        QSKIP("Only Windows has junctions.");
+#else
+        QFETCH(QString, path);
+        QVERIFY(QDir(m_dir->path()).mkdir(QStringLiteral("root/sub")));
+        // Taken away before the folder is, so that nobody deletes through them.
+        const char* const junctions[][2] = {{"wide", "root/out"},    {"root/out", "root/twice"},
+                                            {"root/sub", "root/in"}, {"wide", "root/sub/deep"},
+                                            {".", "root/up"},        {"root", "wide/back"}};
+        const auto away = qScopeGuard([&] {
+            for (const auto& each : junctions)
+                (void)QDir().rmdir(file(each[1]));
+        });
+        for (const auto& each : junctions)
+            QVERIFY2(makeJunction(QDir::cleanPath(file(each[0])), file(each[1])), each[1]);
+        const QString whole = QDir::toNativeSeparators(m_dir->path());
+        std::vector<wchar_t> brief(1000);
+        QVERIFY(::GetShortPathNameW(whole.toStdWString().c_str(), brief.data(), 1000));
+        path.replace(QStringLiteral("%1"), whole);
+        path.replace(QStringLiteral("%2"), QString::fromWCharArray(brief.data()));
+        for (const char* given : {"root", "wide/back", "root/up/ROOT"}) {
+            const auto roots = hobel::mcp::Roots::of({file(given)});
+            QVERIFY(roots);
+            const auto got = roots.value().inside(path);
+            QVERIFY2(!got, got ? qPrintable(got.value()) : "");
+        }
+#endif
+    }
+
+    // The person who sets the server up may name the folder in any way that Windows takes, and so
+    // may the agent.
+    void anyNameOfTheFolder() {
+#ifndef Q_OS_WIN
+        QSKIP("Only Windows has junctions.");
+#else
+        QVERIFY(QDir(m_dir->path()).mkdir(QStringLiteral("root/a long name")));
+        const auto away = qScopeGuard([&] {
+            for (const char* each : {"alias of it", "alias", "root/a long name/out"})
+                (void)QDir().rmdir(file(each));
+        });
+        QVERIFY(makeJunction(file("wide"), file("root/a long name/out")));
+        QVERIFY(makeJunction(file("root"), file("alias")));
+        QVERIFY(makeJunction(file("alias"), file("alias of it")));
+        QVERIFY(write(file("root/a long name/there"), "1"));
+        const QString whole = QDir::toNativeSeparators(file("root/a long name"));
+        std::vector<wchar_t> brief(1000);
+        QVERIFY(::GetShortPathNameW(whole.toStdWString().c_str(), brief.data(), 1000));
+        const QStringList names{whole,
+                                // Wine tells how a name is spelled only if it is a short one.
+                                file("ROOT/a long name"), whole + u'\\',
+                                QStringLiteral("\\\\?\\") + whole,
+                                QString::fromWCharArray(brief.data()), file("alias/a long name"),
+                                file("ALIAS OF IT/a long name")};
+        for (const QString& root : names) {
+            const auto roots = hobel::mcp::Roots::of({root});
+            QVERIFY2(roots, qPrintable(root));
+            for (const QString& name : names) {
+                const QString said = root + QStringLiteral(" <- ") + name;
+                for (const char* each : {"/there", "/new.svg", "/new/a.svg"}) {
+                    const auto got = roots.value().inside(name + QString::fromLatin1(each));
+                    QVERIFY2(got, qPrintable(said));
+                    QCOMPARE(got.value(), roots.value().folders()[0] + QString::fromLatin1(each));
+                    // The server asks twice, and the answers have to agree.
+                    QCOMPARE(roots.value().inside(got.value()).value(), got.value());
+                }
+                QVERIFY2(!roots.value().inside(name + QStringLiteral("/out/there")),
+                         qPrintable(said));
+            }
+        }
+#endif
+    }
+
+    // The answer names the place that was looked at, so turning the junction afterwards does not
+    // take the file elsewhere, and a new one is found when it is asked for again.
+    void turnedAfterTheCheck() {
+#ifndef Q_OS_WIN
+        QSKIP("Only Windows has junctions.");
+#else
+        const QDir dir(m_dir->path());
+        QVERIFY(dir.mkdir(QStringLiteral("root/sub")));
+        const auto away = qScopeGuard([&] {
+            for (const char* each : {"root/j", "root/new"})
+                (void)QDir().rmdir(file(each));
+        });
+        QVERIFY(makeJunction(file("root/sub"), file("root/j")));
+        const auto roots = hobel::mcp::Roots::of({file("root")});
+        const QString old = roots.value().inside(QStringLiteral("j/a.svg")).value();
+        const QString made = roots.value().inside(QStringLiteral("new/a.svg")).value();
+        QVERIFY(dir.rmdir(QStringLiteral("root/j")));
+        QVERIFY(makeJunction(file("wide"), file("root/j")));
+        QVERIFY(old.endsWith(QStringLiteral("/root/sub/a.svg")));
+        QCOMPARE(roots.value().inside(old).value(), old);
+        QVERIFY(!roots.value().inside(QStringLiteral("j/a.svg")));
+        QVERIFY(makeJunction(file("wide"), file("root/new")));
+        QVERIFY(!roots.value().inside(made));
 #endif
     }
 };

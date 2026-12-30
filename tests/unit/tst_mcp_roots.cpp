@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 // What an agent may reach, with links that lead in and out.
 #include "hobel/mcp_roots.h"
+#include "proto/project_path.h"
 #include "support/links.h"
 #include "support/test_main.h"
 
@@ -35,7 +36,7 @@ private slots:
         QVERIFY(makeLink(file("w"), file("alias")));
         QVERIFY(write(file("wide/there"), "x"));
         QVERIFY(makeLink(file("wide/there"), file("w/there")));
-        const QString real = QFileInfo(file("w")).canonicalFilePath();
+        const QString real = hobel::proto::withoutLinks(file("w")).value();
         const Roots roots = Roots::of({file("alias"), file("w/sub")}).value();
         QCOMPARE(roots.folders(), (QStringList{real, real + str("/sub")}));
         const auto inside = [&](const QString& path) {
@@ -63,6 +64,41 @@ private slots:
         QCOMPARE(Roots::of({file("wide/there")}).error().code, str("not_found"));
         QCOMPARE(Roots::of({str("/")}).value().inside(str("etc/x")).value().endsWith(str("/x")),
                  true);
+    }
+
+    // Anybody may make one, and Qt takes it for a folder like others.
+    void junctions() {
+#ifndef Q_OS_WIN
+        QSKIP("Only Windows has junctions.");
+#else
+        for (const char* name : {"j", "j/root", "j/root/sub", "j/wide", "j/gone"})
+            QVERIFY(QDir(m_dir.path()).mkdir(str(name)));
+        QVERIFY(write(file("j/wide/there"), "x"));
+        QVERIFY(makeJunction(file("j/wide"), file("j/root/out")));
+        QVERIFY(makeJunction(file("j/root/sub"), file("j/root/in")));
+        QVERIFY(makeJunction(file("j/gone"), file("j/root/dangling")));
+        QVERIFY(QDir(m_dir.path()).rmdir(str("j/gone")));
+        QVERIFY(makeJunction(file("j/root"), file("j/alias")));
+        QVERIFY(write(file("j/root/out/there"), "y"));
+        const QString real = hobel::proto::withoutLinks(file("j/root")).value();
+        for (const char* given : {"j/root", "j/alias"}) {
+            const Roots roots = Roots::of({file(given)}).value();
+            QCOMPARE(roots.folders(), QStringList(real));
+            const auto inside = [&](const QString& path) {
+                const auto got = roots.inside(path);
+                return got ? got.value() : got.error().code;
+            };
+            QCOMPARE(inside(str("a.hbl")), real + str("/a.hbl"));
+            QCOMPARE(inside(file("j/root/new/a.hbl")), real + str("/new/a.hbl"));
+            QCOMPARE(inside(file("j/alias/a.hbl")), real + str("/a.hbl"));
+            QCOMPARE(inside(str("in/a.hbl")), real + str("/sub/a.hbl"));
+            for (const char* outside :
+                 {"out", "out/there", "out/a.hbl", "out/new/a.hbl", "dangling", "dangling/a.hbl"})
+                QCOMPARE(inside(str(outside)), str("outside_roots"));
+        }
+        // Windows still calls it a folder, but does not say where it leads.
+        QCOMPARE(Roots::of({file("j/root/dangling")}).error().code, str("invalid_path"));
+#endif
     }
 };
 
