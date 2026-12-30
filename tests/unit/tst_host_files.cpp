@@ -4,6 +4,7 @@
 #include "io/hbl_read.h"
 #include "io/zip.h"
 #include "proto/host_finder.h"
+#include "support/links.h"
 #include "support/peer.h"
 #include "support/test_main.h"
 
@@ -341,6 +342,8 @@ private slots:
     }
     void changedByOthers() {
         QFETCH(QString, reason);
+        if (reason == u"link" && !canMakeLinks())
+            QSKIP("This user may not make links.");
         auto gui = create("job.hbl");
         QVERIFY(gui && doneAt(draw(*gui)) == 1 && doneAt(save(*gui)) == 1);
         QVERIFY(gui->next("session.file") && gui->next("session.file"));
@@ -355,7 +358,7 @@ private slots:
             if (!QFile::setPermissions(path, QFile::Permissions()) || bytesOf(path) == before)
                 QSKIP("This account may read everything.");
         } else {
-            QVERIFY(QFile::rename(path, file("other.hbl")) && QFile::link(file("other.hbl"), path));
+            QVERIFY(QFile::rename(path, file("other.hbl")) && makeLink(file("other.hbl"), path));
             reason = str("changed");
         }
         const QStringList there = files();
@@ -473,17 +476,16 @@ private slots:
         QTest::newRow("through a linked folder") << str("jobs/job.hbl");
     }
     void saveAsToOwnPath() {
-#ifndef Q_OS_UNIX
-        QSKIP("Links and pipes need a system that has them.");
-#else
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         QFETCH(QString, name);
         const std::string typed = name.toStdString();
         auto gui = create("job.hbl");
         QVERIFY(gui && doneAt(draw(*gui)) == 1 && doneAt(save(*gui)) == 1);
-        QVERIFY(QFile::link(m_dir->path(), file("jobs")));
+        QVERIFY(makeLink(m_dir->path(), file("jobs")));
         const QString path = file("job.hbl");
         const QByteArray before = bytesOf(path);
-        QVERIFY(QFile::rename(path, file("other.hbl")) && QFile::link(file("other.hbl"), path));
+        QVERIFY(QFile::rename(path, file("other.hbl")) && makeLink(file("other.hbl"), path));
         QVERIFY(doneAt(draw(*gui)) == 2);
 
         QCOMPARE(codeOf(save(*gui)), str("file_changed"));
@@ -493,8 +495,13 @@ private slots:
         QCOMPARE(bytesOf(file("other.hbl")), before);
         QVERIFY(QFileInfo(path).isSymLink());
 
+        // Something else that is no file but can be replaced. Windows has no such thing.
         const auto pipe = [&] {
+#ifdef Q_OS_UNIX
             return QFile::remove(path) && ::mkfifo(QFile::encodeName(path).constData(), 0600) == 0;
+#else
+            return QFile::remove(path);
+#endif
         };
         QVERIFY(pipe());
         QCOMPARE(codeOf(save(*gui)), str("file_changed"));
@@ -508,7 +515,6 @@ private slots:
         QVERIFY(QFile::remove(path));
         QCOMPARE(codeOf(saveAs(*gui, typed.c_str())), str("file_changed"));
         QCOMPARE(saveAs(*gui, typed.c_str(), true), saved(path, 2));
-#endif
     }
 
     void saveAsElsewhere() {
@@ -553,11 +559,11 @@ private slots:
         QVERIFY(gui && doneAt(draw(*gui)) == 1);
         QCOMPARE(saveAs(*gui, "job.hbl"), saved(file("job.hbl"), 1));
         QCOMPARE(doneAt(draw(*gui)), 2);
-#ifndef Q_OS_WIN // where Qt makes a shortcut, which is a file of its own
-        QVERIFY(QFile::link(file("job.hbl"), file("link.hbl")));
-        QCOMPARE(saveAs(*gui, "link.hbl"), saved(file("job.hbl"), 2));
-        QVERIFY(QFileInfo(file("link.hbl")).isSymLink());
-#endif
+        if (canMakeLinks()) {
+            QVERIFY(makeLink(file("job.hbl"), file("link.hbl")));
+            QCOMPARE(saveAs(*gui, "link.hbl"), saved(file("job.hbl"), 2));
+            QVERIFY(QFileInfo(file("link.hbl")).isSymLink());
+        }
         write(file("job.hbl"), "x");
         QCOMPARE(codeOf(saveAs(*gui, "job.hbl")), str("file_changed"));
         QCOMPARE(doneAt(saveAs(*gui, "job.hbl", true)), 2);

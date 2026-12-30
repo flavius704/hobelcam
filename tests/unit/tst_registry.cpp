@@ -2,6 +2,7 @@
 #include "doc/system_path.h"
 #include "proto/host_finder.h"
 #include "proto/registry.h"
+#include "support/links.h"
 #include "support/test_main.h"
 
 #include <QCryptographicHash>
@@ -22,6 +23,9 @@
 
 using namespace hobel;
 using namespace hobel::proto;
+using hobel::test::addName;
+using hobel::test::canMakeLinks;
+using hobel::test::makeLink;
 using For = ProjectPath::For;
 
 namespace {
@@ -244,21 +248,22 @@ private slots:
         QVERIFY(PathLock::take(registry(), path));
     }
 
-#ifdef Q_OS_UNIX
     void links() {
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         const ProjectPath path = project(QStringLiteral("a.hbl"));
-        QVERIFY(QFile::link(file(QStringLiteral("a.hbl")), file(QStringLiteral("l.hbl"))));
+        QVERIFY(makeLink(file(QStringLiteral("a.hbl")), file(QStringLiteral("l.hbl"))));
         QCOMPARE(ProjectPath::of(file(QStringLiteral("l.hbl")), For::Existing).value(), path);
         // Saving would go to where the link leads.
-        QVERIFY(QFile::link(file(QStringLiteral("none")), file(QStringLiteral("dangling"))));
+        QVERIFY(makeLink(file(QStringLiteral("none")), file(QStringLiteral("dangling"))));
         QCOMPARE(ProjectPath::of(file(QStringLiteral("dangling")), For::New).error().code,
                  QStringLiteral("already_exists"));
-        std::filesystem::create_hard_link(file(QStringLiteral("a.hbl")).toStdString(),
-                                          file(QStringLiteral("h.hbl")).toStdString());
+        QVERIFY(addName(file(QStringLiteral("a.hbl")), file(QStringLiteral("h.hbl"))));
         QCOMPARE(ProjectPath::of(file(QStringLiteral("a.hbl")), For::Existing).error().code,
                  QStringLiteral("several_names"));
     }
 
+#ifdef Q_OS_UNIX
     // On a disk that tells them apart, as here, these are two projects.
     void caseMatters() {
         write(file(QStringLiteral("a.hbl")));
@@ -293,7 +298,7 @@ private slots:
         QVERIFY(QDir().mkdir(file(QStringLiteral("real"))));
         std::filesystem::permissions(file(QStringLiteral("real")).toStdString(),
                                      std::filesystem::perms(0700));
-        QVERIFY(QFile::link(file(QStringLiteral("real")), folder()));
+        QVERIFY(makeLink(file(QStringLiteral("real")), folder()));
         QCOMPARE(Registry::open(folder(), socketRules()).error().code,
                  QStringLiteral("unsafe_runtime_dir"));
         // Nor the folder of another user.
@@ -309,7 +314,7 @@ private slots:
         const HostRecord record{path.shared(), kId, 1, 1};
         registry();
         write(file(QStringLiteral("elsewhere")), recordBytes(record));
-        QVERIFY(QFile::link(file(QStringLiteral("elsewhere")), recordFile(path)));
+        QVERIFY(makeLink(file(QStringLiteral("elsewhere")), recordFile(path)));
         QCOMPARE(registry().find(path).error().code, QStringLiteral("unsafe_runtime_dir"));
         QVERIFY(QFile::remove(recordFile(path)));
         write(recordFile(path), recordBytes(record));
@@ -319,7 +324,7 @@ private slots:
         QCOMPARE(registry().find(path).error().code, QStringLiteral("unsafe_runtime_dir"));
 
         const QString lock = folder() + u'/' + path.key() + QStringLiteral(".lock");
-        QVERIFY(QFile::link(file(QStringLiteral("elsewhere")), lock));
+        QVERIFY(makeLink(file(QStringLiteral("elsewhere")), lock));
         QCOMPARE(PathLock::take(registry(), path).error().code,
                  QStringLiteral("unsafe_runtime_dir"));
     }

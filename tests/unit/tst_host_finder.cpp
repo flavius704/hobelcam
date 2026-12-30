@@ -2,6 +2,7 @@
 #include "proto/host_finder.h"
 #include "proto/message.h"
 #include "proto/registry.h"
+#include "support/links.h"
 #include "support/test_main.h"
 
 #include <QDir>
@@ -21,6 +22,8 @@
 
 using namespace hobel;
 using namespace hobel::proto;
+using hobel::test::canMakeLinks;
+using hobel::test::makeLink;
 using namespace std::chrono_literals;
 
 namespace {
@@ -405,15 +408,18 @@ private slots:
         QVERIFY(!QFile::exists(registryPath() + u'/' + name));
         QVERIFY(QFile::exists(registryPath() + u'/' + path.key() + QStringLiteral(".json")));
     }
+#endif
 
     void otherSpellings() {
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         QVERIFY(QDir(m_dir->path()).mkpath(QString::fromUtf8("Ąžuolas/a")));
         const QString name = QString::fromUtf8("Ąžuolas/Lenta – 1.hbl");
         const auto first = look(project(name));
         QTRY_VERIFY_WITH_TIMEOUT(first->isDone(), 15000);
         QVERIFY(first->connection);
-        QVERIFY(QFile::link(file(name), file(QStringLiteral("link.hbl"))));
-        QVERIFY(QFile::link(file(QString::fromUtf8("Ąžuolas")), file(QStringLiteral("dir"))));
+        QVERIFY(makeLink(file(name), file(QStringLiteral("link.hbl"))));
+        QVERIFY(makeLink(file(QString::fromUtf8("Ąžuolas")), file(QStringLiteral("dir"))));
         for (const QString& other :
              {QStringLiteral("link.hbl"), QString::fromUtf8("dir/Lenta – 1.hbl"),
               QString::fromUtf8("Ąžuolas/a/..//./Lenta – 1.hbl")}) {
@@ -425,7 +431,6 @@ private slots:
         }
         QCOMPARE(starts(), 1);
     }
-#endif
 
     // Destroyed at any moment, it takes the host it started with it.
     void givenUp() {

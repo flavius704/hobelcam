@@ -6,6 +6,7 @@
 #include "shell/main_window.h"
 #include "shell/project_client.h"
 #include "shell/project_tab.h"
+#include "support/links.h"
 #include "support/peer.h"
 #include "support/process_control.h"
 #include "support/widget_test_main.h"
@@ -36,7 +37,9 @@ using namespace hobel::shell;
 using hobel::proto::Mode;
 using hobel::proto::ProjectPath;
 using hobel::test::canCloseFolders;
+using hobel::test::canMakeLinks;
 using hobel::test::letWriteInto;
+using hobel::test::makeLink;
 using hobel::test::obj;
 using hobel::test::Process;
 using hobel::test::str;
@@ -522,13 +525,10 @@ private slots:
             QVERIFY(other.open(QFile::WriteOnly) && other.write("not mine") == 8);
             before = "not mine";
         }
-#ifdef Q_OS_WIN
-        // Qt makes a shortcut there, which is another file.
+        if (what == 3 && !canMakeLinks())
+            QSKIP("This user may not make links.");
         if (what == 3)
-            QSKIP("Links on Windows are for M0-16.");
-#endif
-        if (what == 3)
-            QVERIFY(QFile::rename(path, file("real.hbl")) && QFile::link(file("real.hbl"), path));
+            QVERIFY(QFile::rename(path, file("real.hbl")) && makeLink(file("real.hbl"), path));
         window.close();
         // The next box may well stand where this one stood in memory.
         const QPointer<QMessageBox> box = question(window);
