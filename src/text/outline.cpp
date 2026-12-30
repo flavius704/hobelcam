@@ -15,6 +15,7 @@
 #include <QGlyphRun>
 #include <QGuiApplication>
 #include <QHash>
+#include <QMutex>
 #include <QPainterPath>
 #include <QRawFont>
 #include <QSet>
@@ -215,6 +216,13 @@ public:
         });
     }
 
+    [[nodiscard]] QStringList families() const {
+        QStringList all;
+        for (const Pair& names : m_names)
+            all << names.families;
+        return all;
+    }
+
 private:
     // Family and style by the numbers of their kinds: for programs that know four styles in a
     // family, for all others, and by weight, width and slope alone.
@@ -267,6 +275,41 @@ private:
     std::array<Pair, kKinds.size() + 1> m_names;
 };
 
+// The family in the list that has this as another of its names, for example in another language.
+// Not every system looks for one by itself, and those take some other font then. Reads only one
+// font of each family, so the name that a single weight has for itself is not found.
+std::optional<QString> familyNamed([[maybe_unused]] const QString& name) {
+#if defined(Q_OS_WIN) || defined(Q_OS_DARWIN)
+    static QMutex mutex;
+    static QStringList known;
+    static QHash<QString, QString> listed; // empty for a name that several have
+    const QStringList families = QFontDatabase::families();
+    if (families.contains(name, Qt::CaseInsensitive))
+        return std::nullopt;
+    const QMutexLocker lock(&mutex);
+    if (families != known) {
+        listed.clear();
+        for (const QString& family : families) {
+            const QRawFont font = QRawFont::fromFont(fontAt({family, {}, QFont::Normal}, 1000));
+            const QStringList names = Names(font).families();
+            // It can be a font that only stands for this one.
+            if (!std::ranges::any_of(names, [&](const QString& n) { return isFamily(family, n); }))
+                continue;
+            for (const QString& other : names) {
+                const auto at = listed.tryEmplace(other.toCaseFolded(), family);
+                if (!at.inserted && *at.iterator != family)
+                    at.iterator->clear();
+            }
+        }
+        known = families;
+    }
+    const QString found = listed.value(name.toCaseFolded());
+    return found.isEmpty() ? std::nullopt : std::optional(found);
+#else
+    return std::nullopt;
+#endif
+}
+
 // The same font by the names the system lists, for one it knows by others. Nothing if it is not
 // installed. The weight and the slant are not looked at.
 std::optional<Face> asListed(const Face& face) {
@@ -276,6 +319,11 @@ std::optional<Face> asListed(const Face& face) {
     const bool isFound = isFamily(info.family(), face.family) || names.has(face.family);
     Face listed = face;
     listed.family = info.family();
+    if (!isFound)
+        if (const auto family = familyNamed(face.family)) {
+            listed.family = *family;
+            return asListed(listed);
+        }
     if (face.style.isEmpty())
         return isFound ? std::optional(listed) : std::nullopt;
     const QStringList styles = QFontDatabase::styles(listed.family);
@@ -349,6 +397,11 @@ doc::Result<Font> find(const Face& face) {
         if (!face.style.isEmpty())
             if (const auto found = byOtherNames())
                 return *found;
+        if (const auto family = familyNamed(face.family)) {
+            Face other = face;
+            other.family = *family;
+            return find(other);
+        }
         return refusal("font_not_found",
                        QStringLiteral("The font \"%1\" is not installed.").arg(face.family),
                        QStringLiteral("Choose an installed font. The system would take \"%1\" "
