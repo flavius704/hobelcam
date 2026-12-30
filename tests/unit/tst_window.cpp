@@ -5938,7 +5938,8 @@ private slots:
         QCOMPARE(shop.messages.size(), 1);
     }
 
-    // Closing asks about what waits for a shape that is not selected, unless the shape is gone.
+    // Closing asks about what waits for a shape that is not selected. The window cannot tell a
+    // deleted one from one in a group, so it asks about both.
     void closesWithAWaitingNumber_data() {
         QTest::addColumn<bool>("isGone");
         QTest::newRow("there") << false;
@@ -5963,13 +5964,14 @@ private slots:
         shop.agent.reset();
         action(shop.window, "Close Project")->trigger();
         QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
-        QCOMPARE(shop.window.project(0) == nullptr, isGone);
-        if (isGone)
-            return;
+        QVERIFY(shop.window.project(0));
         QPointer<QMessageBox> box = question(shop.window);
         QVERIFY2(box->text().contains(str("typed about a shape")), qPrintable(box->text()));
         QVERIFY(press(box, "Cancel"));
         QVERIFY(until([&] { return !box; }));
+        if (isGone)
+            action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
         shop.click({10, 20});
         QVERIFY(
             until([&] { return strip.shows() == str("Rectangle width 7 height 30 radius 0"); }));
@@ -6676,7 +6678,8 @@ private slots:
         QVERIFY(strip.call());
         QCOMPARE(strip.call()->args[str("family")].toString(), typed);
 
-        // Another text is selected, or none, before the refusal is known.
+        // Another text is selected, or none, before the refusal is known. Then the font waits for
+        // the text it was typed for.
         for (const auto& next : {other, std::optional<ShapeNumbers>()}) {
             strip.take(other, {});
             strip.take(one, {});
@@ -6690,10 +6693,12 @@ private slots:
             strip.takeBack();
             QVERIFY(!strip.call());
             strip.take(one, {});
-            QVERIFY(!strip.call());
+            QVERIFY(strip.call());
+            QCOMPARE(strip.call()->args[str("family")].toString(), typed);
         }
 
         // Only a number was typed: nobody chose a font.
+        QVERIFY(strip.leave(false).isEmpty());
         strip.take(other, {});
         strip.take(one, {});
         typeSize("30");
@@ -7484,7 +7489,7 @@ private slots:
         QCOMPARE(size->text(), str("70"));
         QCOMPARE(align->currentData().toString(), str("center"));
         QCOMPARE(strip.waitingWords(), QStringList{str("Il")});
-        QCOMPARE(strip.waitingParts(), QJsonArray{});
+        QCOMPARE(strip.waiting().parts(), QJsonArray{});
         // It is applied, so nothing waits any more.
         strip.follow(*strip.call());
         strip.take(textWith("v2", has), {});
@@ -7783,7 +7788,7 @@ private slots:
         const ShapeStrip strip{shop};
         waitWithNumberAndWords(shop, strip);
         QVERIFY(strip.panel() && strip.panel()->isTextChanged());
-        QVERIFY(strip.panel()->isWaiting([](const doc::Id& id) { return id == str("v1"); }));
+        QVERIFY(strip.panel()->waiting().isAnyButWords());
         shop.messages.clear();
         if (way == str("the host is killed"))
             QVERIFY(killHost(shop.window.project(0)));
@@ -7793,7 +7798,16 @@ private slots:
             action(shop.window, "Rectangle")->trigger();
         QTest::qWait(200);
         const QString all = shop.messages.join(u' ');
-        QVERIFY2(all.contains(str("left out")) || all.contains(str("missing")), qPrintable(all));
+        QVERIFY2(all.contains(way == str("the host is killed") ? str("missing")
+                                                               : str("not applied yet")),
+                 qPrintable(all));
+        if (way == str("the host is killed"))
+            return;
+        // Nothing was left out. It is there again, as the message says.
+        QVERIFY(all.contains(str("kept for the text tool")));
+        action(shop.window, "Change Shape")->trigger();
+        shop.agent->command("selection.set", obj({{"ids", QJsonArray{str("v1")}}}));
+        QVERIFY(strip.becomes("Rectangle width 7 height 30 radius 0"));
     }
     static void waitWithNumberAndWords(Workshop& shop, const ShapeStrip& strip) {
         QVERIFY(shop.isDoneUnseen("draw.text", {{str("on"), str("l1")},
@@ -7847,6 +7861,73 @@ private slots:
         QCOMPARE(strip.shows(), str("Rectangle width 7 height 30 radius 0"));
     }
 
+    // Another tool is no word about the number in the strip. Escape is one.
+    void numberOfTheShownShapeAfterTheStrip_data() {
+        QTest::addColumn<bool>("isTool");
+        QTest::newRow("Escape") << false;
+        QTest::newRow("another tool") << true;
+    }
+    void numberOfTheShownShapeAfterTheStrip() {
+        QFETCH(const bool, isTool);
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "7");
+        if (isTool)
+            action(shop.window, "Rectangle")->trigger();
+        else
+            QTest::keyClick(&strip.field("width"), Qt::Key_Escape);
+        QCOMPARE(shop.messages.join(u' ').contains(str("there again")), isTool);
+        action(shop.window, "Change Shape")->trigger();
+        shop.agent->command("selection.set", obj({{"ids", QJsonArray{str("v1")}}}));
+        QVERIFY(strip.becomes(isTool ? "Rectangle width 7 height 30 radius 0"
+                                     : "Rectangle width 50 height 30 radius 0"));
+    }
+
+    // The strip is closed before the answer comes.
+    void refusedAfterTheStripWasLeft() {
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.enter("width", "2000000000");
+        QTest::keyClick(&strip.field("width"), Qt::Key_Escape);
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shop.messages.size() == 1;
+        }));
+        QVERIFY(shop.messages.front().contains(str("there again")));
+        action(shop.window, "Change Shape")->trigger();
+        shop.agent->command("selection.set", obj({{"ids", QJsonArray{str("v1")}}}));
+        QVERIFY(strip.becomes("Rectangle width 2000000000 height 30 radius 0"));
+    }
+
+    // The number waits without the strip, and something is being drawn as well. The question is
+    // about both.
+    void closesWithANumberAndADrawing() {
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "7");
+        action(shop.window, "Line")->trigger();
+        shop.click({100, 100});
+        shop.click({150, 100}); // a first point alone is not asked about
+        QVERIFY(
+            shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("d.hbl"))}})));
+        QVERIFY(shop.settles());
+        shop.agent.reset();
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(until([&] { return question(shop.window) != nullptr; }));
+        const QString asked = question(shop.window)->text();
+        QVERIFY2(asked.contains(str("typed about a shape")), qPrintable(asked));
+        QVERIFY2(asked.contains(str("drawing")), qPrintable(asked));
+    }
+
     // It is still there, in a group, and an Undo or Ungroup brings it back to the picture.
     void closesWithANumberInAGroup() {
         Workshop shop(2);
@@ -7884,7 +7965,7 @@ private slots:
         QVERIFY(!strip.call());
         strip.take(textWith("v2", has), {});
         QCOMPARE(putOff.size(), 0);
-        QVERIFY(!strip.isWaiting([](const doc::Id&) { return true; }));
+        QVERIFY(strip.waiting().isEmpty());
     }
 
     // A circle that somebody stretches is an ellipse, which has other fields. Undo brings both
@@ -7902,6 +7983,9 @@ private slots:
         strip.type("diameter", "7");
         QVERIFY(shop.isDoneUnseen("transform.scale", obj({{"objects", "v1"}, {"x", 2}, {"y", 1}})));
         QVERIFY(strip.becomes("Ellipse width 80 height 40"));
+        QVERIFY(shop.messages.join(u' ').contains(str("another kind of shape")));
+        // What is typed about the ellipse does not take its place.
+        strip.type("width", "9");
         QVERIFY(shop.isDoneUnseen("project.undo", {}));
         QVERIFY(strip.becomes("Circle diameter 7"));
         QVERIFY(strip.canApply());

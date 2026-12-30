@@ -123,52 +123,25 @@ void ShapePanel::take(std::optional<ShapeNumbers> shape, const QString& why) {
     const bool areOthers =
         !m_shape || !shape || m_shape->id() != shape->id() || &m_shape->tool() != &shape->tool();
     const bool isPutOff = areOthers && m_shape && typed().isAny();
+    const bool isOtherKind = m_shape && shape && m_shape->id() == shape->id();
     if (isPutOff)
-        m_waiting[m_shape->id()] = typed();
+        m_waiting.put(m_shape->id(), typed());
     m_shape = std::move(shape);
     m_why = why;
-    m_before.reset();
+    // Its numbers are only asked for again when the change was made or refused.
+    if (m_shape && m_waiting.sent && m_waiting.sent->shape.id() == m_shape->id())
+        m_waiting.sent.reset();
     showNumbers(areOthers);
-    if (areOthers && m_shape) {
-        const auto waiting = m_waiting.find(m_shape->id());
-        if (waiting != m_waiting.end() && waiting->second.tool == m_tool) {
-            putBack(waiting->second, typed());
-            m_waiting.erase(waiting);
-        }
-    }
+    if (areOthers && m_shape)
+        if (const auto waiting = m_waiting.take(m_shape->id(), *m_tool))
+            putBack(*waiting, typed());
     if (isPutOff)
-        emit putOff();
+        emit putOff(isOtherKind);
 }
 
 bool ShapePanel::hasKeyboard() const {
     return m_fields && m_fields->isAncestorOf(window()->focusWidget());
 }
-
-namespace {
-
-auto fontOf(const Lettering& each) {
-    return std::tie(each.family, each.style, each.weight, each.isItalic);
-}
-
-// The parts of a text that the person has touched. Says whether the font is one of them.
-bool putTouched(const ShapeNumbers::Rewritten& written, Lettering& into) {
-    const auto& [shown, now, hasFont, isFontChosen] = written;
-    if (now.text != shown.text)
-        into.text = now.text;
-    if (now.align != shown.align)
-        into.align = now.align;
-    if (now.side != shown.side)
-        into.side = now.side;
-    if (!isFontChosen && fontOf(now) == fontOf(shown))
-        return false;
-    into.family = now.family;
-    into.style = now.style;
-    into.weight = now.weight;
-    into.isItalic = now.isItalic;
-    return true;
-}
-
-} // namespace
 
 // The person is changing a part of the text. What they have not touched shows what the text has
 // now, or it would count as their change after a refusal, and undo what somebody else did.
@@ -176,7 +149,7 @@ void ShapePanel::followOthers() {
     const Lettering text = *m_shape->lettering();
     const Lettering before = m_lettering->lettering();
     Lettering& shown = m_written->shown;
-    const bool isFontTheirs = !m_written->isFontChosen && fontOf(before) == fontOf(shown);
+    const bool isFontTheirs = !m_written->isFontChosen && isSameFont(before, shown);
     if (before.text == shown.text)
         m_lettering->showText(text.text);
     if (before.align == shown.align)
@@ -185,7 +158,7 @@ void ShapePanel::followOthers() {
         m_lettering->showSide(text.side);
     // Not each time, as the person may be typing the name of another one.
     if (isFontTheirs &&
-        (fontOf(text) != fontOf(m_followed) || (!m_written->hasFont && m_lettering->hasFont(text))))
+        (!isSameFont(text, m_followed) || (!m_written->hasFont && m_lettering->hasFont(text))))
         m_written->hasFont = m_lettering->showFont(text);
     const Lettering now = m_lettering->lettering();
     if (before.text == shown.text)
@@ -213,12 +186,11 @@ void ShapePanel::showNumbers(bool areOthers) {
     if (m_fields)
         m_fields->setEnabled(m_shape.has_value());
     for (std::size_t i = 0; i < m_lines.size(); ++i) {
-        const auto value = m_shape ? m_shape->numbers()[i].value : std::nullopt;
         NumberLine& line = *m_lines[i];
-        line.setEnabled(value.has_value());
+        line.setEnabled(m_shape && m_shape->numbers()[i].value);
         // What a person is typing stays as it is, for example a comma with nothing after it.
         if (areOthers || !line.isUndoAvailable())
-            line.showText(value ? numberText(roundedTo(*value, kShownPerMm) + 0.0) : QString());
+            line.showText(numberOf(i));
     }
     if (m_lettering && !m_shape) {
         m_lettering->showText({});
@@ -237,6 +209,11 @@ void ShapePanel::showNumbers(bool areOthers) {
     // The field that had it may be gone or off, and then it would be at a button.
     if (hadKeyboard && !hasKeyboard())
         setFocusToFirst();
+}
+
+QString ShapePanel::numberOf(std::size_t field) const {
+    const auto value = m_shape ? m_shape->numbers()[field].value : std::nullopt;
+    return value ? numberText(roundedTo(*value, kShownPerMm) + 0.0) : QString();
 }
 
 void ShapePanel::setFocusToFirst() {
@@ -275,15 +252,15 @@ std::optional<ShapeNumbers::Call> ShapePanel::call(QString& why) const {
     return m_shape->call(numbers, typed().text, why);
 }
 
-bool ShapePanel::Typed::isAny() const {
-    return (text && (text->isFontChosen || text->now != text->shown)) ||
-           std::ranges::any_of(lines, [](const auto& line) { return line.has_value(); });
-}
-
-ShapePanel::Typed ShapePanel::typed() const {
-    Typed all{m_tool, {}, m_written};
-    for (const NumberLine* line : m_lines)
-        all.lines.push_back(line->isUndoAvailable() ? std::optional(line->text()) : std::nullopt);
+ShapeTyping ShapePanel::typed() const {
+    ShapeTyping all{m_tool, {}, m_written};
+    for (std::size_t i = 0; i < m_lines.size(); ++i) {
+        const QString now = m_lines[i]->text();
+        // Typed over with the number that it had anyway.
+        const bool isSame = readNumber(now) && readNumber(now) == readNumber(numberOf(i));
+        all.lines.push_back(m_lines[i]->isUndoAvailable() && !isSame ? std::optional(now)
+                                                                     : std::nullopt);
+    }
     if (all.text)
         all.text->now = m_lettering->lettering();
     return all;
@@ -322,46 +299,39 @@ QStringList ShapePanel::waitingWords() const {
     QStringList all;
     if (isTextChanged())
         all += words();
-    for (const auto& [id, typed] : m_waiting)
-        if (typed.text && typed.text->now.text != typed.text->shown.text)
-            all += typed.text->now.text;
-    return all;
+    return all + m_waiting.words();
 }
 
-bool ShapePanel::isWaiting(const std::function<bool(const doc::Id&)>& isThere) const {
-    return std::ranges::any_of(m_waiting, [&](const auto& each) { return isThere(each.first); });
+bool ShapePanel::isAnyButWords() const {
+    return m_waiting.isAnyButWords() || (call() && typed().withoutWords().isAny());
 }
 
-QJsonArray ShapePanel::waitingParts() const {
-    QJsonArray parts;
-    for (const auto& [id, typed] : m_waiting) {
-        parts.append(id);
-        for (const auto& line : typed.lines)
-            parts.append(line ? QJsonValue(*line) : QJsonValue());
-        if (typed.text) {
-            const Lettering& now = typed.text->now;
-            for (const QString& part : {now.text, now.family, now.style})
-                parts.append(part);
-            parts.append(static_cast<int>(now.align));
-            parts.append(static_cast<int>(now.side));
-        }
-    }
-    return parts;
+WaitingTyping ShapePanel::leave(bool isAll) {
+    if (m_shape && isAll)
+        m_waiting.put(m_shape->id(), typed());
+    m_shape.reset();
+    m_waiting.takeWords();
+    return std::exchange(m_waiting, {});
 }
 
 void ShapePanel::follow(const ShapeNumbers::Call& call) {
-    Before before{*m_shape, typed()};
+    WaitingTyping::Sent sent{*m_shape, typed()};
     m_shape = m_shape->after(call);
     showNumbers(true);
-    m_before = std::move(before);
+    m_waiting.sent = std::move(sent);
 }
 
-void ShapePanel::takeBack() {
-    if (!m_before)
-        return;
-    const Before before = *std::exchange(m_before, std::nullopt);
+bool ShapePanel::takeBack() {
+    if (!m_waiting.sent)
+        return false;
+    const DrawTool& tool = m_waiting.sent->shape.tool();
+    if (!m_shape || m_shape->id() != m_waiting.sent->shape.id() || &m_shape->tool() != &tool) {
+        m_waiting.takeBack();
+        return false;
+    }
+    const WaitingTyping::Sent before = *std::exchange(m_waiting.sent, std::nullopt);
     // The person may have gone on before the refusal was here.
-    const Typed since = typed();
+    const ShapeTyping since = typed();
     std::vector<int> places;
     for (const NumberLine* line : m_lines)
         places.push_back(line->cursorPosition());
@@ -374,10 +344,11 @@ void ShapePanel::takeBack() {
             m_lines[i]->setCursorPosition(places[i]);
     if (m_lettering && since.text && words() == since.text->now.text)
         m_lettering->setPlace(place);
+    return true;
 }
 
 // The fields show the shape, and `since` is newer than `before`.
-void ShapePanel::putBack(const Typed& before, const Typed& since) {
+void ShapePanel::putBack(const ShapeTyping& before, const ShapeTyping& since) {
     for (std::size_t i = 0; i < m_lines.size(); ++i) {
         const auto& again = since.lines[i] ? since.lines[i] : before.lines[i];
         if (!again)

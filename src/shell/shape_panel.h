@@ -2,12 +2,11 @@
 #pragma once
 
 #include "shell/shape_numbers.h"
+#include "shell/shape_typing.h"
 
 #include <QFrame>
 
 #include <cstddef>
-#include <functional>
-#include <map>
 #include <optional>
 #include <vector>
 
@@ -36,22 +35,30 @@ public:
     // as it will be.
     void follow(const ShapeNumbers::Call& call);
     // It was refused. What was typed is there again, to be put right, with what was typed since.
-    void takeBack();
+    // False if it is not in the fields but waits for its shape, or if there is nothing to take
+    // back.
+    bool takeBack();
     void setFocusToFirst();
     // The text was written anew, and nobody has asked for the change yet.
     bool isTextChanged() const;
     QString words() const;
     // All that were written anew and not asked for, also of texts that are not selected any more.
     QStringList waitingWords() const;
-    // Something else was typed about one of the shapes that were selected before.
-    bool isWaiting(const std::function<bool(const doc::Id&)>& isThere) const;
-    QJsonArray waitingParts() const; // all of it, to be compared
+    const WaitingTyping& waiting() const { return m_waiting; }
+    // Numbers, a font and the like that are typed and not applied, about any shape.
+    bool isAnyButWords() const;
+    void setWaiting(WaitingTyping waiting) { m_waiting = std::move(waiting); }
+    // The strip is about to go. This is all but the words, with or without what is typed about the
+    // shape that it shows.
+    WaitingTyping leave(bool isAll);
 
 signals:
     void asked(); // for the change
     void escaped();
     void closed();
-    void putOff(); // Another shape is there. What was typed waits until this one is again.
+    // Another shape is there, or the same one as another kind. What was typed waits until it is as
+    // before.
+    void putOff(bool isOtherKind);
 
 protected:
     void keyPressEvent(QKeyEvent* event) override;
@@ -60,16 +67,9 @@ private:
     void build(); // the fields for this kind of shape
     void add(const PathField& field, QBoxLayout& row);
     void showNumbers(bool areOthers);
-    // What the person did to the fields.
-    struct Typed {
-        const DrawTool* tool = nullptr;
-        std::vector<std::optional<QString>> lines; // those that something was typed in
-        std::optional<ShapeNumbers::Rewritten> text;
-
-        bool isAny() const;
-    };
-    Typed typed() const;
-    void putBack(const Typed& before, const Typed& since);
+    QString numberOf(std::size_t field) const; // that it has, as it is shown
+    ShapeTyping typed() const;
+    void putBack(const ShapeTyping& before, const ShapeTyping& since);
     void followOthers();
     std::optional<ShapeNumbers::Call> call(QString& why) const;
     bool hasKeyboard() const; // one of the fields
@@ -89,12 +89,7 @@ private:
     std::optional<ShapeNumbers::Rewritten> m_written;
     Lettering m_followed;      // what the text had when the box last took over its font
     bool m_isFontHere = false; // the one the text has now, which others can change meanwhile
-    struct Before {
-        ShapeNumbers shape;
-        Typed typed;
-    };
-    std::optional<Before> m_before; // follow(), until the shape is as that says
-    std::map<doc::Id, Typed> m_waiting; // about shapes that are not selected now
+    WaitingTyping m_waiting;
 };
 
 } // namespace hobel::shell
