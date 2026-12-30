@@ -8721,8 +8721,109 @@ private slots:
         QVERIFY(until([&] { return !shop.window.project(0); }));
     }
 
+    // The words that were sent are the only ones there are, if nothing is written in their place.
+    void refusedWordsAfterTheBoxWasEmptied_data() {
+        QTest::addColumn<QString>("way");
+        QTest::addColumn<QString>("since");
+        for (const char* way : {"tool", "Escape", "stays"}) {
+            QTest::addRow("empty, %s", way) << str(way) << QString();
+            QTest::addRow("a space, %s", way) << str(way) << str(" ");
+        }
+    }
+    void refusedWordsAfterTheBoxWasEmptied() {
+        QFETCH(const QString, way);
+        QFETCH(const QString, since);
+        Workshop shop(0);
+        ShapePanel* strip = nullptr;
+        beginWithAText(shop, strip);
+        QVERIFY(strip && strip->shape());
+        auto* words = strip->findChild<QPlainTextEdit*>();
+        auto* line = strip->findChild<QLineEdit*>(str("size"));
+        words->selectAll();
+        QTest::keyClicks(words, str("Il"));
+        line->selectAll();
+        QTest::keyClicks(line, str("2000000000"));
+        QTest::keyClick(line, Qt::Key_Return);
+        words->selectAll();
+        QTest::keyClick(words, Qt::Key_Delete);
+        QTest::keyClicks(words, since);
+        QCOMPARE(words->toPlainText(), since);
+        QVERIFY(shop.messages.isEmpty()); // no answer yet
+        if (way == str("tool"))
+            action(shop.window, "Rectangle")->trigger();
+        else if (way == str("Escape"))
+            QTest::keyClick(line, Qt::Key_Escape);
+        QVERIFY(until([&] { return shop.messages.join(u' ').contains(str("outside its range")); }));
+        QVERIFY(shop.settles());
+        const QString told = shop.messages.join(u' ');
+        QString found;
+        if (way == str("stays")) {
+            found = words->toPlainText();
+        } else {
+            action(shop.window, "Text")->trigger();
+            QVERIFY(shop.canvas().drawing());
+            found = shop.canvas().drawing()->lettering().text;
+        }
+        QVERIFY2(found == str("Il"), qPrintable(u'"' + found + u"\" " + told));
+    }
 
+    // Undo is not always what brings the shape back.
+    void numberOfAShapeThatRedoBrings_data() {
+        QTest::addColumn<bool>("isKind");
+        QTest::newRow("drawn") << false;
+        QTest::newRow("made another kind") << true;
+    }
+    void numberOfAShapeThatRedoBrings() {
+        QFETCH(const bool, isKind);
+        Workshop shop(0);
+        const ShapeStrip strip{shop};
+        const QJsonObject circle{
+            {str("on"), str("l1")}, {str("centre"), QJsonArray{100, 100}}, {str("radius"), 20}};
+        QVERIFY(shop.isDoneUnseen("draw.circle", circle));
+        if (isKind)
+            QVERIFY(
+                shop.isDoneUnseen("transform.scale", obj({{"objects", "v1"}, {"x", 2}, {"y", 1}})));
+        QVERIFY(shop.settles());
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Change Shape")->trigger();
+        QVERIFY(strip.becomes(isKind ? "Ellipse width 80 height 40" : "Circle diameter 40"));
+        strip.type(isKind ? "width" : "diameter", "7");
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(strip.becomes(isKind ? "Circle diameter 40" : "nothing"));
+        const QString told = shop.messages.join(u' ');
+        action(shop.window, "Redo")->trigger();
+        QVERIFY(shop.settles());
+        shop.agent->command("selection.set", obj({{"ids", QJsonArray{str("v1")}}}));
+        QVERIFY(strip.becomes(isKind ? "Ellipse width 7 height 40" : "Circle diameter 7"));
+        QVERIFY2(told.contains(str("Redo")), qPrintable(told));
+    }
 
+    // Told once that Undo is needed first, and then the tool is left.
+    void messageAboutAShapeThatIsGone_data() {
+        QTest::addColumn<QString>("order");
+        QTest::newRow("deleted") << str("arrange.delete");
+        QTest::newRow("a path") << str("arrange.convert-to-path");
+        QTest::newRow("in a group") << str("arrange.group");
+    }
+    void messageAboutAShapeThatIsGone() {
+        QFETCH(const QString, order);
+        Workshop shop(2);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "7");
+        const QString ids = str(order == str("arrange.group") ? "v1 v2" : "v1");
+        QVERIFY(shop.isDoneUnseen(qPrintable(order), {{str("objects"), ids}}));
+        QVERIFY(strip.becomes("nothing"));
+        const auto isTrue = [&] {
+            return !shop.messages.isEmpty() && (shop.messages.back().contains(str("Undo")) ||
+                                                shop.messages.back().contains(str("ungroup")));
+        };
+        QVERIFY2(isTrue(), qPrintable(shop.messages.join(u' ')));
+        action(shop.window, "Line")->trigger();
+        QVERIFY2(isTrue(), qPrintable(shop.messages.join(u' ')));
+    }
 
     // By the keyboard and the button in the window, which leaves the keyboard in the box.
     void typedFontTriedAgainInTheWindow() {
