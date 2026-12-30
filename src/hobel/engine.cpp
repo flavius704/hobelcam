@@ -136,7 +136,7 @@ QString tidied(const QString& path) {
     const qsizetype up = path.lastIndexOf(u"/../");
     if (up < 0)
         return QDir::cleanPath(path);
-    const QString before = QFileInfo(path.first(up + 3)).canonicalFilePath();
+    const QString before = proto::withoutLinks(path.first(up + 3)).value_or(QString());
     return before.isEmpty() ? QString() : QDir::cleanPath(before + path.sliced(up + 3));
 }
 
@@ -150,12 +150,12 @@ bool isAt(const proto::ProjectPath& project, const QString& path) {
     while (name.endsWith(u'/'))
         name.chop(1);
     const QFileInfo asked(name);
-    if (tidied(name) == project.file() || asked.canonicalFilePath() == project.file())
+    if (tidied(name) == project.file() || proto::withoutLinks(name) == project.file())
         return true;
     // If the project's folder has been moved and a link leads there, the file's new path is not the
     // project's: another host can have it open under that.
     const QFileInfo own(project.file());
-    if (QFileInfo(asked.path()).canonicalFilePath() != own.path())
+    if (proto::withoutLinks(asked.path()) != own.path())
         return false;
     return asked.fileName() == own.fileName() || isOneEntry(name, project.file());
 }

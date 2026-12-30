@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "hobel/mcp_roots.h"
 
-#include "doc/system_path.h"
+#include "proto/project_path.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -26,6 +26,25 @@ bool isWithin(const QString& path, const QString& folder) {
     return path == folder || path.startsWith(folder.endsWith(u'/') ? folder : folder + u'/');
 }
 
+// Where a folder or file is that exists. Empty if that cannot be told: Windows does not say it for
+// every kind of disk, and Qt then takes a junction, a folder that stands for another one, for the
+// folder itself.
+std::optional<QString> placeOf(const QString& path) {
+    const auto real = proto::withoutLinks(path);
+    if (!real)
+        return std::nullopt;
+    for (QString at = *real; !at.isEmpty();) {
+        const QFileInfo info(at);
+        if (info.isJunction())
+            return QString();
+        const QString above = info.path();
+        if (above == at)
+            break;
+        at = above;
+    }
+    return real;
+}
+
 // Follows the links of the part that exists. Empty if a link leads nowhere: writing through it
 // would make a file at a place that was not looked at. So it is with a place whose name cannot be
 // told, as that is a name of another one.
@@ -35,13 +54,13 @@ QString resolved(const QString& absolute) {
     while (true) {
         const QFileInfo info(at);
         if (info.exists()) {
-            const QString real = doc::behindLinks(at).value_or(QString());
+            const QString real = placeOf(at).value_or(QString());
             if (real.isEmpty() || rest.isEmpty())
                 return real;
             return (real.endsWith(u'/') ? real : real + u'/') + rest;
         }
         const QString above = info.path();
-        if (info.isSymLink() || above == at)
+        if (info.isSymLink() || info.isJunction() || above == at)
             return {};
         rest = rest.isEmpty() ? info.fileName() : info.fileName() + u'/' + rest;
         at = above;
@@ -61,11 +80,16 @@ Result<Roots> Roots::of(const QStringList& folders) {
         const QFileInfo info(folder);
         if (folder.isEmpty() || !info.isDir())
             return Error{text("not_found"), text("%1 is not a directory.").arg(folder), {}, {}};
-        const auto end = doc::behindLinks(folder);
+        const auto end = placeOf(folder);
         if (!end)
             return Error{text("invalid_path"),
                          text("%1 leads to a directory whose name is not UTF-8.").arg(folder),
                          {},
+                         {}};
+        if (end->isEmpty())
+            return Error{text("invalid_path"),
+                         text("It cannot be told where %1 leads.").arg(folder),
+                         text("Give the directory itself, not one that stands for it."),
                          {}};
         real << *end;
     }

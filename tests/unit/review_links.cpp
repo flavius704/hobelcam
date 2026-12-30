@@ -11,12 +11,6 @@
 #include <QTemporaryDir>
 
 #include <memory>
-#include <string>
-#include <vector>
-
-#ifdef Q_OS_WIN
-#include <winioctl.h>
-#endif
 
 using namespace hobel::test;
 
@@ -30,42 +24,6 @@ QByteArray bytesOf(const QString& path) {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
 }
-
-#ifdef Q_OS_WIN
-bool makeJunction(const QString& to, const QString& at) {
-    const std::wstring shown = QDir::toNativeSeparators(to).toStdWString();
-    const std::wstring real = L"\\??\\" + shown;
-    const std::wstring name = QDir::toNativeSeparators(at).toStdWString();
-    // Tag, length and nothing. Then where the two names begin and how long they are, in bytes.
-    const std::size_t realSize = real.size() * sizeof(wchar_t);
-    const std::size_t shownSize = shown.size() * sizeof(wchar_t);
-    std::vector<WORD> data{WORD(IO_REPARSE_TAG_MOUNT_POINT & 0xffff),
-                           WORD(IO_REPARSE_TAG_MOUNT_POINT >> 16),
-                           WORD(realSize + shownSize + 12),
-                           0,
-                           0,
-                           WORD(realSize),
-                           WORD(realSize + 2),
-                           WORD(shownSize)};
-    for (const std::wstring& each : {real, shown}) {
-        data.insert(data.end(), each.begin(), each.end());
-        data.push_back(0);
-    }
-    if (!::CreateDirectoryW(name.c_str(), nullptr))
-        return false;
-    HANDLE folder =
-        ::CreateFileW(name.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-                      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (folder == INVALID_HANDLE_VALUE)
-        return false;
-    DWORD size = 0;
-    const bool isDone =
-        ::DeviceIoControl(folder, FSCTL_SET_REPARSE_POINT, data.data(),
-                          DWORD(data.size() * sizeof(WORD)), nullptr, 0, &size, nullptr) != 0;
-    ::CloseHandle(folder);
-    return isDone;
-}
-#endif
 
 } // namespace
 
@@ -125,7 +83,6 @@ private slots:
         const auto roots = hobel::mcp::Roots::of({file("root")});
         QVERIFY(roots);
         const auto got = roots.value().inside(QStringLiteral("out/there"));
-        QEXPECT_FAIL("", "Qt does not follow junctions, and the server believes it", Continue);
         QVERIFY(!got);
 #endif
     }

@@ -5,6 +5,8 @@
 
 #include <QString>
 
+#include <optional>
+
 // The one path under which all processes know a project (docs/protocol.md, "Finding a host").
 namespace hobel::proto {
 
@@ -50,5 +52,9 @@ private:
 // 32 hex digits from the random numbers of the system, for instances and starters.
 QString randomId();
 bool isRandomId(QStringView text);
+
+// Where a path leads after all links, and on Windows after junctions too, which Qt does not follow.
+// Empty if nothing is there, nothing at all if the name of that place cannot be told.
+std::optional<QString> withoutLinks(const QString& path);
 
 } // namespace hobel::proto
