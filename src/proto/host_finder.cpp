@@ -28,6 +28,15 @@ doc::Error busy() {
             {}};
 }
 
+// The same code, since the project may be free in a moment, but there is no other program to look
+// for.
+doc::Error tooSlow() {
+    return {QStringLiteral("busy"),
+            translated("The project takes too long to start."),
+            translated("Try again."),
+            {}};
+}
+
 doc::Error alreadyOpen(const ProjectPath& path) {
     return {QStringLiteral("already_exists"),
             translated("\"%1\" exists or is being created by another program.").arg(path.toPass()),
@@ -162,7 +171,7 @@ void HostFinder::attempt() {
                       .arg(m_silent->pid),
                   {}});
         else
-            fail(busy());
+            fail(m_candidate && !m_hasOthers ? tooSlow() : busy());
         return;
     }
     auto registry = m_registry.reopened();
@@ -214,6 +223,8 @@ void HostFinder::attempt() {
 void HostFinder::greet() {
     if (m_state != State::Connecting)
         return;
+    if (!m_candidate || m_candidate->processId() != m_record.pid)
+        m_hasOthers = true;
     if (!isPeerThisUser(m_socket->socketDescriptor()))
         return fail({QStringLiteral("unsafe_runtime_dir"),
                      translated("The project host belongs to another user."),
@@ -365,8 +376,10 @@ void HostFinder::candidateEnded(int code, QProcess::ExitStatus status) {
     m_candidate->disconnect(this);
     m_candidate.release()->deleteLater();
     // It lost the race for the lock, so another host is there or was a moment ago.
-    if (status == QProcess::NormalExit && code == 2)
+    if (status == QProcess::NormalExit && code == 2) {
+        m_hasOthers = true;
         return;
+    }
     // Another program may have been faster than the check before the start.
     if (m_mode == Mode::New && !m_path.isUntitled() && QFileInfo::exists(m_path.file()))
         return fail(alreadyOpen(m_path));

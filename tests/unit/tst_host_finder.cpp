@@ -242,6 +242,27 @@ private slots:
         QVERIFY(client->error->message.contains(QString::fromUtf8("on fire – ąžuolas")));
     }
 
+    // Whoever reads "another program" looks for one, so it is only said if there is one.
+    void saysWhoIsInTheWay_data() {
+        QTest::addColumn<bool>("isLocked");
+        QTest::newRow("the host starts slowly") << false;
+        QTest::newRow("somebody has the lock") << true;
+    }
+    void saysWhoIsInTheWay() {
+        QFETCH(const bool, isLocked);
+        const ProjectPath path = project();
+        std::optional<PathLock> lock;
+        if (isLocked)
+            lock.emplace(PathLock::take(registry(), path).value());
+        else
+            qputenv("HOBEL_STUB_FAULT", "slow");
+        const auto client = look(path, Mode::Open, {.total = 1500ms});
+        QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 15000);
+        QCOMPARE(client->code(), QStringLiteral("busy"));
+        QCOMPARE(client->error->message.contains(u"Another program"), isLocked);
+        QCOMPARE(client->error->message.contains(u"too long to start"), !isLocked);
+    }
+
     void otherVersion_data() {
         QTest::addColumn<QByteArray>("fault");
         QTest::newRow("refused") << QByteArray("version");

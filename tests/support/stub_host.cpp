@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QThread>
 #include <QTimer>
 
 #include <cstdio>
@@ -66,6 +67,8 @@ int main(int argc, char** argv) {
         rules.longest = qEnvironmentVariable("HOBEL_STUB_LONGEST").toULongLong();
         rules.shortFolder = qEnvironmentVariable("HOBEL_STUB_SHORT").toStdString();
     }
+    if (fault == "slow") // longer than any test looks for it
+        QThread::sleep(60);
     const auto registry = Registry::open(qEnvironmentVariable("HOBEL_STUB_REGISTRY"), rules);
     if (!registry)
         return stop(registry.error().message);
