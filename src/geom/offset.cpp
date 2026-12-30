@@ -4,6 +4,7 @@
 #include "geom/fit.h"
 #include "geom/intersect.h"
 #include "geom/overlap.h"
+#include "geom/polynomial.h"
 #include "geom/tolerance.h"
 
 #include <algorithm>
@@ -1083,21 +1084,60 @@ struct Turning {
         if (std::abs(turn) > std::numbers::pi - tol::kSmooth)
             (turn > 0.0 ? right : left) += std::abs(turn);
     }
-    // An arc of half a turn comes back beside itself. A curve can do so on the same way, and its
-    // control points tell which of the two it is.
+    // An arc of half a turn comes back beside itself. A curve can do so on the same way.
     void addInside(const Segment& piece) {
         const double before = all;
-        if (piece.kind() == Segment::Kind::Arc) {
+        if (piece.kind() == Segment::Kind::Arc)
             add(4.0 * std::atan(piece.bulge()));
-        } else if (piece.kind() == Segment::Kind::Cubic) {
-            const Vec2 middle = piece.control2() - piece.control1();
-            const bool isMiddle = !(middle == Vec2{});
-            if (isMiddle)
-                addCorner(turnBetween(piece.startDirection(), middle));
-            addCorner(
-                turnBetween(isMiddle ? middle : piece.startDirection(), piece.endDirection()));
-        }
+        else if (piece.kind() == Segment::Kind::Cubic)
+            addCubic(piece);
         inPieces += all - before;
+    }
+
+    // Along the curve itself: its control points can go back where it does not.
+    void addCubic(const Segment& cubic) {
+        // A third of the derivative is a t^2 + 2 b t + c.
+        const Vec2 c = cubic.control1() - cubic.start();
+        const Vec2 middle = cubic.control2() - cubic.control1();
+        const Vec2 b = middle - c;
+        const Vec2 a = cubic.end() - cubic.control2() - middle - b;
+        // Slower than this it stands still. What it does there is too small to be seen, and for a
+        // curve that turns back on its own way the numbers do not tell to which side it does.
+        const double still =
+            tol::kSmooth * std::max({length(c), length(middle), length(a + b + middle)});
+        struct Stop {
+            double t;
+            bool isTurnOfSpeed;
+        };
+        // The direction turns to one side only between two bends. In endless time it would turn
+        // once round from a to a, or less than half way, so it does less than half on each side of
+        // where it is against a.
+        std::vector<Stop> stops;
+        for (const double t : signChanges(std::array{cross(b, c), cross(a, c), cross(a, b)}))
+            stops.push_back({t, false});
+        const double against = -cross(a, c) / (2.0 * cross(a, b));
+        if (against > 0.0 && against < 1.0)
+            stops.push_back({against, false});
+        for (const double t : cubic.speedTurns())
+            stops.push_back({t, true});
+        std::ranges::sort(stops, {}, &Stop::t);
+        Vec2 last = cubic.startDirection();
+        for (const Stop& stop : stops) {
+            const Vec2 speed = stop.t * (stop.t * a + 2.0 * b) + c;
+            if (length(speed) > still) {
+                add(turnBetween(last, speed));
+                last = speed;
+                continue;
+            }
+            const Vec2 ahead = stop.t * a + b;
+            if (!stop.isTurnOfSpeed || length(ahead) <= still)
+                continue;
+            // A cusp: it comes from where it goes to.
+            add(turnBetween(last, -ahead));
+            addCorner(std::numbers::pi);
+            last = ahead;
+        }
+        add(turnBetween(last, cubic.endDirection()));
     }
 };
 

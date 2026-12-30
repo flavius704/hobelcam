@@ -884,6 +884,33 @@ private slots:
         QTest::newRow("a curve out and back") << curved({0, 0.008}, {0, 0}) << straight;
         QTest::newRow("a curve out and beside it back")
             << curved({0.001, 0.008}, {0.001, 0}) << straight;
+        QTest::newRow("a curve out, back past the start and home")
+            << curved({0, -0.008}, {0, 0}) << straight;
+        // Handles that run past each other, though the curve never goes back.
+        const auto rounded = [](double handle) {
+            return *ContourBuilder({-10, 0})
+                        .lineTo({0, 0})
+                        .cubicTo({handle, 0}, {0.005, 0.005 - handle}, {0.005, 0.005})
+                        .lineTo({0.005, 10})
+                        .open();
+        };
+        QTest::newRow("a fillet with crossed handles") << rounded(0.00525) << rounded(0.005);
+        // This one bends to both sides, and only its corner is left.
+        QTest::newRow("a fillet with handles crossed far")
+            << rounded(0.0075) << lines({{-10, 0}, {0.005, 0}, {0.005, 10}});
+        const auto tip = [](Vec2 control1, Vec2 control2) {
+            return *ContourBuilder({-10, 0})
+                        .lineTo({0, 0})
+                        .cubicTo(control1, control2, {0, 0.006})
+                        .lineTo({-10, 0.006})
+                        .open();
+        };
+        const Contour blunt = lines({{-10, 0}, {0, 0}, {0, 0.006}, {-10, 0.006}});
+        QTest::newRow("a tip with swapped handles") << tip({0, 0.004}, {0, 0.002}) << blunt;
+        QTest::newRow("a tip with both handles in one place")
+            << tip({0, 0.003}, {0, 0.003 - 1e-9}) << blunt;
+        QTest::newRow("a tip with both handles nearly in one place")
+            << tip({0, 0.003}, {1e-9, 0.003}) << blunt;
         // These were meant, or they are how a curve was drawn.
         const auto itself = [](const char* name, const Contour& line) {
             QTest::newRow(name) << line << line;
