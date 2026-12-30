@@ -8322,8 +8322,10 @@ private slots:
             shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("f.hbl"))}})));
         QVERIFY(shop.settles());
         shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
         action(shop.window, "Close Project")->trigger();
-        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QVERIFY(until(
+            [&] { return !shop.window.project(0) || shop.window.findChild<QMessageBox*>(); }));
         QVERIFY(!shop.window.project(0));
     }
 
@@ -8340,6 +8342,7 @@ private slots:
             shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("h.hbl"))}})));
         QVERIFY(shop.settles());
         shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
         shop.window.close();
         QPointer<QMessageBox> box = question(shop.window);
         QVERIFY(box && box->text().contains(str("typed about a shape")));
@@ -8377,6 +8380,7 @@ private slots:
             shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("j.hbl"))}})));
         QVERIFY(shop.settles());
         shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
         for (const char* answer : {"Cancel", "Cancel", "Close Without It"}) {
             action(shop.window, "Close Project")->trigger();
             QPointer<QMessageBox> box = question(shop.window);
@@ -8446,8 +8450,10 @@ private slots:
             return;
         }
         shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
         action(shop.window, "Close Project")->trigger();
-        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QVERIFY(until(
+            [&] { return !shop.window.project(0) || shop.window.findChild<QMessageBox*>(); }));
         QVERIFY(shop.window.project(0));
         QVERIFY(question(shop.window)->text().contains(str("typed about a shape")));
     }
@@ -8503,6 +8509,220 @@ private slots:
         QVERIFY(strip.becomes("Rectangle width 7 height 30 radius 0"));
         QVERIFY2(told.contains(str("Undo")), qPrintable(told));
     }
+
+    // Everything in the menus but File. Whatever it does, the number is there again afterwards, and
+    // if it left the strip or the shape, the person was told so.
+    void numberAndEveryMenu() {
+        QStringList faults;
+        int tried = 0;
+        int left = 0;
+        for (qsizetype which = 0;; ++which) {
+            Workshop shop(1);
+            const ShapeStrip strip{shop};
+            QList<QAction*> all;
+            const auto collect = [&](const auto& self, const QMenu& menu) -> void {
+                for (QAction* each : menu.actions()) {
+                    if (each->menu())
+                        self(self, *each->menu());
+                    else if (!each->isSeparator())
+                        all << each;
+                }
+            };
+            for (const QAction* each : shop.window.menuBar()->actions())
+                if (each->menu() && each->text() != str("&File"))
+                    collect(collect, *each->menu());
+            if (which >= all.size())
+                break;
+            const QString name = all[which]->text().remove(u'&');
+            action(shop.window, "Change Shape")->trigger();
+            shop.click({10, 20});
+            QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+            strip.type("width", "7");
+            if (!all[which]->isEnabled())
+                continue;
+            ++tried;
+            all[which]->trigger();
+            QVERIFY(shop.settles());
+            QTest::qWait(30);
+            QVERIFY(shop.settles());
+            if (strip.shows() == str("Rectangle width 7 height 30 radius 0"))
+                continue;
+            ++left;
+            if (!shop.messages.join(u' ').contains(str("you ha")))
+                faults << name + str(": not told, ") + strip.shows() + shop.messages.join(u' ');
+            for (const char* order : {"", "project.undo", "project.redo", "project.redo"}) {
+                if (*order)
+                    shop.isDoneUnseen(order, {});
+                QVERIFY(shop.settles());
+                action(shop.window, "Change Shape")->trigger();
+                shop.agent->command("selection.set", obj({{"ids", QJsonArray{str("v1")}}}));
+                for (int i = 0;
+                     i < 20 && strip.shows() != str("Rectangle width 7 height 30 radius 0"); ++i) {
+                    shop.agent->pump();
+                    QTest::qWait(20);
+                }
+                if (strip.shows() == str("Rectangle width 7 height 30 radius 0"))
+                    break;
+            }
+            if (strip.shows() != str("Rectangle width 7 height 30 radius 0"))
+                faults << name + str(": ") + strip.shows() + shop.messages.join(u' ');
+        }
+        for (const QString& each : std::as_const(faults))
+            qInfo().noquote() << each;
+        qInfo() << tried << left;
+        QVERIFY(faults.isEmpty());
+        QVERIFY(left > 20);
+    }
+
+    // By clicks and keys in the picture. Escape there is not the Escape of the strip.
+    void numberAndThePicture_data() {
+        QTest::addColumn<QString>("way");
+        for (const char* way : {"escape", "beside", "delete", "nodes", "double click"})
+            QTest::newRow(way) << str(way);
+    }
+    void numberAndThePicture() {
+        QFETCH(const QString, way);
+        Workshop shop(2);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "7");
+        if (way == str("escape"))
+            shop.key(Qt::Key_Escape);
+        else if (way == str("beside"))
+            shop.click({300, 300});
+        else if (way == str("delete"))
+            action(shop.window, "Delete")->trigger();
+        else if (way == str("nodes"))
+            action(shop.window, "Edit Nodes")->trigger();
+        else
+            QTest::mouseDClick(&shop.canvas(), Qt::LeftButton, {}, shop.at({110, 20}));
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return !shop.messages.isEmpty();
+        }));
+        QVERIFY(shop.settles());
+        QVERIFY(shop.messages.join(u' ').contains(str("It is there again")));
+        if (way == str("delete"))
+            QVERIFY(shop.isDoneUnseen("project.undo", {}));
+        action(shop.window, "Change Shape")->trigger();
+        shop.agent->command("selection.set", obj({{"ids", QJsonArray{str("v1")}}}));
+        QVERIFY(strip.becomes("Rectangle width 7 height 30 radius 0"));
+        // In the strip it is a choice, and then nothing is left to be asked about.
+        strip.field("width").setFocus();
+        QTest::keyClick(&strip.field("width"), Qt::Key_Escape);
+        QVERIFY(!strip.panel());
+        QVERIFY(
+            shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("k.hbl"))}})));
+        QVERIFY(shop.settles());
+        shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(until(
+            [&] { return !shop.window.project(0) || shop.window.findChild<QMessageBox*>(); }));
+        QVERIFY(!shop.window.project(0));
+    }
+
+    // Typed and taken back again, or the same number written another way: nothing to ask about.
+    void closesWithNothingTyped_data() {
+        QTest::addColumn<QStringList>("typed");
+        QTest::newRow("nothing") << QStringList();
+        QTest::newRow("the same") << QStringList{str("50")};
+        QTest::newRow("with a zero") << QStringList{str("50.0")};
+        QTest::newRow("not finished, then the old one") << QStringList{str("7+"), str("50")};
+        QTest::newRow("does not fit, then the old one") << QStringList{str("-3"), str("50")};
+        QTest::newRow("taken back") << QStringList{str("7+"), str("undo")};
+    }
+    void closesWithNothingTyped() {
+        QFETCH(const QStringList, typed);
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        for (const QString& each : typed) {
+            if (each == str("undo"))
+                while (strip.field("width").isUndoAvailable())
+                    strip.field("width").undo();
+            else
+                strip.type("width", qPrintable(each));
+        }
+        QVERIFY(
+            shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("l.hbl"))}})));
+        QVERIFY(shop.settles());
+        shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(until(
+            [&] { return !shop.window.project(0) || shop.window.findChild<QMessageBox*>(); }));
+        QVERIFY(!shop.window.project(0));
+    }
+
+    // The text itself, whose font is not installed here. Nobody has typed anything.
+    void closesWithATextNobodyTouched_data() {
+        QTest::addColumn<QString>("family");
+        QTest::newRow("installed") << str("DejaVu Sans");
+        QTest::newRow("missing") << str("No Such Font");
+    }
+    void closesWithATextNobodyTouched() {
+        QFETCH(const QString, family);
+        doc::TextShape shape;
+        shape.text = str("Hl");
+        shape.family = family;
+        shape.em = 20.0;
+        makeFileOf("o.hbl", shape);
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("o.hbl"));
+        QVERIFY(shows(window, 0));
+        const ShapePanel* strip = stripFor(window);
+        QVERIFY(strip && strip->shape());
+        action(window, "Close Project")->trigger();
+        QVERIFY(until([&] { return !window.project(0) || window.findChild<QMessageBox*>(); }));
+        QVERIFY(!window.project(0));
+    }
+
+    // Cancel leaves it in the strip as it was, and it is also asked about after another tool.
+    void closesWithWhatDoesNotFit_data() {
+        QTest::addColumn<QString>("typed");
+        for (const char* typed : {"20", "7+", "-1"})
+            QTest::newRow(typed) << str(typed);
+    }
+    void closesWithWhatDoesNotFit() {
+        QFETCH(const QString, typed);
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("radius", qPrintable(typed));
+        QVERIFY(!strip.canApply());
+        QVERIFY(
+            shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("n.hbl"))}})));
+        QVERIFY(shop.settles());
+        const QString shown = str("Rectangle width 50 height 30 radius ") + typed;
+        const auto close = [&](const char* answer) {
+            action(shop.window, "Close Project")->trigger();
+            QPointer<QMessageBox> box = question(shop.window);
+            return box && box->text().contains(str("typed about a shape")) && press(box, answer) &&
+                   until([&] { return !box; });
+        };
+        QVERIFY(close("Cancel"));
+        QCOMPARE(strip.shows(), shown);
+        action(shop.window, "Line")->trigger();
+        QVERIFY(close("Cancel"));
+        action(shop.window, "Change Shape")->trigger();
+        shop.agent->command("selection.set", obj({{"ids", QJsonArray{str("v1")}}}));
+        QVERIFY(strip.becomes(qPrintable(shown)));
+        shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        QVERIFY(close("Close Without It"));
+        QVERIFY(until([&] { return !shop.window.project(0); }));
+    }
+
+
+
 
     // By the keyboard and the button in the window, which leaves the keyboard in the box.
     void typedFontTriedAgainInTheWindow() {
