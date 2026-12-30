@@ -901,26 +901,6 @@ class WindowTest : public QObject {
         }
     };
 
-    // What the window remembers for the next time is put back, or it changes the tests after this.
-    class KeptSettings {
-    public:
-        KeptSettings() {
-            const QSettings settings;
-            for (const QString& key : settings.allKeys())
-                m_before[key] = settings.value(key);
-        }
-        ~KeptSettings() {
-            QSettings settings;
-            settings.clear();
-            for (auto each = m_before.cbegin(); each != m_before.cend(); ++each)
-                settings.setValue(each.key(), each.value());
-        }
-        Q_DISABLE_COPY_MOVE(KeptSettings)
-
-    private:
-        QMap<QString, QVariant> m_before;
-    };
-
     // The strip with the numbers of one shape.
     struct ShapeStrip {
         Workshop& shop;
@@ -990,6 +970,7 @@ class WindowTest : public QObject {
 
 private slots:
     void init() {
+        QSettings().clear(); // the tests share them, as they run in one program
         m_dir = std::make_unique<QTemporaryDir>();
         QVERIFY(m_dir->isValid());
         QVERIFY(QDir(m_dir->path()).mkdir(str("run")));
@@ -2591,7 +2572,6 @@ private slots:
 
     // The same with a folder to write into: what is chosen could go into the other one.
     void foldersThatDialogsCannotTell() {
-        const KeptSettings settings;
         const std::filesystem::path in(m_dir->path().toStdString());
         const auto asShown = in / "d\357\277\275";
         const auto meant = in / "d\377";
@@ -8192,7 +8172,6 @@ private slots:
 
     // Both are there again with the text tool, one after the other.
     void waitingWordsAfterTheHostIsGone() {
-        const KeptSettings kept; // the text tool remembers its font
         Workshop shop(0);
         const ShapeStrip strip{shop};
         for (int i = 0; i < 2; ++i)
@@ -8476,7 +8455,6 @@ private slots:
 
     // The number waits without the strip. One question, and the answer holds.
     void closesWithoutTheNumber() {
-        const KeptSettings kept; // the window remembers its place
         Workshop shop(1);
         const ShapeStrip strip{shop};
         action(shop.window, "Change Shape")->trigger();
@@ -8664,7 +8642,7 @@ private slots:
         int tried = 0;
         int left = 0;
         for (qsizetype which = 0;; ++which) {
-            const KeptSettings kept; // some of them switch something for good
+            QSettings().clear(); // some of them switch something for good
             Workshop shop(1);
             const ShapeStrip strip{shop};
             QList<QAction*> all;
@@ -8991,7 +8969,6 @@ private slots:
         QFETCH(const QString, way);
         QFETCH(const QString, since);
         QFETCH(const bool, isKilled);
-        const KeptSettings kept; // the text tool remembers its font
         Workshop shop(1);
         const ShapeStrip strip{shop};
         QVERIFY(shop.isDoneUnseen("draw.text", {{str("on"), str("l1")},
