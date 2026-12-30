@@ -4,6 +4,7 @@
 // would therefore show only in some runs, in about two of three. In the font that gets wider
 // towards its thin side they were not even those of the default weight.
 #include "support/made_font.h"
+#include "support/test_main.h"
 #include "text/outline.h"
 
 #include <QFile>
@@ -114,7 +115,7 @@ int main(int argc, char** argv) {
     qputenv("FONTCONFIG_FILE", QFile::encodeName(folder.filePath(QStringLiteral("fonts.conf"))));
     QGuiApplication app(argc, argv);
     ReviewUnnamedWeight tests;
-    return QTest::qExec(&tests, argc, argv);
+    return QTest::qExec(&tests, hobel::test::withOutput(QCoreApplication::arguments()));
 }
 
 #include "review_unnamed_weight.moc"

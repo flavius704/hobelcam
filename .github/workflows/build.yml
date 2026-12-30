@@ -60,7 +60,7 @@ jobs:
           path: .ccache
           key: linux-${{ github.sha }}-${{ github.run_attempt }}
       - name: Test
-        run: ctest --preset dev -j 2
+        run: ctest --preset dev -j 2 --no-tests=error
 
   # Drawing and the command line have to do without toolpaths, the MCP server and the window. The
   # Linux job runs all tests, this one those that notice what was left out.
@@ -176,11 +176,15 @@ jobs:
           retention-days: 5
       - name: Test
         # The programs write nothing to a pipe there. So each writes a file, and of those that did not
-        # end well the failures and the end are shown.
+        # end well the failures and the end are shown. ctest does not tell what a program left out.
         run: |
           mkdir test-output
           export HOBEL_TEST_OUTPUT="$(cygpath -m "$PWD/test-output")"
-          ctest --preset dev -j 2 && exit 0
+          result=0
+          ctest --preset dev -j 2 --no-tests=error || result=$?
+          echo "== What was left out, and why"
+          cat test-output/*.txt | tr -d '\r' | grep -a '^SKIP' | cut -c1-300 | sort | uniq -c | head -n 300 || true
+          if [ "$result" = 0 ]; then exit 0; fi
           for file in test-output/*.txt; do
             tr -d '\r' < "$file" > one.txt
             if grep -aq '^Totals:.* 0 failed' one.txt; then continue; fi

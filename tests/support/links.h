@@ -27,8 +27,12 @@ namespace hobel::test {
     // once the system is set to the mode for developers.
     constexpr DWORD kWithoutRights = 0x2;
     const bool isFolder = QFileInfo(QFileInfo(at).dir(), to).isDir();
+    QString target = QDir::toNativeSeparators(to);
+    // Longer ones are only taken this way.
+    if (target.size() >= MAX_PATH && QDir::isAbsolutePath(to))
+        target.prepend(QStringLiteral("\\\\?\\"));
     return CreateSymbolicLinkW(QDir::toNativeSeparators(at).toStdWString().c_str(),
-                               QDir::toNativeSeparators(to).toStdWString().c_str(),
+                               target.toStdWString().c_str(),
                                kWithoutRights | (isFolder ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0)) != 0;
 #else
     return QFile::link(to, at);

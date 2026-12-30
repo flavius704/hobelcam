@@ -2,11 +2,13 @@
 // Accents of a font by its anchors, against places that hb-shape gives, and tables that are odd or
 // damaged.
 #include "geom/contour.h"
+#include "support/test_main.h"
 #include "support/work_timer.h"
 #include "text/anchors.h"
 #include "text/outline.h"
 
 #include <QFontDatabase>
+#include <QGuiApplication>
 #include <QRawFont>
 #include <QtTest>
 
@@ -14,6 +16,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <limits>
+#include <vector>
 
 using namespace hobel;
 using hobel::text::Anchors;
@@ -293,8 +296,10 @@ void ReviewAnchors::signBehindTurnedAccent() {
     doc::TextShape shape = onLine(QStringLiteral("\u202Ex\u0301\u034F"), 0.0);
     shape.em = 2048.0;
     const Heights found = heightsOf(text::outlineOf(shape));
+#ifndef Q_OS_WIN // The reader of Windows puts these accents right by itself.
     QEXPECT_FAIL("", "The way from the letter to its accents is guessed wrongly (M1-114)",
                  Continue);
+#endif
     QVERIFY2(std::abs(found.high - 1638) < 1.5, qPrintable(QString::number(found.high)));
 }
 
@@ -417,5 +422,22 @@ void ReviewAnchors::damagedForManyAccents() {
     QVERIFY2(timer.isWithin(2000), qPrintable(QString::number(timer.elapsed())));
 }
 
-QTEST_MAIN(ReviewAnchors)
+int main(int argc, char** argv) {
+    std::vector<char*> arguments(argv, argv + argc);
+    char platform[] = "-platform";
+#ifdef Q_OS_WIN
+    char name[] = "windows"; // as hobel does, for the fonts
+#else
+    char name[] = "offscreen";
+#endif
+    arguments.push_back(platform);
+    arguments.push_back(name);
+    int count = static_cast<int>(arguments.size());
+    QGuiApplication app(count, arguments.data());
+    if (!hobel::test::applyTestLocale())
+        return 1;
+    ReviewAnchors test;
+    return QTest::qExec(&test, hobel::test::withOutput(QCoreApplication::arguments()));
+}
+
 #include "review_anchors.moc"

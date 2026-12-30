@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 // Accents that Qt sets too low, with tables made by hand after the description of "GPOS".
+#include "support/test_main.h"
 #include "support/work_timer.h"
 #include "text/anchors.h"
 
@@ -292,5 +293,5 @@ void TestAnchors::cutOff() {
     }
 }
 
-QTEST_APPLESS_MAIN(TestAnchors)
+HOBEL_TEST_MAIN(TestAnchors)
 #include "tst_anchors.moc"

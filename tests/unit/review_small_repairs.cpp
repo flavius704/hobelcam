@@ -477,6 +477,7 @@ private slots:
     // An agent's paths are looked at before the host sees them.
     void readsWhatAnAgentNames_data() { readsWhatIsNamed_data(); }
     void readsWhatAnAgentNames() {
+#ifdef HOBEL_MCP
         QFETCH(const QString, name);
         QFETCH(const int, length);
         makeAll();
@@ -489,6 +490,9 @@ private slots:
             else
                 qInfo().noquote() << typed << real.error().code;
         }
+#else
+        QSKIP("This build has no agent server.");
+#endif
     }
 
     void writesWhatIsNamed_data() {
@@ -499,16 +503,22 @@ private slots:
     void writesWhatIsNamed() {
         QFETCH(const bool, isAgent);
         makeAll();
+#ifdef HOBEL_MCP
         const auto roots = mcp::Roots::of({m_dir->path()});
         QVERIFY(roots);
+#endif
         for (const QString& name : {u"sub./part.svg"_s, u"sub /part.svg"_s, u"sub/part.svg."_s,
                                     u"up./a/part.svg"_s, u"three.../part.svg"_s}) {
             QString typed = path(name);
             if (isAgent) {
+#ifdef HOBEL_MCP
                 const auto real = roots.value().inside(typed);
                 if (!real)
                     continue;
                 typed = real.value();
+#else
+                QSKIP("This build has no agent server.");
+#endif
             }
             qInfo().noquote() << name << exportTo(typed);
         }
