@@ -2588,6 +2588,58 @@ private slots:
         QVERIFY(answer().contains(str("not UTF-8")));
         QCOMPARE(tabs->count(), before);
     }
+
+    // The same with a folder to write into: what is chosen could go into the other one.
+    void foldersThatDialogsCannotTell() {
+        const KeptSettings settings;
+        const std::filesystem::path in(m_dir->path().toStdString());
+        const auto asShown = in / "d\357\277\275";
+        const auto meant = in / "d\377";
+        std::filesystem::create_directory(asShown);
+        std::filesystem::create_directory(meant);
+        const auto isAnythingWritten = [&] {
+            return !std::filesystem::is_empty(asShown) || !std::filesystem::is_empty(meant);
+        };
+        const QString folder = m_dir->filePath(QString::fromUtf8("d\357\277\275"));
+        Workshop shop(1);
+        QSettings().setValue(str("export/folder"), m_dir->path());
+        const auto answer = [&] {
+            (void)until([&] { return shop.window.findChild<QMessageBox*>() != nullptr; });
+            auto* box = shop.window.findChild<QMessageBox*>();
+            const QString said = box ? box->text() : QString();
+            delete box;
+            return said;
+        };
+        for (const char* name : {"Export Sheet...", "Save As..."}) {
+            action(shop.window, name)->trigger();
+            // With the end of its name, which only some dialogs add.
+            const QString file = str(name).startsWith(u"Save") ? str("/x.hbl") : str("/x.svg");
+            QVERIFY(chooseFile(shop.window, folder + file));
+            const QString said = answer();
+            QVERIFY2(said.contains(str("not UTF-8")), qPrintable(str(name) + said));
+            QVERIFY2(said.contains(str("was not")), qPrintable(str(name) + said));
+            QVERIFY(!isAnythingWritten());
+        }
+        QCOMPARE(QSettings().value(str("export/folder")).toString(), m_dir->path());
+        QVERIFY(shop.project().hasUnsaved());
+
+        // Nor is it closed when that is where it was to be saved.
+        shop.window.findChild<QTabWidget*>()->tabCloseRequested(0);
+        QVERIFY(press(question(shop.window), "Save"));
+        QVERIFY(chooseFile(shop.window, folder + str("/x.hbl")));
+        QVERIFY(answer().contains(str("not UTF-8")));
+        QVERIFY(!isAnythingWritten());
+        QCOMPARE(shop.window.findChild<QTabWidget*>()->count(), 1);
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QVERIFY(shop.project().hasUnsaved());
+
+        // A folder that only has such a sign in its name is as good as any.
+        std::filesystem::remove(meant);
+        QVERIFY(until([&] { return shop.project().state() == ProjectClient::State::Ready; }));
+        action(shop.window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(shop.window, folder + str("/x.svg")));
+        QVERIFY(until([&] { return std::filesystem::exists(asShown / "x.svg"); }));
+    }
 #endif
 
     void importsWherePeopleWant() {

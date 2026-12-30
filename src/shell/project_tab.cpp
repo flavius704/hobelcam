@@ -160,6 +160,14 @@ proto::Mode withoutRecovering(proto::Mode mode, const proto::ProjectPath& path) 
     return path.isUntitled() ? proto::Mode::New : proto::Mode::Open;
 }
 
+// Where doc::isMistakable(): what was chosen in a dialog cannot be told from something else.
+proto::RpcError notToBeTold() {
+    return proto::rpcError(
+        text("invalid_path"),
+        ProjectTab::tr("A file or folder on this path has a name that is not UTF-8."),
+        ProjectTab::tr("Give it another name first."));
+}
+
 } // namespace
 
 ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, QJsonObject args,
@@ -2296,10 +2304,7 @@ void ProjectTab::importFile() {
 
 void ProjectTab::askImport(const QString& path) {
     if (doc::isMistakable(path)) {
-        tell(tr("%1 could not be imported.").arg(QFileInfo(path).fileName()),
-             proto::rpcError(text("invalid_path"),
-                             tr("A file or folder on this path has a name that is not UTF-8."),
-                             tr("Give it another name first.")));
+        tell(tr("%1 could not be imported.").arg(QFileInfo(path).fileName()), notToBeTold());
         return;
     }
     // It goes on by itself, and what waits would come after what is imported.
@@ -2428,6 +2433,10 @@ void ProjectTab::askExport(Export wanted, const QString& name) {
         // The name decides, and the list only for one that does not say it.
         if (!endsWith("svg") && !endsWith("dxf"))
             path += dialog->selectedNameFilter() == dxf ? text(".dxf") : text(".svg");
+        if (doc::isMistakable(path)) {
+            tell(tr("%1 was not exported.").arg(QFileInfo(path).fileName()), notToBeTold());
+            return;
+        }
         QSettings().setValue(kFolder, QFileInfo(path).absolutePath());
         QSettings().setValue(kFormat, endsWith("dxf") ? text("dxf") : text("svg"));
         exportTo(path, false, wanted);
@@ -2680,6 +2689,10 @@ void ProjectTab::askPath(Saved done) {
 }
 
 void ProjectTab::saveTo(const QString& path, bool overwrite, Saved done) {
+    if (doc::isMistakable(path)) {
+        saveRefused(notToBeTold(), path, std::move(done));
+        return;
+    }
     const auto reply = [this, path, done = std::move(done)](const ProjectClient::Outcome& outcome) {
         if (const auto* error = refusal(outcome))
             saveRefused(*error, path, done);
