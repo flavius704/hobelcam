@@ -56,6 +56,7 @@
 #include <QPointer>
 #include <QProcess>
 #include <QPushButton>
+#include <QRandomGenerator>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
@@ -7088,6 +7089,266 @@ private slots:
         QTest::qWait(500);
         QCOMPARE(strip->shape()->lettering()->family, good);
         QCOMPARE(strip->shape()->lettering()->text, str("Ab"));
+    }
+
+    // By chance: the person and somebody else change the parts of a text in any order, with
+    // refusals in between. Only what the person changed is ever sent, and it stays until it is
+    // taken; the rest shows what the text has.
+    void partsOfATextInAnyOrder_data() {
+        QTest::addColumn<bool>("isAlong");
+        QTest::addColumn<bool>("isMissing");
+        for (const bool isAlong : {false, true})
+            for (const bool isMissing : {false, true})
+                QTest::addRow("%s%s", isAlong ? "along" : "text",
+                              isMissing ? ", missing fonts" : "")
+                    << isAlong << isMissing;
+    }
+    void partsOfATextInAnyOrder() {
+        QFETCH(const bool, isAlong);
+        QFETCH(const bool, isMissing);
+        const QStringList fonts{str("DejaVu Sans"), str("DejaVu Serif"), str("DejaVu Sans Mono")};
+        for (const QString& each : fonts)
+            if (!QFontDatabase::families().contains(each))
+                QSKIP("needs these fonts");
+        QSettings().setValue(str("draw/text-family"), fonts.front());
+        QMap<QString, QStringList> values{
+            {str("text"), {str("Hl"), str("Ab"), str("Il")}},
+            {str("align"), {str("left"), str("center"), str("right")}},
+            {str("family"), fonts}};
+        if (isAlong)
+            values.insert(str("side"), {str("left"), str("right")});
+        const QStringList parts = values.keys();
+        QStringList faults;
+        for (quint32 seed = 1; seed <= 150 && faults.size() < 6; ++seed) {
+            QRandomGenerator any(seed);
+            const auto one = [&](const QStringList& of) { return of[any.bounded(of.size())]; };
+            QJsonObject has{{str("text"), str("Hl")},
+                            {str("align"), str("left")},
+                            {str("family"), fonts.front()}};
+            if (isAlong)
+                has.insert(str("side"), str("left"));
+            ShapePanel strip;
+            strip.take(textWith("v1", has, isAlong), {});
+            auto* words = strip.findChild<QPlainTextEdit*>();
+            auto* family = strip.findChild<QFontComboBox*>();
+            const auto in = [&](const QString& part) {
+                if (part == str("text"))
+                    return words->toPlainText();
+                if (part == str("family"))
+                    return family->currentFont().family();
+                return strip.findChild<QComboBox*>(part)->currentData().toString();
+            };
+            QMap<QString, QString> mine;
+            QMap<QString, QString> began;
+            QStringList log;
+            for (int step = 0; step < 14; ++step) {
+                const QString part = one(parts);
+                const int what = any.bounded(10);
+                if (what < 4) {
+                    const QString value = one(values[part]);
+                    if (value == in(part))
+                        continue;
+                    if (!mine.contains(part))
+                        began[part] = in(part);
+                    if (value == began[part]) // see takenBackIsNoChangeAfterARefusal()
+                        continue;
+                    log << str("mine %1 %2").arg(part, value);
+                    if (part == str("text")) {
+                        words->setPlainText(value);
+                    } else {
+                        auto* box =
+                            part == str("family") ? family : strip.findChild<QComboBox*>(part);
+                        box->setCurrentIndex(part == str("family") ? box->findText(value)
+                                                                   : box->findData(value));
+                        emit box->activated(box->currentIndex());
+                    }
+                    mine[part] = value;
+                    continue;
+                }
+                if (what < 8) {
+                    const bool isGone = isMissing && part == str("family") && any.bounded(2);
+                    const QString value = one(values[part]);
+                    // Whether that is still a choice depends on what was missing before.
+                    if (isMissing && part == str("family") && value == mine.value(part))
+                        continue;
+                    has[part] = isGone ? str("No Such Font 525") : value;
+                    log << str("others %1 %2").arg(part, has[part].toString());
+                    strip.take(textWith("v1", has, isAlong), {});
+                } else {
+                    const auto call = strip.call();
+                    log << str("try ") +
+                               QString::fromUtf8(QJsonDocument(call ? call->args : QJsonObject())
+                                                     .toJson(QJsonDocument::Compact));
+                    const bool isGone = !fonts.contains(has[str("family")].toString());
+                    for (const QString& each : parts) {
+                        const QString sent = call ? call->args[each].toString() : QString();
+                        const bool isOurs =
+                            mine.contains(each) && mine[each] != has[each].toString();
+                        if (isOurs && sent != mine[each])
+                            faults << str("%1: %2 not sent").arg(seed).arg(each) + log.join(u'|');
+                        if (!mine.contains(each) && !sent.isEmpty() &&
+                            !(isGone && each == str("family")))
+                            faults << str("%1: %2 sent").arg(seed).arg(each) + log.join(u'|');
+                    }
+                    if (!call)
+                        continue;
+                    strip.follow(*call);
+                    if (what == 8) {
+                        strip.takeBack();
+                        // What somebody else has brought about too is no change any more.
+                        for (const QString& each : parts) {
+                            if (mine.value(each) == has[each].toString())
+                                mine.remove(each);
+                            began[each] = has[each].toString();
+                        }
+                    } else {
+                        for (const QString& each : parts)
+                            if (call->args.contains(each))
+                                has[each] = call->args[each];
+                        mine.clear();
+                    }
+                    strip.take(textWith("v1", has, isAlong), {});
+                }
+                for (const QString& each : parts) {
+                    const QString wanted = mine.value(each, has[each].toString());
+                    if (in(each) != wanted &&
+                        (mine.contains(each) || each != str("family") || fonts.contains(wanted)))
+                        faults
+                            << str("%1: %2 shows %3 not %4").arg(seed).arg(each, in(each), wanted) +
+                                   log.join(u'|');
+                }
+                if (!faults.isEmpty() && faults.back().startsWith(QString::number(seed) + u':'))
+                    break;
+            }
+        }
+        QSettings().remove(str("draw"));
+        for (const QString& each : faults)
+            qInfo().noquote() << each;
+        QVERIFY(faults.isEmpty());
+    }
+
+    // With the host: words that wait while the change of somebody else is undone and done again.
+    void wordsWaitThroughUndoAndRedo() {
+        for (const char* family : {"DejaVu Serif", "No Such Font 525"}) {
+            doc::TextShape shape;
+            shape.text = str("Hl");
+            shape.family = str(family);
+            shape.em = 20.0;
+            const char* name = *family == 'D' ? "words.hbl" : "gone.hbl";
+            makeFileOf(name, shape);
+            MainWindow window(hosts());
+            window.show();
+            window.openProject(file(name));
+            QVERIFY(shows(window, 0));
+            QStringList messages;
+            connect(window.project(0), &ProjectTab::said, &window,
+                    [&](const QString& message) { messages << message; });
+            auto& client = const_cast<ProjectClient&>(window.project(0)->client());
+            ShapePanel* strip = stripFor(window);
+            QVERIFY(strip && strip->shape());
+            const doc::Id id = strip->shape()->id();
+            auto* words = strip->findChild<QPlainTextEdit*>();
+            auto* align = strip->findChild<QComboBox*>(str("align"));
+            words->selectAll();
+            QTest::keyClicks(words, str("Il"));
+            const auto now = [&](const char* which, doc::TextAlign to) {
+                return until([&] {
+                    return strip->shape() && strip->shape()->lettering()->family == str(which) &&
+                           strip->shape()->lettering()->align == to;
+                });
+            };
+            using doc::TextAlign;
+            const TextAlign first = strip->shape()->lettering()->align;
+            QCOMPARE(run(client, "shape.text",
+                         {{str("object"), id},
+                          {str("family"), str("DejaVu Sans Mono")},
+                          {str("style"), str("Book")},
+                          {str("weight"), 400},
+                          {str("italic"), false},
+                          {str("align"), str("right")}}),
+                     QString());
+            QVERIFY(now("DejaVu Sans Mono", TextAlign::Right));
+            QCOMPARE(align->currentData().toString(), str("right"));
+            QCOMPARE(strip->call()->args, (QJsonObject{{str("text"), str("Il")}}));
+            QCOMPARE(run(client, "project.undo"), QString());
+            QVERIFY(now(family, first));
+            QCOMPARE(align->currentData().toString(), doc::alignName(first));
+            QCOMPARE(strip->call()->args.contains(str("family")),
+                     str(family) != str("DejaVu Serif"));
+            QCOMPARE(run(client, "project.redo"), QString());
+            QVERIFY(now("DejaVu Sans Mono", TextAlign::Right));
+            QCOMPARE(words->toPlainText(), str("Il"));
+            QCOMPARE(strip->call()->args, (QJsonObject{{str("text"), str("Il")}}));
+            QTest::keyClick(words, Qt::Key_Return, Qt::ControlModifier);
+            QVERIFY(until([&] { return client.view()->revision == 4; }) || !messages.isEmpty());
+            QTest::qWait(300);
+            QCOMPARE(messages, QStringList());
+            QVERIFY(now("DejaVu Sans Mono", TextAlign::Right));
+            QCOMPARE(strip->shape()->lettering()->text, str("Il"));
+            QVERIFY(!strip->call());
+        }
+    }
+
+    // Another program changes the text, and the change of the person is sent before the window
+    // knows of it. In the end the text has both.
+    void changesThatCrossEachOther() {
+        for (const bool isAlong : {false, true})
+            for (const bool isTwice : {false, true}) {
+                Workshop shop(1);
+                QJsonObject args{{str("on"), str("l1")},
+                                 {str("text"), str("Hl")},
+                                 {str("family"), str("DejaVu Sans")},
+                                 {str("style"), str("Book")},
+                                 {str("weight"), 400},
+                                 {str("italic"), false},
+                                 {str("em"), 20}};
+                if (isAlong) {
+                    args[str("along")] = str("v1");
+                } else {
+                    args[str("at")] = QJsonArray{200, 200};
+                }
+                QVERIFY(shop.isDoneUnseen(isAlong ? "draw.curvetext" : "draw.text", args));
+                QVERIFY(shop.settles());
+                const doc::Id id = str("v2");
+                QCOMPARE(run(shop.project(), "selection.set", {{str("ids"), QJsonArray{id}}}),
+                         QString());
+                action(shop.window, "Change Shape")->trigger();
+                auto* strip = shop.window.project(0)->findChild<ShapePanel*>();
+                QVERIFY(until([&] {
+                    shop.agent->pump();
+                    return strip->shape().has_value();
+                }));
+                auto* words = strip->findChild<QPlainTextEdit*>();
+                auto* align = strip->findChild<QComboBox*>(str("align"));
+                words->selectAll();
+                QTest::keyClicks(words, str("Il"));
+                align->setCurrentIndex(2);
+                emit align->activated(2);
+                const char* kind = isAlong ? "shape.curvetext" : "shape.text";
+                QJsonObject theirs{
+                    {str("object"), id},         {str("family"), str("DejaVu Serif")},
+                    {str("style"), str("Bold")}, {str("weight"), 700},
+                    {str("italic"), false},      {str("em"), 30}};
+                if (isTwice) {
+                    QVERIFY(shop.isDoneUnseen(kind, theirs));
+                    theirs[str("em")] = 40;
+                }
+                QVERIFY(shop.isDoneUnseen(kind, theirs));
+                int tries = 0;
+                for (; tries < 4 && strip->call(); ++tries) {
+                    QTest::keyClick(words, Qt::Key_Return, Qt::ControlModifier);
+                    QVERIFY(shop.settles());
+                    QTest::qWait(300);
+                    shop.agent->pump();
+                }
+                const auto& now = *strip->shape()->lettering();
+                QCOMPARE(now.text, str("Il"));
+                QCOMPARE(now.align, doc::TextAlign::Right);
+                QCOMPARE(now.family, str("DejaVu Serif"));
+                QCOMPARE(now.weight, 700);
+                QCOMPARE(strip->findChild<QLineEdit*>(str("size"))->text(),
+                         str(isTwice ? "40" : "30"));
+            }
     }
 
     // By the keyboard and the button in the window, which leaves the keyboard in the box.
