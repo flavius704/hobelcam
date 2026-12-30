@@ -218,6 +218,11 @@ private slots:
         QTest::newRow("deep dictionaries") << manyPages(2, deep, draw);
         // The page is drawn while all of its file is still there.
         QTest::newRow("a deep operand") << manyPages(1, deep, deep + ' ' + draw);
+        QTest::newRow("many deep operands")
+            << manyPages(1, deep, (deep + " x ").repeated(4) + draw);
+        // The list goes on far behind what is kept of it.
+        QTest::newRow("a long operand")
+            << manyPages(1, deep, '[' + QByteArray("/A").repeated(9'000'000) + "]TJ " + draw);
     }
     // Each file has a few hundred kilobytes at most.
     void staysBounded() {
@@ -233,6 +238,41 @@ private slots:
               qint64(file.size() / 1024), drawing.error ? qPrintable(drawing.error->code) : "read");
         // The sanitizers keep much of what is given back.
         QVERIFY2(hobel::test::kIsSanitized || more < 650, QByteArray::number(more) + " MiB more");
+    }
+
+    // What is behind the most that is kept of a list is still in the list, and what follows the
+    // list keeps its meaning: colours, places and the numbers beside it.
+    void largeListHidesNothing() {
+        const QByteArray names = QByteArray("/A").repeated(1'000'000);
+        const QByteArray inside = " 7 7 m 8 8 l S Q ";
+        const QByteArray content = "q 2 0 0 2 0 0 cm [" + names + inside + "[" + inside + "<</B" +
+                                   inside + ">>] 9] TJ 1 1 m 2 2 l S /Span <</X [" + names +
+                                   inside + "]>> BDC [" + names +
+                                   "] 0 d 3 3 m 4 4 l S EMC Q 5 5 m 6 6 l S";
+        const ImportedPdf drawing =
+            readPdf(manyPages(1, "<</Contents 4 0 R/MediaBox[0 0 100 100]>>", content), {});
+        const ImportedPdf small = readPdf(
+            manyPages(1, "<</Contents 4 0 R/MediaBox[0 0 100 100]>>",
+                      "q 2 0 0 2 0 0 cm [] TJ 1 1 m 2 2 l S 3 3 m 4 4 l S Q 5 5 m 6 6 l S x x x"),
+            {});
+        QCOMPARE(summary(drawing), summary(small)); // three were cut, three are unknown
+    }
+
+    // Far more than any program writes into one instruction, and all of it is kept.
+    void largeInstructionsAreNoMistake() {
+        const QByteArray text = '[' + QByteArray("(ab)-12.5").repeated(300'000) + "]TJ ";
+        const QByteArray marks = "/Span<</ActualText(" + QByteArray(20'000'000, 'a') + ")/K[" +
+                                 QByteArray("1 ").repeated(500'000) + "]>>BDC EMC ";
+        const QByteArray image =
+            "BI/W 6000/H 6000/BPC 8/CS/G ID " + QByteArray(36'000'000, 'x') + "\nEI ";
+        const ImportedPdf drawing =
+            readPdf(manyPages(1, "<</Contents 4 0 R/MediaBox[0 0 100 100]>>",
+                              text.repeated(3) + marks.repeated(3) + image + "1 1 m 2 2 l S"),
+                    {});
+        QVERIFY2(!drawing.error, drawing.error ? qPrintable(drawing.error->message) : "");
+        QCOMPARE(drawing.layers.size(), 1U);
+        for (const auto& note : drawing.notes)
+            QVERIFY(note.code != u"instructions");
     }
 
     // The reader had to stop before it knew all pages, so it cannot say that one is not there.
