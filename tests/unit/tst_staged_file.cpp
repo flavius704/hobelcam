@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: EUPL-1.2
+#include "doc/system_path.h"
 #include "io/disk.h"
 #include "io/hbl_format.h"
 #include "io/staged_file.h"
@@ -374,9 +375,77 @@ private slots:
         StagedFile staged(m_dir->filePath(link));
         if (!staged.writeBytes("new", goesOn))
             (void)staged.replace();
-        QEXPECT_FAIL("to a link", "only the first link is looked at, and Qt follows the others",
-                     Continue);
         QCOMPARE(bytesOf(mine), "mine");
+    }
+
+    // Links are followed to a file that is not there yet, and each of them stays.
+    void linksToNothingYet_data() {
+        QTest::addColumn<QStringList>("links"); // name, what it says, name, what it says, ...
+        QTest::addColumn<QString>("to");
+        QTest::newRow("one") << QStringList{str("a"), str("new.svg")} << str("new.svg");
+        QTest::newRow("two") << QStringList{str("a"), str("b"), str("b"), str("new.svg")}
+                             << str("new.svg");
+        QTest::newRow("another folder")
+            << QStringList{str("a"), str("deep/b"), str("deep/b"), str("er/new.svg")}
+            << str("deep/er/new.svg");
+        // "linked" is deep/er, so up from there is deep.
+        QTest::newRow("up again") << QStringList{str("a"), str("linked/b"), str("deep/er/b"),
+                                                 str("../new.svg")}
+                                  << str("deep/new.svg");
+    }
+    void linksToNothingYet() {
+        QFETCH(const QStringList, links);
+        QFETCH(const QString, to);
+        const std::filesystem::path in(m_dir->path().toStdString());
+        std::error_code failed;
+        std::filesystem::create_directories(in / "deep/er", failed);
+        std::filesystem::create_directory_symlink("deep/er", in / "linked", failed);
+        for (qsizetype i = 0; i < links.size(); i += 2) {
+            std::filesystem::create_symlink(links[i + 1].toStdString(), in / links[i].toStdString(),
+                                            failed);
+            QVERIFY(!failed);
+        }
+        StagedFile staged(m_dir->filePath(links.first()));
+        QVERIFY(!staged.writeBytes("new", goesOn));
+        QVERIFY(!staged.replace());
+        QCOMPARE(bytesOf(m_dir->filePath(to)), "new");
+        for (qsizetype i = 0; i < links.size(); i += 2)
+            QVERIFY(QFileInfo(m_dir->filePath(links[i])).isSymLink());
+    }
+
+#ifdef Q_OS_LINUX
+    void namesThatCanBeMistaken() {
+        const std::filesystem::path in(m_dir->path().toStdString());
+        const QString shown = m_dir->filePath(QString::fromUtf8("d\357\277\275"));
+        std::error_code failed;
+        // That sign in a name is no fault by itself.
+        QVERIFY(std::filesystem::create_directory(hobel::doc::systemPath(shown), failed));
+        QVERIFY(!hobel::doc::isMistakable(shown));
+        QVERIFY(!hobel::doc::isMistakable(shown + str("/a.svg")));
+        QVERIFY(std::filesystem::create_directory(in / "d\377", failed));
+        QVERIFY(hobel::doc::isMistakable(shown));
+        QVERIFY(hobel::doc::isMistakable(shown + str("/a.svg")));
+        QVERIFY(!hobel::doc::isMistakable(m_dir->filePath(str("a.svg"))));
+        QVERIFY(!hobel::doc::isMistakable({}));
+    }
+#endif
+
+    // Links in a circle lead nowhere, and nothing is written.
+    void linksInACircle() {
+        const std::filesystem::path in(m_dir->path().toStdString());
+        std::error_code failed;
+        std::filesystem::create_symlink("b", in / "a", failed);
+        std::filesystem::create_symlink("a", in / "b", failed);
+        QVERIFY(!failed);
+        const auto all = QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot;
+        const QStringList before = QDir(m_dir->path()).entryList(all, QDir::Name);
+        QCOMPARE(before.size(), 3); // and the one that is always there
+        StagedFile staged(m_dir->filePath(str("a")));
+        const auto error = staged.writeBytes("new", goesOn);
+        QVERIFY(error);
+        QCOMPARE(error->code, str("write_failed"));
+        QVERIFY(QFileInfo(m_dir->filePath(str("a"))).isSymLink());
+        QCOMPARE(QDir(m_dir->path()).entryList(all, QDir::Name), before);
     }
 #endif
 

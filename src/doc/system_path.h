@@ -101,6 +101,28 @@ inline bool isText([[maybe_unused]] const char* name) {
 #endif
 }
 
+// For a path that comes from Qt, such as from a file dialog: whether it can stand for a file or
+// folder whose name is no text. Another file can have the very name that is shown then.
+inline bool isMistakable([[maybe_unused]] const QString& path) {
+#ifndef Q_OS_WIN
+    const std::filesystem::path whole = systemPath(path);
+    for (std::filesystem::path at = whole; at.has_relative_path(); at = at.parent_path()) {
+        const QString name = shownPath(at.filename());
+        if (!name.contains(QChar::ReplacementCharacter))
+            continue;
+        std::error_code failed;
+        const std::filesystem::path in = at.has_parent_path() ? at.parent_path() : ".";
+        std::filesystem::directory_iterator entry(in, failed);
+        for (; !failed && entry != std::filesystem::directory_iterator(); entry.increment(failed)) {
+            const std::filesystem::path other = entry->path().filename();
+            if (!isText(other.c_str()) && shownPath(other) == name)
+                return true;
+        }
+    }
+#endif
+    return false;
+}
+
 // Nothing if the folder is gone or its name cannot be told.
 inline std::optional<QString> currentFolder() {
 #ifdef Q_OS_WIN

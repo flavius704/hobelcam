@@ -27,20 +27,41 @@ FileError writeFailed(const QString& why) {
             {}};
 }
 
-// Where a link leads, as only that is replaced. Empty if the name of that place cannot be told.
+#ifndef Q_OS_WIN
+constexpr int kMostLinks = 40; // as Linux follows at most
+
+// Where links lead if nothing is there yet. Followed here to the end: Qt would go on with its own
+// names, where another sign stands for bytes that are no text, and find another file.
+QString behindLinksToNothing(std::filesystem::path at) {
+    std::error_code failed;
+    for (int links = 0; links < kMostLinks; ++links) {
+        const std::filesystem::path in = at.has_parent_path() ? at.parent_path() : ".";
+        if (const auto folder = std::filesystem::canonical(in, failed); !failed)
+            at = folder / at.filename();
+        if (!doc::isText(at.c_str()))
+            return {};
+        const std::filesystem::path next = std::filesystem::read_symlink(at, failed);
+        if (failed) // no link any more
+            return doc::shownPath(at);
+        at = at.parent_path() / next;
+    }
+    return {};
+}
+#endif
+
+// Where a link leads, as only that is replaced. Empty if that is a circle, or a place whose name
+// cannot be told.
 QString behindLink(const QString& path) {
     const QFileInfo info(path);
     if (!info.isSymLink())
         return path;
-    const QString end = doc::behindLinks(path).value_or(QString());
-    if (!end.isEmpty() || info.exists())
-        return end;
-#ifndef Q_OS_WIN
-    std::error_code failed;
-    if (!doc::isText(std::filesystem::read_symlink(doc::systemPath(path), failed).c_str()))
-        return {};
-#endif
+    if (info.exists())
+        return doc::behindLinks(path).value_or(QString());
+#ifdef Q_OS_WIN
     return info.symLinkTarget();
+#else
+    return behindLinksToNothing(doc::systemPath(path));
+#endif
 }
 
 constexpr qsizetype kHalfOfShortName = 16; // digits
@@ -193,8 +214,8 @@ StagedFile::~StagedFile() = default;
 std::optional<FileError> StagedFile::begin(const std::function<bool()>& isCancelled) {
     NewFile& file = m_device->file;
     if (m_device->destination.isEmpty())
-        return writeFailed(
-            QStringLiteral("the link leads to a file or folder whose name is not UTF-8."));
+        return writeFailed(QStringLiteral(
+            "the link leads in a circle, or to a file or folder whose name is not UTF-8."));
     const QFileInfo old(m_device->destination);
     const bool isShort = !m_device->shortName.isEmpty();
     // QSaveFile sees to both itself if it knows the old file.
