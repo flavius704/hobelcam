@@ -2,6 +2,8 @@
 
 A free, open-source program for CNC router work. It is meant to cover the way from the drawing to the cut.
 
+![The main window with the parts of a small cabinet on one sheet](docs/images/main-window.png)
+
 **Early development.** The part for 2D vectors works and is being completed. Toolpaths come next and do not exist yet,
 so HobelCAM cannot run a job on its own today.
 
@@ -18,6 +20,24 @@ so HobelCAM cannot run a job on its own today.
 - **Import** SVG, DXF, DWG, PDF, AI, EPS, CDR and WMF. **Export** SVG and DXF.
 - **Three ways in:** the window, the command line and an MCP server for AI agents. All use the same commands and
   the same undo, so what a person changes in the window an agent or a script can change too.
+
+## Windows and macOS
+
+HobelCAM is written on Linux, and that is where it is used and tested most.
+
+**Windows:** it builds and starts. GitHub builds it for every change and runs most of the tests: the window, drawing and
+editing, saving, recovery after a crash, import of SVG, DXF, PDF, AI and WMF, and export. In the last complete run all
+but one passed, and that one failed because of a mistake in the test. What is missing there:
+
+- Nobody has worked with it on a Windows desktop yet. The tests run without a screen.
+- The command line and the MCP server are built, but most of their own tests do not run on Windows yet.
+- Import of EPS, DWG and CDR, which needs other programs, was never tried there.
+- There is no installer and no release, and the programs are not signed. Each build makes a folder with both programs
+  and the parts of Qt they need. So far only the command line was started from it, not the window. To get it, sign in to
+  GitHub, open a run of [Build](https://github.com/flavius704/hobelcam/actions) and take `HobelCAM-windows` at the
+  bottom. It is kept for five days.
+
+**macOS:** it does not compile there yet. That is being worked on.
 
 ## Building
 
@@ -66,9 +86,9 @@ To build for development and run the tests, use the preset `dev`, then
 Some imports need another program, which is called if it is installed: Ghostscript for EPS, LibreDWG for DWG, and
 cdr2xhtml from libcdr or Inkscape for CDR.
 
-So far it was only built with GCC 15 and Qt 6.11 on Linux. Warnings are errors, so another compiler may stop at one.
-Windows and macOS are planned, but the program has not been built there yet. The tests are always built too, which takes
-most of the time.
+So far it was only built with GCC: on Linux with GCC 15 and Qt 6.10 and 6.11, on Windows with GCC 16 and Qt 6.12 from
+MSYS2 (UCRT64). Visual Studio's compiler was not tried. Warnings are errors, so another compiler may stop at one. The
+tests are always built too, which takes most of the time.
 
 ## Documentation
 
