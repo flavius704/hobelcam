@@ -5,6 +5,7 @@
 #include "io/pdf_read.h"
 #include "io/svg_read.h"
 #include "support/imported_text.h"
+#include "support/peak_memory.h"
 #include "support/test_parts.h"
 #include "support/work_timer.h"
 
@@ -190,9 +191,14 @@ private slots:
                                        {2, "<</Type/Pages/Kids[3 0 R]>>"},
                                        {3, "<</Type/Page/Contents 4 0 R>>"},
                                        {4, streamOf(content)}});
+        const qint64 before = peakFromNow();
         const Imported drawing = readPdf(file, {});
         QVERIFY(!drawing.error);
         QCOMPARE(drawing.layers.size(), 1U);
+        // Counted for each operand alone it is 5 GB more, together 340 MB. The sanitizers keep so
+        // much of what is given back that the tenth says little there.
+        const qint64 more = peakMemory() - before;
+        QVERIFY2(hobel::test::kIsSanitized || more < 600, QByteArray::number(more) + " MiB more");
     }
 
     // PDF has no exponents. What is read as 0 must not go unsaid.
