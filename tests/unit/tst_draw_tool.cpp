@@ -14,6 +14,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QTest>
 #include <QThread>
 
@@ -1874,6 +1875,31 @@ private slots:
         }
         QTest::qWait(20);
         QCOMPARE(made, QStringList{});
+    }
+
+    // Nothing else is asked for here: a new request would stop the letters by itself.
+    void forgottenLettersAreNotMadeKnown() {
+        doc::TextShape shape;
+        shape.family = QFontInfo(QFont()).family();
+        shape.style = QFontDatabase::styles(shape.family).value(0);
+        shape.em = 20.0;
+        shape.text = str("Hamburgefonstiv ").repeated(20);
+        LetterMaker maker;
+        QSignalSpy made(&maker, &LetterMaker::made);
+        QElapsedTimer timer;
+        timer.start();
+        maker.request(shape);
+        QVERIFY(QTest::qWaitFor([&] { return !made.isEmpty(); }, 20000));
+        const qint64 needed = timer.elapsed();
+        made.clear();
+        maker.forget();
+        maker.request(shape);
+        maker.forget();
+        QTest::qWait(static_cast<int>(200 + 3 * needed));
+        QCOMPARE(made.size(), 0);
+        // It still makes letters after that.
+        maker.request(shape);
+        QVERIFY(QTest::qWaitFor([&] { return !made.isEmpty(); }, 20000));
     }
 
     // Lines that lie on top of each other, as after the first digit of a line spacing, take
