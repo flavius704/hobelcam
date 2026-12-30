@@ -901,15 +901,19 @@ class WindowTest : public QObject {
         }
     };
 
-    static void waysAndWords() {
+    static void waysAndWords(const std::vector<const char*>& ways) {
         QTest::addColumn<QString>("way");
         QTest::addColumn<QString>("since");
-        for (const char* way :
-             {"stays", "tool", "Escape", "Select", "text tool", "other", "other tool",
-              "other Escape", "tool strip", "other tool strip", "Escape strip Escape"})
+        for (const char* way : ways)
             for (const char* since : {"-", "", " ", "\n ", "Il and more", "Foo", "Hl"})
                 QTest::addRow("%s, \"%s\"", way, *since == '\n' ? "line" : since)
                     << str(way) << str(since);
+    }
+    // By short ways and by longer ones, as all of them take minutes with a sanitizer.
+    static void shortWays() { waysAndWords({"stays", "tool", "Escape", "Select", "text tool"}); }
+    static void longerWays() {
+        waysAndWords({"other", "other tool", "other Escape", "tool strip", "other tool strip",
+                      "Escape strip Escape"});
     }
 
     // The strip with the numbers of one shape.
@@ -2630,6 +2634,55 @@ private slots:
         action(shop.window, "Export Sheet...")->trigger();
         QVERIFY(chooseFile(shop.window, folder + str("/x.svg")));
         QVERIFY(until([&] { return std::filesystem::exists(asShown / "x.svg"); }));
+    }
+
+    // ---- Review of M1-113
+
+    // The file itself, not only its folder. And "Save" of a project that was opened before the
+    // other folder came: it knows its file and needs no dialog.
+    void filesThatDialogsCannotTell() {
+        namespace fs = std::filesystem;
+        const fs::path in(m_dir->path().toStdString());
+        const auto meant = in / "x\377.hbl";
+        std::ofstream(meant) << "not mine";
+        Workshop shop(1);
+        action(shop.window, "Save As...")->trigger();
+        QVERIFY(chooseFile(shop.window, m_dir->filePath(QString::fromUtf8("x\357\277\275.hbl"))));
+        QMessageBox* box = question(shop.window);
+        QVERIFY(box && box->text().contains(str("not UTF-8")));
+        delete box;
+        QCOMPARE(fs::file_size(meant), std::uintmax_t(8));
+        QVERIFY(!fs::exists(in / "x\357\277\275.hbl"));
+
+        const auto own = in / "d\357\277\275";
+        const auto other = in / "d\377";
+        fs::create_directory(own);
+        action(shop.window, "Save As...")->trigger();
+        QVERIFY(chooseFile(shop.window, m_dir->filePath(QString::fromUtf8("d\357\277\275/x.hbl"))));
+        QVERIFY(until([&] { return fs::exists(own / "x.hbl") && !shop.project().hasUnsaved(); }));
+        fs::create_directory(other);
+        QVERIFY(shop.isDoneUnseen("arrange.delete", obj({{"objects", "v1"}})));
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shop.project().hasUnsaved();
+        }));
+        action(shop.window, "Save")->trigger();
+        QVERIFY(until([&] { return !shop.project().hasUnsaved(); }));
+        QVERIFY(!shop.window.findChild<QMessageBox*>());
+        QVERIFY(fs::is_empty(other));
+
+        // By a link with a name that is text, the dialog gives the right one. The host refuses it.
+        fs::create_directory_symlink(other, in / "link");
+        action(shop.window, "Save As...")->trigger();
+        QVERIFY(chooseFile(shop.window, m_dir->filePath(str("link/x.hbl"))));
+        QVERIFY(until([&] { return shop.window.findChild<QMessageBox*>(); }));
+        box = shop.window.findChild<QMessageBox*>();
+        QVERIFY2(box->text().contains(str("whose name is not UTF-8")), qPrintable(box->text()));
+        delete box;
+        QVERIFY(fs::is_empty(other));
+
+        fs::remove(meant); // QTemporaryDir cannot
+        fs::remove(other);
     }
 #endif
 
@@ -7916,13 +7969,19 @@ private slots:
             action(shop.window, "Rectangle")->trigger();
         QTest::qWait(200);
         const QString all = shop.messages.join(u' ');
-        QVERIFY2(all.contains(way == str("the host is killed") ? str("missing")
-                                                               : str("not applied yet")),
-                 qPrintable(all));
-        if (way == str("the host is killed"))
-            return;
+        QVERIFY2(all.contains(str("not applied yet")), qPrintable(all));
         // Nothing was left out. It is there again, as the message says.
-        QVERIFY(all.contains(str("kept for the text tool")));
+        QVERIFY2(all.contains(str("kept for the text tool")), qPrintable(all));
+        if (way == str("the host is killed")) {
+            shop.agent.reset();
+            QVERIFY(press(shop.window.project(0), "Reopen"));
+            QVERIFY(shows(shop.window, 0));
+            action(shop.window, "Change Shape")->trigger();
+            shop.click({10, 20});
+            QVERIFY(until(
+                [&] { return strip.shows() == str("Rectangle width 7 height 30 radius 0"); }));
+            return;
+        }
         action(shop.window, "Change Shape")->trigger();
         shop.agent->command("selection.set", obj({{"ids", QJsonArray{str("v1")}}}));
         QVERIFY(strip.becomes("Rectangle width 7 height 30 radius 0"));
@@ -8485,20 +8544,94 @@ private slots:
         QVERIFY(until([&] { return !shop.window.isVisible(); }));
     }
 
-    // Only told, as the project is not there any more to be asked about.
+    // Nobody chose to do without it, so it is there again when the project is.
+    void hostKilledWhileANumberWaits_data() {
+        QTest::addColumn<QString>("way");
+        for (const char* way : {"in the strip", "put aside", "on its way", "on its way, put aside"})
+            QTest::newRow(way) << str(way);
+    }
     void hostKilledWhileANumberWaits() {
+        QFETCH(const QString, way);
         Workshop shop(1);
         const ShapeStrip strip{shop};
         action(shop.window, "Change Shape")->trigger();
         shop.click({10, 20});
         QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
-        strip.type("width", "7");
-        action(shop.window, "Line")->trigger();
-        QVERIFY(!strip.panel());
+        ProjectTab* tab = shop.window.project(0);
+        const Process host(pidOf(tab->client().path()));
+        const bool isSent = way.startsWith(str("on its way"));
+        if (isSent) {
+            QVERIFY(host.hold());
+            strip.enter("width", "7");
+            QVERIFY(!strip.panel()->isAnyButWords());
+        } else {
+            strip.type("width", "7");
+        }
+        if (way.endsWith(str("put aside"))) {
+            action(shop.window, "Line")->trigger();
+            QVERIFY(!strip.panel());
+        }
         shop.messages.clear();
-        QVERIFY(killHost(shop.window.project(0)));
-        QVERIFY2(until([&] { return shop.messages.join(u' ').contains(str("may be missing")); }),
+        QVERIFY(killHost(tab));
+        const auto said = [&] { return shop.messages.join(u' '); };
+        QVERIFY2(until([&] { return said().contains(str("not applied yet")); }),
+                 qPrintable(said()));
+        QCOMPARE(said().contains(str("may be missing")), isSent);
+
+        // Closing asks about it even now.
+        action(shop.window, "Close Project")->trigger();
+        QPointer<QMessageBox> box = question(shop.window);
+        QVERIFY(box && box->text().contains(str("typed about a shape")));
+        QVERIFY(press(box, "Cancel"));
+        QVERIFY(until([&] { return !box; }));
+
+        QVERIFY(press(tab, "Reopen"));
+        QVERIFY(shows(shop.window, 0));
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(
+            until([&] { return strip.shows() == str("Rectangle width 7 height 30 radius 0"); }));
+        QVERIFY(strip.panel()->isAnyButWords());
+        QTest::keyClick(strip.panel(), Qt::Key_Escape);
+        action(shop.window, "Change Shape")->trigger();
+        QVERIFY(
+            until([&] { return strip.shows() == str("Rectangle width 50 height 30 radius 0"); }));
+    }
+
+    // The host has closed the project already when the person is asked and wants it back.
+    void numberTypedWhileTheProjectCloses() {
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        QVERIFY(
+            shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("k.hbl"))}})));
+        QVERIFY(shop.settles());
+        shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(
+            until([&] { return strip.shows() == str("Rectangle width 50 height 30 radius 0"); }));
+        ProjectTab* tab = shop.window.project(0);
+        const Process host(pidOf(tab->client().path()));
+        QVERIFY(host.hold());
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(!question(shop.window));
+        strip.type("width", "7");
+        shop.messages.clear();
+        QVERIFY(host.goOn());
+        QVERIFY(until([&] { return question(shop.window) != nullptr; }));
+        QPointer<QMessageBox> box = question(shop.window);
+        QVERIFY2(box->text().contains(str("typed about a shape")), qPrintable(box->text()));
+        QVERIFY(tab->client().state() == State::Ended);
+        QVERIFY(press(box, "Cancel"));
+        QVERIFY(shows(shop.window, 0));
+        QVERIFY2(shop.messages.join(u' ').contains(str("not applied yet")),
                  qPrintable(shop.messages.join(u' ')));
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(
+            until([&] { return strip.shows() == str("Rectangle width 7 height 30 radius 0"); }));
+        QVERIFY(strip.panel()->isAnyButWords());
     }
 
     // Deleted by the other program. The question comes at each close, until the person has chosen.
@@ -8580,7 +8713,7 @@ private slots:
         if (isKilled) {
             QVERIFY(killHost(shop.window.project(0)));
             QTest::qWait(200);
-            QVERIFY2(shop.messages.join(u' ').contains(str("missing")),
+            QVERIFY2(shop.messages.join(u' ').contains(str("not applied yet")),
                      qPrintable(shop.messages.join(u' ')));
             return;
         }
@@ -8591,6 +8724,292 @@ private slots:
             [&] { return !shop.window.project(0) || shop.window.findChild<QMessageBox*>(); }));
         QVERIFY(shop.window.project(0));
         QVERIFY(question(shop.window)->text().contains(str("typed about a shape")));
+    }
+
+    // ---- Review of M5-64: what is typed outlasts each end of the project
+
+    // Numbers, or numbers and words of a text, waiting or on their way, when the project ends in
+    // some way. After it is open again all of it is there, and closing asks about it.
+    void typedOutlastsEachEnd_data() {
+        QTest::addColumn<QString>("end");
+        QTest::addColumn<QString>("typed");
+        for (const char* end : {"killed", "killed twice", "killed when put aside", "saved as",
+                                "killed while closing", "killed beside the question"})
+            for (const char* typed : {"number", "number sent", "words", "words sent", "both sent"})
+                QTest::addRow("%s, %s", end, typed) << str(end) << str(typed);
+        for (const char* typed : {"number", "words"})
+            QTest::addRow("closed too early, %s", typed) << str("closed") << str(typed);
+    }
+    void typedOutlastsEachEnd() {
+        QFETCH(const QString, end);
+        QFETCH(const QString, typed);
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        QVERIFY(shop.isDoneUnseen("draw.text", {{str("on"), str("l1")},
+                                                {str("text"), str("Hl")},
+                                                {str("family"), str("DejaVu Sans")},
+                                                {str("em"), 20},
+                                                {str("at"), QJsonArray{200, 200}}}));
+        QVERIFY(
+            shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("m.hbl"))}})));
+        QVERIFY(shop.settles());
+        ProjectTab* tab = shop.window.project(0);
+        const bool isText = !typed.startsWith(str("number"));
+        const bool isSent = typed.endsWith(str("sent"));
+        const bool isBoth = typed == str("both sent");
+        const QString id = isText ? str("v2") : str("v1");
+        action(shop.window, "Change Shape")->trigger();
+        shop.agent->command("selection.set", obj({{"ids", QJsonArray{id}}}));
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return strip.panel()->shape() && strip.panel()->shape()->id() == id;
+        }));
+        QVERIFY(shop.settles());
+        if (end == str("saved as")) {
+            QVERIFY(shop.isDoneUnseen("project.save-as",
+                                      obj({{"path", m_dir->filePath(str("n.hbl"))}})));
+            QVERIFY(shop.settles());
+        }
+        shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        const char* const field = isText ? "size" : "width";
+        const Process host(pidOf(tab->client().path()));
+        const bool isClosed = end == str("closed");
+        if (isSent || isClosed)
+            QVERIFY(host.hold());
+        if (isClosed) {
+            action(shop.window, "Close Project")->trigger();
+            QTest::qWait(100);
+        }
+        if (isText) {
+            auto* words = strip.panel()->findChild<QPlainTextEdit*>();
+            words->selectAll();
+            QTest::keyClicks(words, str("Il"));
+        }
+        strip.type(field, "7");
+        if (isSent)
+            QTest::keyClick(&strip.field(field), Qt::Key_Return);
+        if (isBoth) { // and more about the same shape since
+            auto* words = strip.panel()->findChild<QPlainTextEdit*>();
+            words->selectAll();
+            QTest::keyClicks(words, str("Foo"));
+        }
+        if (end == str("killed when put aside"))
+            action(shop.window, "Rectangle")->trigger();
+        if (end == str("killed while closing") || end == str("killed beside the question")) {
+            action(shop.window, "Close Project")->trigger();
+            const QPointer<QMessageBox> box = question(shop.window);
+            QVERIFY(box);
+            if (end == str("killed while closing")) {
+                QVERIFY(host.hold());
+                QVERIFY(press(box, isSent ? "Close Without Waiting" : "Close Without It"));
+            }
+        }
+        shop.messages.clear();
+        if (isClosed) {
+            QVERIFY(host.goOn());
+            QVERIFY(until([&] { return shop.window.findChild<QMessageBox*>(); }));
+            QPointer<QMessageBox> box = question(shop.window);
+            QVERIFY(tab->client().state() == State::Ended);
+            QVERIFY(press(box, "Cancel"));
+            QVERIFY(until([&] { return !box; }));
+        } else {
+            QVERIFY(killHost(tab));
+        }
+        const QString said = shop.messages.join(u'|');
+        QVERIFY2(said.contains(str("not applied yet")), qPrintable(said));
+        if (isText && (!isSent || isBoth) && end != str("killed when put aside"))
+            QVERIFY2(said.contains(str("kept for the text tool")), qPrintable(said));
+        if (!isClosed)
+            QVERIFY(press(tab, "Reopen"));
+        QVERIFY(shows(shop.window, 0));
+        if (end == str("killed twice")) {
+            QVERIFY(killHost(tab));
+            QVERIFY(press(tab, "Reopen"));
+            QVERIFY(shows(shop.window, 0));
+        }
+        if (end == str("saved as"))
+            QVERIFY(tab->client().path().endsWith(str("n.hbl")));
+
+        // Twice, as Cancel must not count as giving it up.
+        for (int i = 0; i < 2; ++i) {
+            action(shop.window, "Close Project")->trigger();
+            QPointer<QMessageBox> box = question(shop.window);
+            QVERIFY(box);
+            QVERIFY2(box->text().contains(str("typed about a shape")), qPrintable(box->text()));
+            if (isText)
+                QVERIFY2(box->text().contains(str("text")), qPrintable(box->text()));
+            QVERIFY(press(box, "Cancel"));
+            QVERIFY(until([&] { return !box; }));
+        }
+
+        action(shop.window, "Change Shape")->trigger();
+        shop.agent =
+            join(ProjectPath::of(tab->client().path(), ProjectPath::For::Existing).value());
+        for (const QString& each : {isText ? str("v1") : str("v2"), id}) {
+            shop.agent->command("selection.set", obj({{"ids", QJsonArray{each}}}));
+            QVERIFY(until([&] {
+                shop.agent->pump();
+                return strip.panel()->shape() && strip.panel()->shape()->id() == each;
+            }));
+            QVERIFY(shop.settles());
+            QCOMPARE(strip.panel()->isTextChanged(), false);
+            QCOMPARE(strip.canApply(), each == id);
+        }
+        QCOMPARE(strip.field(field).text(), str("7"));
+        const std::int64_t before = shop.project().view()->revision;
+        QTest::keyClick(&strip.field(field), Qt::Key_Return);
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shop.project().view()->revision > before;
+        }));
+        QVERIFY(shop.settles());
+        QVERIFY(!strip.canApply());
+        QVERIFY(!strip.panel()->isAnyButWords());
+        if (!isText)
+            return;
+        action(shop.window, "Text")->trigger();
+        QStringList found;
+        for (int i = 0; i < 4 && shop.canvas().drawing()->hasText(); ++i) {
+            found << shop.canvas().drawing()->lettering().text;
+            const std::size_t count = objectsIn(shop.project());
+            shop.click({300, 100.0 + 60 * i});
+            QVERIFY(until([&] {
+                shop.agent->pump();
+                return objectsIn(shop.project()) == count + 1;
+            }));
+            QVERIFY(shop.settles());
+        }
+        found.sort();
+        QCOMPARE(found, isBoth ? (QStringList{str("Foo"), str("Il")}) : QStringList{str("Il")});
+    }
+
+    // Closed without waiting for a number that is on its way, and another one is typed meanwhile.
+    // Only the first one was given up, and the host still carried it out.
+    void numberBehindOneThatWasGivenUp() {
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        QVERIFY(
+            shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("o.hbl"))}})));
+        QVERIFY(shop.settles());
+        shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(
+            until([&] { return strip.shows() == str("Rectangle width 50 height 30 radius 0"); }));
+        ProjectTab* tab = shop.window.project(0);
+        const Process host(pidOf(tab->client().path()));
+        QVERIFY(host.hold());
+        strip.enter("width", "7");
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(press(question(shop.window), "Close Without Waiting"));
+        strip.type("height", "5");
+        QVERIFY(host.goOn());
+        QPointer<QMessageBox> box;
+        QVERIFY(until([&] {
+            for (QMessageBox* each : shop.window.findChildren<QMessageBox*>())
+                if (each->isVisible() && !each->text().contains(str("not finished yet")))
+                    box = each;
+            return box != nullptr;
+        }));
+        QVERIFY2(box->text().contains(str("typed about a shape")), qPrintable(box->text()));
+        QVERIFY(press(box, "Cancel"));
+        QVERIFY(until([&] { return !box; }));
+        QVERIFY(shows(shop.window, 0));
+        if (!strip.panel())
+            action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(until([&] { return strip.panel()->shape().has_value(); }));
+        QCOMPARE(strip.shows(), str("Rectangle width 7 height 5 radius 0"));
+        QCOMPARE(strip.field("height").text(), str("5"));
+        QVERIFY(strip.canApply());
+    }
+
+    // The tab is closed while the project has ended. That is asked once, and the answer holds.
+    void closesAnEndedProjectWithANumber_data() {
+        QTest::addColumn<bool>("isWindow");
+        QTest::newRow("project") << false;
+        QTest::newRow("window") << true;
+    }
+    void closesAnEndedProjectWithANumber() {
+        QFETCH(const bool, isWindow);
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "7");
+        shop.agent.reset();
+        QVERIFY(killHost(shop.window.project(0)));
+        for (const char* answer : {"Cancel", "Cancel", "Close Without It"}) {
+            if (isWindow)
+                shop.window.close();
+            else
+                QVERIFY(press(shop.window.project(0), "Close"));
+            QPointer<QMessageBox> box = question(shop.window);
+            QVERIFY(box && box->text().contains(str("typed about a shape")));
+            QVERIFY(shop.window.project(0));
+            QVERIFY(press(box, answer));
+            QVERIFY(until([&] { return !box; }));
+        }
+        QVERIFY(until([&] { return !shop.window.project(0); }));
+        QCOMPARE(shop.window.isVisible(), !isWindow);
+    }
+
+    // Somebody else threw the changes away before it was opened again, so that a new shape has the
+    // id of the one that the number was typed for. The number is not about the new one.
+    void numberOfAnotherShapeWithTheSameId_data() {
+        QTest::addColumn<bool>("isSaved");
+        QTest::newRow("never saved") << false;
+        QTest::newRow("saved before") << true;
+    }
+    void numberOfAnotherShapeWithTheSameId() {
+        QFETCH(const bool, isSaved);
+        Workshop shop(0);
+        const ShapeStrip strip{shop};
+        if (isSaved) {
+            (void)shop.isDoneUnseen("project.save-as",
+                                    obj({{"path", m_dir->filePath(str("same-id.hbl"))}}));
+            QVERIFY(until([&] {
+                return shop.window.project(0)->client().path().endsWith(str("same-id.hbl"));
+            }));
+        }
+        QVERIFY(draw(shop.window, 0));
+        QVERIFY(shop.settles());
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "7");
+        shop.agent.reset();
+        ProjectTab* tab = shop.window.project(0);
+        const QString at = tab->client().path();
+        const ProjectPath path = isSaved ? ProjectPath::of(at, ProjectPath::For::Existing).value()
+                                         : *ProjectPath::readUntitled(at);
+        QVERIFY(killHost(tab));
+        {
+            const auto other = ready(path, Mode::Recover);
+            other->close(obj({{"discard", true}}), [](const auto&) { QFAIL("refused"); });
+            // Said once its host is gone. Without this it would be stopped before it discards.
+            bool isGone = false;
+            connect(other.get(), &ProjectClient::stateChanged, &shop.window,
+                    [&] { isGone = other->state() == State::Ended; });
+            QVERIFY(until([&] { return isGone; }));
+            QVERIFY(other->end() == End::Closed);
+        }
+        shop.messages.clear();
+        QVERIFY(press(tab, "Reopen"));
+        QVERIFY(shows(shop.window, 0));
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+        QVERIFY(draw(shop.window, 0, 210));
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({210, 20});
+        QVERIFY(until([&] { return strip.panel()->shape().has_value(); }));
+        QTest::qWait(200);
+        QCOMPARE(strip.panel()->shape()->id(), str("v1"));
+        QEXPECT_FAIL("", "What waits is found by the id alone", Continue);
+        QVERIFY2(strip.shows() == str("Rectangle width 50 height 30 radius 0"),
+                 qPrintable(strip.shows() + u' ' + shop.messages.join(u'|')));
     }
 
     // The words went to the text tool with the strip, so the refused ones are older.
@@ -8963,10 +9382,14 @@ private slots:
     }
 
     // The host is held, so the answer comes after all that the person did meanwhile.
-    void refusedWordsInEachOrder_data() { waysAndWords(); }
+    void refusedWordsInEachOrder_data() { shortWays(); }
     void refusedWordsInEachOrder() { sentWordsInEachOrder(false); }
-    void wordsOfAKilledHostInEachOrder_data() { waysAndWords(); }
+    void refusedWordsByLongerWays_data() { longerWays(); }
+    void refusedWordsByLongerWays() { sentWordsInEachOrder(false); }
+    void wordsOfAKilledHostInEachOrder_data() { shortWays(); }
     void wordsOfAKilledHostInEachOrder() { sentWordsInEachOrder(true); }
+    void wordsOfAKilledHostByLongerWays_data() { longerWays(); }
+    void wordsOfAKilledHostByLongerWays() { sentWordsInEachOrder(true); }
     void sentWordsInEachOrder(bool isKilled) {
         QFETCH(const QString, way);
         QFETCH(const QString, since);
@@ -9096,7 +9519,10 @@ private slots:
         QVERIFY(shop.settles());
         QCOMPARE(words->toPlainText(), str("Il"));
         QTest::keyClicks(words, str("Foo"));
-        QVERIFY(words->toPlainText().contains(str("Foo")));
+        QCOMPARE(words->toPlainText(), str("Foo"));
+        for (int i = 0; i < 4 && words->toPlainText() != str("Il"); ++i)
+            QTest::keyClick(words, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(words->toPlainText(), str("Il"));
     }
 
     // By the keyboard and the button in the window, which leaves the keyboard in the box.

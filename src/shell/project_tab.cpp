@@ -359,10 +359,8 @@ void ProjectTab::start(proto::Mode mode) {
     m_patience.stop();
     closePathPanel();
     closeCheckPanel();
-    // Only if the person was asked about it and wants the project back. Otherwise it was told when
-    // the project ended.
-    if (giveUpTyped())
-        emit said(tr("What you had typed about a shape was left out."));
+    if (const QStringList kept = keepTyped(); !kept.isEmpty())
+        emit said(kept.join(u' '));
     if (const Drawing* drawing = m_canvas->drawing(); !drawing || !drawing->hasWork())
         leaveTool();
     m_canvas->forgetDrawn();
@@ -522,8 +520,7 @@ void ProjectTab::showState() {
                       (hasWaited || isUnanswered || isChanging || m_panel->isNaming());
         const QStringList words = std::exchange(m_lostWords, {});
         const bool isMissing = std::exchange(m_isMissing, false) || isUnanswered || isChanging ||
-                               m_panel->isNaming() || isShapeTyped();
-        m_isShapeLost = false;
+                               m_panel->isNaming() || (isClosed && isShapeTyped());
         QStringList left;
         if (isAnyWork && !m_isTooLate)
             left += tr("What was still waiting to be done was left out.");
@@ -533,6 +530,8 @@ void ProjectTab::showState() {
             if (isMissing && !m_isTooLate)
                 left += tr("What you did last may be missing. Look at it when the project is open "
                            "again.");
+            if (!isClosed)
+                left += keepTyped();
             if (!m_unplaced.empty())
                 left += tr("Shapes that may not have been drawn come back with their tool, one "
                            "after the other.");
@@ -541,7 +540,7 @@ void ProjectTab::showState() {
             emit said(left.join(u' '));
         // Begun after the host was asked, which has closed the project by now.
         if (!isClosed || !askAboutHalfDone([this] { emit closed(); })) {
-            giveUpTyped();
+            keepTyped();
             if (const Drawing* drawing = m_canvas->drawing(); !drawing || !drawing->hasWork())
                 leaveTool();
             showEnd();
@@ -2912,13 +2911,19 @@ bool ProjectTab::closeShapePanel(bool isAllKept) {
     return !words.isEmpty();
 }
 
-// The project is opened again, and the shapes may be others then. False if there was nothing but
-// words.
-bool ProjectTab::giveUpTyped() {
-    const bool isAny = isShapeTyped();
-    closeShapePanel(true);
-    m_typing = {};
-    return isAny;
+// The project has ended. What was typed waits until it is open again, and what the host has not
+// answered with it: typed twice is better than lost. Returns what to tell the person.
+QStringList ProjectTab::keepTyped() {
+    QStringList told;
+    if (closeShapePanel(true))
+        told += tr("The changed text is kept for the text tool.");
+    if (std::exchange(m_isShapeLost, false))
+        m_typing.takeBack();
+    m_typing.sent.reset();
+    m_typing.takeWords();
+    if (!m_typing.isEmpty())
+        told += shapeWaits(false);
+    return told;
 }
 
 // Also after what was given since close(), or it would be lost without a question.

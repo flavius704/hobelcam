@@ -281,7 +281,7 @@ private:
     bool askAboutHalfDone(std::function<void()> next);
     bool isShapeTyped() const;
     bool closeShapePanel(bool isAllKept); // or only the words of the shape that it shows
-    bool giveUpTyped();
+    QStringList keepTyped();
     QString shapeWaits(bool isSureToBeThere) const;
     void sayPutOff(const doc::Id& shape);
     bool isWaitedFor() const;
