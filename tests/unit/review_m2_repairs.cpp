@@ -21,7 +21,7 @@
 
 using namespace hobel;
 using namespace hobel::io;
-using hobel::test::peakFromNow;
+using hobel::test::PeakFromNow;
 using hobel::test::peakMemory;
 using namespace Qt::StringLiterals;
 
@@ -412,7 +412,7 @@ private slots:
                 {10 + i, "[/DeviceN 7 0 R" +
                              (i < 7 ? ' ' + QByteArray::number(11 + i) + " 0 R" : "/DeviceCMYK") +
                              ']'});
-        const qint64 before = peakFromNow();
+        const PeakFromNow before;
         readPdf(pdfOf(objects), {});
         QVERIFY2(peakMemory() < before + 400, qPrintable(QString::number(peakMemory())));
     }
@@ -430,7 +430,7 @@ private slots:
                                            QByteArray::number(i + 1 < kLists ? 11 + i : 3) +
                                            " 0 R" + QByteArray(1'900'000, '/') + "]>>"});
         const QByteArray file = pdfOf(objects);
-        const qint64 before = peakFromNow();
+        const PeakFromNow before;
         readPdf(file, {});
         QVERIFY2(peakMemory() < before + 800, qPrintable(QString::number(peakMemory())));
     }
@@ -443,7 +443,7 @@ private slots:
                    {4, streamOf(repeated(8'000'000, [](int i) {
                         return '/' + QByteArray::number(i, 36) + " cs ";
                     }))}});
-        const qint64 before = peakFromNow();
+        const PeakFromNow before;
         readPdf(file, {});
         QVERIFY2(peakMemory() < before + 800, qPrintable(QString::number(peakMemory())));
     }
@@ -465,7 +465,7 @@ private slots:
                                  streamOf("n " + path + (i + 1 < kForms ? name(i + 1) + " Do" : ""),
                                           "/Type/XObject/Subtype/Form/BBox[0 0 99 99]"));
         const QByteArray file = pdfOf(objects);
-        const qint64 before = peakFromNow();
+        const PeakFromNow before;
         readPdf(file, {});
         QVERIFY2(peakMemory() < before + 800, qPrintable(QString::number(peakMemory())));
     }
@@ -499,7 +499,7 @@ private slots:
         for (int i = 0; i < kObjects; ++i)
             objects.emplace_back(10 + i, brackets);
         const QByteArray file = pdfOf(objects);
-        const qint64 before = peakFromNow();
+        const PeakFromNow before;
         readPdf(file, {});
         QVERIFY2(peakMemory() < before + 1000, qPrintable(QString::number(peakMemory())));
     }

@@ -1595,7 +1595,7 @@ void ReviewChop::time() {
             }
             drawn.push_back(polyline(ring, true));
         }
-    const qint64 before = hobel::test::peakFromNow();
+    const hobel::test::PeakFromNow before;
     QElapsedTimer clock;
     clock.start();
     const auto result =

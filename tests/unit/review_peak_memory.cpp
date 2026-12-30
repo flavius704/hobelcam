@@ -13,7 +13,7 @@
 #include <sys/prctl.h>
 #include <unistd.h>
 
-using hobel::test::peakFromNow;
+using hobel::test::PeakFromNow;
 using hobel::test::peakMemory;
 
 namespace {
@@ -75,7 +75,7 @@ private slots:
 private:
     static void check(std::size_t mebibytes) {
         use(200);
-        const qint64 before = peakFromNow();
+        const PeakFromNow before;
         use(mebibytes);
         QVERIFY(peakMemory() < before + 50);
     }
