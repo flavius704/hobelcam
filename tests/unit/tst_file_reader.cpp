@@ -325,6 +325,18 @@ private slots:
         QVERIFY(folder.error().message.endsWith(u"is a folder."));
         const QString name = u"\u0160onas \U0001fab5.svg"_s;
         QCOMPARE(summary(import(write(name, kSvg))), u"\u0160onas \U0001fab5 10,40 30,40");
+#ifdef Q_OS_WIN
+        // Such a folder comes from another system. Qt takes its dot off and reads the file next
+        // door.
+        QVERIFY(QDir(m_dir.path()).mkdir(u"sub"_s));
+        write(u"sub/part.svg"_s, kSvg);
+        const QString whole = u"//?/"_s + m_dir.path();
+        QCOMPARE(summary(import(whole + u"/sub/part.svg"_s)), u"part 10,40 30,40");
+        for (const QString& other :
+             {u"/sub./part.svg"_s, u"/sub /part.svg"_s, u"/sub/part.svg."_s, u"/sub/none.svg "_s})
+            QCOMPARE(summary(import(whole + other)), u"invalid_path file");
+        QCOMPARE(summary(import(whole + u"/sub/../sub/./part.svg"_s)), u"part 10,40 30,40");
+#endif
 #ifdef Q_OS_UNIX
         // Must not wait for somebody who writes into it.
         const QString pipe = m_dir.filePath(u"pipe"_s);

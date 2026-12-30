@@ -69,6 +69,18 @@ inline bool isPlainName(const QString& name) {
              stem.startsWith(QLatin1StringView("LPT"))) ||
            !QStringLiteral("123456789\u00b9\u00b2\u00b3").contains(stem.back());
 }
+
+// Whether Windows, and Qt there, take this path for the file that it names. The folders on the way
+// exist already, so only what leads to another one matters: another system can have made one whose
+// name ends with a dot, and next to it can be one without.
+inline bool namesOneFile(const QString& path) {
+    const QStringList names = QDir::fromNativeSeparators(path).split(u'/', Qt::SkipEmptyParts);
+    return names.isEmpty() || (isPlainName(names.last()) &&
+                               std::all_of(names.begin(), names.end() - 1, [](const QString& name) {
+                                   return name == u"." || name == u".." ||
+                                          !(name.endsWith(u'.') || name.endsWith(u' '));
+                               }));
+}
 #endif
 
 inline QString shownPath(const std::filesystem::path& path) {

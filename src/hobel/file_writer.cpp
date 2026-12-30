@@ -40,17 +40,11 @@ std::optional<Error> checkDestination(const doc::FileRequest& request) {
             QStringLiteral("Choose another name."));
     };
 #ifdef Q_OS_WIN
-    const QStringList names =
-        QDir::fromNativeSeparators(request.file).split(u'/', Qt::SkipEmptyParts);
-    // The folders are there already, so only what leads to another one matters.
-    const auto isElsewhere = [](const QString& name) {
-        return name != u"." && name != u".." && (name.endsWith(u'.') || name.endsWith(u' '));
-    };
     // Separators alone are an absolute path without a name. The system says of "//" that nothing is
     // there.
-    if (names.isEmpty())
+    if (QDir::fromNativeSeparators(request.file).count(u'/') == request.file.size())
         return isNoFile();
-    if (std::any_of(names.begin(), names.end() - 1, isElsewhere) || !doc::isPlainName(names.last()))
+    if (!doc::namesOneFile(request.file))
         return aboutFile("invalid_path",
                          QStringLiteral("Windows takes \"%1\" for another file.").arg(request.file),
                          QStringLiteral("Choose a name without a dot or blank at its end, that "

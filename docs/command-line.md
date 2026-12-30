@@ -32,7 +32,9 @@ projects. See [mcp.md](mcp.md). A program built without it does not know the wor
 - Files are looked for from the current directory.
 - Names and texts have to be UTF-8. A file whose name is not, as some old disks have them, needs
   another name first. `hobel` refuses such a command line with exit code 2. If the current folder or
-  the target of a link has such a name, it refuses with `invalid_path`.
+  the target of a link has such a name, it refuses with `invalid_path`. So it does on Windows with a
+  path that leads through a folder whose name ends with a dot or blank, which only other systems
+  make: Windows would take another folder.
 - `hobel import <project.hbl> <file>` is short for `hobel project import <project.hbl> --file <file>`,
   and `export` for `project export` in the same way. `hobel check <project.hbl>` is short for
   `hobel project check <project.hbl>`. That it found something is no failure: the exit code is 0, and
