@@ -138,6 +138,7 @@ constexpr int kAccent = 20;
 constexpr int kPointAccent = 21; // its anchor names a point
 constexpr int kUpper = 22;       // goes on other accents
 constexpr int kJoined = 30;
+constexpr int kSign = 40; // the font has no places for it
 
 QByteArray font(bool asRanges = false) {
     return gpos(
@@ -199,6 +200,18 @@ void TestAnchors::places_data() {
     QTest::newRow("read from the right")
         << Glyphs{kUpper, kAccent, kLetter} << Points{{1200, 1050}, low, letter}
         << Points{{1200, -350}, right, letter};
+    // The signs at the ends carry no accents, so they do not tell where the letter is.
+    const QPointF behind(1500, 50);
+    QTest::newRow("between two signs") << Glyphs{kSign, kLetter, kAccent, kUpper, kSign}
+                                       << Points{letter, letter, low, {1200, 1050}, behind}
+                                       << Points{letter, letter, right, {1200, -350}, behind};
+    QTest::newRow("read from the right, between two signs")
+        << Glyphs{kSign, kUpper, kAccent, kLetter, kSign}
+        << Points{letter, {1200, 1050}, low, letter, behind}
+        << Points{letter, {1200, -350}, right, letter, behind};
+    QTest::newRow("read from the right, behind a sign")
+        << Glyphs{kSign, kUpper, kAccent, kLetter} << Points{letter, {1200, 1050}, low, letter}
+        << Points{letter, {1200, -350}, right, letter};
     QTest::newRow("first of two joined")
         << Glyphs{kJoined, kAccent} << Points{letter, {1100, 1350}} << Points{letter, {1100, -50}};
     QTest::newRow("second of two joined")

@@ -102,6 +102,13 @@ bool Anchors::isAccent(quint32 glyph) const {
     });
 }
 
+// Whether the font has places for accents on it. Many signs have none, and those that nobody sees.
+bool Anchors::isLetter(quint32 glyph) const {
+    return std::ranges::any_of(m_subtables, [&](const Subtable& table) {
+        return table.on != On::Accent && covered(table.at + number(table.at + 4), glyph) >= 0;
+    });
+}
+
 // Where accents of this kind go on a glyph. Several for joined letters, one for each.
 std::vector<Anchors::Anchor> Anchors::anchorsOf(const Subtable& table, quint32 glyph,
                                                 qsizetype kind) const {
@@ -194,7 +201,17 @@ QList<QPointF> Anchors::setRight(const QList<quint32>& glyphs, const QList<qsize
             areAccents.push_back(isAccent(glyphs[i]));
         m_steps += (end - first) * std::ssize(m_subtables);
         // From the letter to its accents, whichever way the text is read.
-        const bool isTurned = areAccents.front() && !areAccents.back();
+        bool isTurned = areAccents.front() && !areAccents.back();
+        const auto accent = std::ranges::find(areAccents, true) - areAccents.begin();
+        if (!areAccents.front() && !areAccents.back() && accent < end - first) {
+            // Signs that carry no accents can stand at both ends, and say nothing about the way.
+            const auto hasLetter = [&](qsizetype from, qsizetype to) {
+                m_steps += (to - from) * std::ssize(m_subtables);
+                return std::ranges::any_of(glyphs.sliced(from, to - from),
+                                           [&](quint32 glyph) { return isLetter(glyph); });
+            };
+            isTurned = !hasLetter(first, first + accent) && hasLetter(first + accent, end);
+        }
         const auto at = [&](qsizetype step) { return isTurned ? end - 1 - step : first + step; };
         std::vector<qsizetype> letters;
         std::vector<qsizetype> accents;
