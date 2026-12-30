@@ -15,6 +15,7 @@
 #include <QGlyphRun>
 #include <QGuiApplication>
 #include <QHash>
+#include <QMutex>
 #include <QPainterPath>
 #include <QRawFont>
 #include <QSet>
@@ -22,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <clocale>
 #include <cmath>
 #include <limits>
@@ -215,6 +217,18 @@ public:
         });
     }
 
+    // Those of the same kinds as this one, and those of the others. Nothing if it is none of them.
+    struct Families {
+        QStringList alike;
+        QStringList others;
+    };
+    [[nodiscard]] Families familiesBeside(const QString& family) const {
+        Families all;
+        for (const Pair& names : m_names)
+            (isOneOf(names, family) ? all.alike : all.others) << names.families;
+        return all.alike.isEmpty() ? Families{} : all;
+    }
+
 private:
     // Family and style by the numbers of their kinds: for programs that know four styles in a
     // family, for all others, and by weight, width and slope alone.
@@ -267,6 +281,53 @@ private:
     std::array<Pair, kKinds.size() + 1> m_names;
 };
 
+// The family in the list that has this as another of its names, for example in another language.
+// Not every system looks for one by itself, and those take some other font then. Reads only one
+// font of each family, so the name that a single weight has for itself is not found.
+std::optional<QString> familyNamed([[maybe_unused]] const QString& name) {
+#if defined(Q_OS_WIN) || defined(Q_OS_DARWIN)
+    // The list of families stays the same if a font takes the place of another one.
+    static std::atomic<int> changes = 0;
+    [[maybe_unused]] static const auto connection = QObject::connect(
+        qGuiApp, &QGuiApplication::fontDatabaseChanged, qGuiApp, [] { ++changes; },
+        Qt::DirectConnection);
+    static QMutex mutex;
+    static QStringList known;
+    static int seen = 0;
+    // Empty for a name that several have. A weight with a family of its own often also has the name
+    // of the family that the others are in. That is a name of the others in the first place.
+    static std::array<QHash<QString, QString>, 2> listed;
+    const int now = changes;
+    const QStringList families = QFontDatabase::families();
+    if (families.contains(name, Qt::CaseInsensitive))
+        return std::nullopt;
+    const QMutexLocker lock(&mutex);
+    if (families != known || now != seen) {
+        listed = {};
+        for (const QString& family : families) {
+            const QRawFont font = QRawFont::fromFont(fontAt({family, {}, QFont::Normal}, 1000));
+            // None if it is a font that only stands for this one.
+            const auto [alike, others] = Names(font).familiesBeside(family);
+            for (const auto& [names, into] :
+                 {std::tie(alike, listed.front()), std::tie(others, listed.back())})
+                for (const QString& other : names) {
+                    const auto at = into.tryEmplace(other.toCaseFolded(), family);
+                    if (!at.inserted && *at.iterator != family)
+                        at.iterator->clear();
+                }
+        }
+        known = families;
+        seen = now;
+    }
+    const QString key = name.toCaseFolded();
+    const auto& in = listed.front().contains(key) ? listed.front() : listed.back();
+    const QString found = in.value(key);
+    return found.isEmpty() ? std::nullopt : std::optional(found);
+#else
+    return std::nullopt;
+#endif
+}
+
 // The same font by the names the system lists, for one it knows by others. Nothing if it is not
 // installed. The weight and the slant are not looked at.
 std::optional<Face> asListed(const Face& face) {
@@ -276,6 +337,11 @@ std::optional<Face> asListed(const Face& face) {
     const bool isFound = isFamily(info.family(), face.family) || names.has(face.family);
     Face listed = face;
     listed.family = info.family();
+    if (!isFound)
+        if (const auto family = familyNamed(face.family)) {
+            listed.family = *family;
+            return asListed(listed);
+        }
     if (face.style.isEmpty())
         return isFound ? std::optional(listed) : std::nullopt;
     const QStringList styles = QFontDatabase::styles(listed.family);
@@ -322,10 +388,11 @@ std::optional<Font> fontOf(const QRawFont& probe, QFont font) {
                 !probe.fontTable("CBDT").isEmpty() || !probe.fontTable("sbix").isEmpty()};
 }
 
-doc::Result<Font> find(const Face& face) {
+// The refusals name the family as it was asked for, which can be another name of the one in `face`.
+doc::Result<Font> find(const Face& face, const QString& called) {
     const auto unreadable = [&] {
         return refusal("font_not_found",
-                       QStringLiteral("The font \"%1\" cannot be read.").arg(face.family),
+                       QStringLiteral("The font \"%1\" cannot be read.").arg(called),
                        QStringLiteral("Choose an installed font."), "family");
     };
     const QFont asked = fontAt(face, 1000);
@@ -349,8 +416,13 @@ doc::Result<Font> find(const Face& face) {
         if (!face.style.isEmpty())
             if (const auto found = byOtherNames())
                 return *found;
+        if (const auto family = familyNamed(face.family)) {
+            Face other = face;
+            other.family = *family;
+            return find(other, called);
+        }
         return refusal("font_not_found",
-                       QStringLiteral("The font \"%1\" is not installed.").arg(face.family),
+                       QStringLiteral("The font \"%1\" is not installed.").arg(called),
                        QStringLiteral("Choose an installed font. The system would take \"%1\" "
                                       "instead.")
                            .arg(info.family()),
@@ -362,7 +434,7 @@ doc::Result<Font> find(const Face& face) {
                 return *found;
             return refusal(
                 "font_not_found",
-                QStringLiteral("The font \"%1\" has no style \"%2\".").arg(face.family, face.style),
+                QStringLiteral("The font \"%1\" has no style \"%2\".").arg(called, face.style),
                 stylesOf(info.family()), "style");
         }
         return *taken;
@@ -375,27 +447,27 @@ doc::Result<Font> find(const Face& face) {
     // font gives only for older programs.
     if (const QString style = onlyStyleFor(info.family(), face.weight, face.italic);
         !style.isEmpty())
-        if (const auto listed = find({info.family(), style, face.weight, face.italic}))
+        if (const auto listed = find({info.family(), style, face.weight, face.italic}, called))
             return listed.value();
     if (info.weight() != face.weight)
         return refusal(
             "font_not_found",
-            QStringLiteral("The font \"%1\" has no weight %2.").arg(face.family).arg(face.weight),
+            QStringLiteral("The font \"%1\" has no weight %2.").arg(called).arg(face.weight),
             stylesOf(info.family()), "weight");
     if (isItalic != face.italic)
         return refusal("font_not_found",
                        face.italic ? QStringLiteral("The font \"%1\" has no italic of weight %2.")
-                                         .arg(face.family)
+                                         .arg(called)
                                          .arg(face.weight)
                                    : QStringLiteral("The font \"%1\" has weight %2 only as italic.")
-                                         .arg(face.family)
+                                         .arg(called)
                                          .arg(face.weight),
                        stylesOf(info.family()), "italic");
     return refusal(
         "font_not_found",
         QStringLiteral("Weight %1 of the font \"%2\" cannot be drawn.")
             .arg(face.weight)
-            .arg(face.family),
+            .arg(called),
         QStringLiteral("The system lists it, but has only the letters of another weight. "
                        "Choose another weight or font."),
         "weight");
@@ -715,7 +787,7 @@ doc::Result<Font> fontFor(const QString& text, const Face& face) {
                        "family");
     if (const auto error = controlCharacter(text))
         return *error;
-    return find(face);
+    return find(face, face.family);
 }
 
 // So that uniting the letters takes less than 2 GB. The longest text of ornate letters that do not
