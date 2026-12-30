@@ -31,7 +31,7 @@ constexpr const char* kThreads = "--threads";
 constexpr int kQuiet = 500; // ms, many times what lies between two signs of life
 
 #ifdef Q_OS_WIN
-bool setRightsOf(const QString& folder, const wchar_t* rights) {
+bool setRightsOf(const QString& folder, const wchar_t* rights, SECURITY_INFORMATION also = 0) {
     std::wstring name = QDir::toNativeSeparators(folder).toStdWString();
     PSECURITY_DESCRIPTOR all = nullptr;
     if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(rights, SDDL_REVISION_1, &all,
@@ -42,8 +42,8 @@ bool setRightsOf(const QString& folder, const wchar_t* rights) {
     PACL entries = nullptr;
     const bool isDone =
         ::GetSecurityDescriptorDacl(all, &isThere, &entries, &isDefault) && isThere &&
-        ::SetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr,
-                                nullptr, entries, nullptr) == ERROR_SUCCESS;
+        ::SetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | also,
+                                nullptr, nullptr, entries, nullptr) == ERROR_SUCCESS;
     ::LocalFree(all);
     return isDone;
 }
@@ -358,6 +358,48 @@ private slots:
         QVERIFY(letWriteInto(folder.path(), true));
         QCOMPARE(rightsOf(folder.path()), before);
         QCOMPARE(rightsOf(inside.fileName()), beforeInside);
+    }
+
+    // A folder that takes no rights from the one above still takes none afterwards.
+    void leavesAProtectedFolder() {
+#ifdef Q_OS_WIN
+        const QTemporaryDir above;
+        QVERIFY(letEveryoneIn(above.path()));
+        const QString folder = above.filePath(QStringLiteral("own"));
+        QVERIFY(QDir().mkdir(folder));
+        QVERIFY(setRightsOf(folder, L"D:(A;OICI;FA;;;WD)", PROTECTED_DACL_SECURITY_INFORMATION));
+        const QString before = rightsOf(folder);
+        if (!before.startsWith(QStringLiteral("D:P")))
+            QSKIP("This system does not keep a folder from taking rights (Wine).");
+        QVERIFY(letWriteInto(folder, false));
+        QVERIFY(rightsOf(folder).startsWith(QStringLiteral("D:P")));
+        QVERIFY(letWriteInto(folder, true));
+        QCOMPARE(rightsOf(folder), before);
+#else
+        QSKIP("Rights are not taken from the folder above here.");
+#endif
+    }
+
+    // An administrator has the right to restore files, and programs that are started here take over
+    // what is switched on. So it is off before the first test, and not only once a folder is
+    // closed.
+    void restoresNothing() {
+#ifdef Q_OS_WIN
+        HANDLE opened = nullptr;
+        QVERIFY(::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &opened));
+        const auto token = hobel::test::detail::owned(opened);
+        for (const wchar_t* name : {SE_RESTORE_NAME, SE_BACKUP_NAME}) {
+            PRIVILEGE_SET asked{};
+            asked.PrivilegeCount = 1;
+            asked.Control = PRIVILEGE_SET_ALL_NECESSARY;
+            QVERIFY(::LookupPrivilegeValueW(nullptr, name, &asked.Privilege[0].Luid));
+            BOOL isOn = TRUE;
+            QVERIFY(::PrivilegeCheck(token.get(), &asked, &isOn));
+            QVERIFY(!isOn);
+        }
+#else
+        QSKIP("Only Windows has such rights.");
+#endif
     }
 
     // As by a test that closes it itself and calls a helper that does the same.
