@@ -105,7 +105,9 @@ private slots:
         const auto roots = hobel::mcp::Roots::of({there + QStringLiteral("root")});
         QVERIFY(roots);
         QVERIFY(roots.value().inside(QStringLiteral("a.svg")));
-        for (const char* path : {"out", "out/there", "out/a.svg", "out/new/a.svg"}) {
+        for (const char* path :
+             {"out", "out/there", "out/a.svg", "out/new/a.svg", "out::$INDEX_ALLOCATION/there",
+              "OUT::$INDEX_ALLOCATION/a.svg", "out::$INDEX_ALLOCATION/new/a.svg"}) {
             const auto got = roots.value().inside(QString::fromLatin1(path));
             QVERIFY2(!got, qPrintable(got ? got.value() : QString()));
         }
