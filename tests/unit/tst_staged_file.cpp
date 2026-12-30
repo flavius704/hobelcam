@@ -136,11 +136,13 @@ unsigned modeOf(const QString& path) {
     return ::stat(QFile::encodeName(path).constData(), &now) == 0 ? now.st_mode & 07777U : 0U;
 }
 
-// That this user may give a file to.
-std::optional<gid_t> anotherGroup() {
+// That this user may give the file to, and has. In a sandbox not all that are listed will do.
+std::optional<gid_t> givenToAnotherGroup(const QByteArray& file) {
     std::vector<gid_t> all(1024);
     all.resize(std::size_t(std::max(::getgroups(int(all.size()), all.data()), 0)));
-    const auto found = std::ranges::find_if(all, [](gid_t id) { return id != ::getegid(); });
+    const auto found = std::ranges::find_if(all, [&](gid_t id) {
+        return id != ::getegid() && ::chown(file.constData(), uid_t(-1), id) == 0;
+    });
     return found == all.end() ? std::nullopt : std::optional(*found);
 }
 
@@ -678,11 +680,10 @@ private slots:
         QFETCH(const bool, isRefused);
         QFETCH(const uint, before);
         QFETCH(const uint, after);
-        const std::optional<gid_t> other = anotherGroup();
-        if (!other)
-            QSKIP("This user belongs to one group only.");
         const QByteArray name = QFile::encodeName(path());
-        QCOMPARE(::chown(name.constData(), uid_t(-1), *other), 0);
+        const std::optional<gid_t> other = givenToAnotherGroup(name);
+        if (!other)
+            QSKIP("This user can give files to one group only.");
         QCOMPARE(::chmod(name.constData(), before), 0);
         const int others = int(before & 7U);
         const auto list = [&](int group) { return listOf(6, 6, group, 6, others, uid_t(who)); };

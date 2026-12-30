@@ -257,9 +257,8 @@ void takeRights(const QString& from, QFileDevice& to) {
             return;
         // With a list these permissions say what the most is that anybody on it may do.
         mode = (mode & ~mode_t{S_IRWXG}) | (mode & (list.ofGroup() << 3));
-    } else {
-        (void)::fremovexattr(file, kAccessList); // the folder can give one to each new file
     }
+    (void)::fremovexattr(file, kAccessList); // the folder can give one to each new file
 #endif
     if (!isSameGroup)
         closeToGroup();
