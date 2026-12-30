@@ -6,6 +6,8 @@
 #include <QFrame>
 
 #include <cstddef>
+#include <functional>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -39,11 +41,17 @@ public:
     // The text was written anew, and nobody has asked for the change yet.
     bool isTextChanged() const;
     QString words() const;
+    // All that were written anew and not asked for, also of texts that are not selected any more.
+    QStringList waitingWords() const;
+    // Something else was typed about one of the shapes that were selected before.
+    bool isWaiting(const std::function<bool(const doc::Id&)>& isThere) const;
+    QJsonArray waitingParts() const; // all of it, to be compared
 
 signals:
     void asked(); // for the change
     void escaped();
     void closed();
+    void putOff(); // Another shape is there. What was typed waits until this one is again.
 
 protected:
     void keyPressEvent(QKeyEvent* event) override;
@@ -52,8 +60,16 @@ private:
     void build(); // the fields for this kind of shape
     void add(const PathField& field, QBoxLayout& row);
     void showNumbers(bool areOthers);
-    std::vector<std::optional<QString>> typed() const; // for each line, if something was
-    std::optional<ShapeNumbers::Rewritten> written() const;
+    // What the person did to the fields.
+    struct Typed {
+        const DrawTool* tool = nullptr;
+        std::vector<std::optional<QString>> lines; // those that something was typed in
+        std::optional<ShapeNumbers::Rewritten> text;
+
+        bool isAny() const;
+    };
+    Typed typed() const;
+    void putBack(const Typed& before, const Typed& since);
     void followOthers();
     std::optional<ShapeNumbers::Call> call(QString& why) const;
     bool hasKeyboard() const; // one of the fields
@@ -75,10 +91,10 @@ private:
     bool m_isFontHere = false; // the one the text has now, which others can change meanwhile
     struct Before {
         ShapeNumbers shape;
-        std::vector<std::optional<QString>> typed;
-        std::optional<ShapeNumbers::Rewritten> written;
+        Typed typed;
     };
     std::optional<Before> m_before; // follow(), until the shape is as that says
+    std::map<doc::Id, Typed> m_waiting; // about shapes that are not selected now
 };
 
 } // namespace hobel::shell

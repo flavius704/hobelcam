@@ -5929,7 +5929,50 @@ private slots:
         shop.click({10, 20}, Qt::ShiftModifier);
         QVERIFY(strip.becomes("nothing"));
         QVERIFY(strip.hint().contains(str("one shape")));
-        QCOMPARE(shop.messages, QStringList{});
+        // What was typed about the first one waits for it.
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY(shop.messages.front().contains(str("not applied yet")));
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 7 height 30 radius 0"));
+        QVERIFY(strip.canApply());
+        QCOMPARE(shop.messages.size(), 1);
+    }
+
+    // Closing asks about what waits for a shape that is not selected, unless the shape is gone.
+    void closesWithAWaitingNumber_data() {
+        QTest::addColumn<bool>("isGone");
+        QTest::newRow("there") << false;
+        QTest::newRow("gone") << true;
+    }
+    void closesWithAWaitingNumber() {
+        QFETCH(const bool, isGone);
+        Workshop shop(2);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "7");
+        shop.click({110, 20});
+        QVERIFY(until([&] { return strip.panel()->shape()->id() == str("v2"); }));
+        if (isGone)
+            QVERIFY(shop.isDoneUnseen("arrange.delete", {{str("objects"), QJsonArray{str("v1")}}}));
+        QVERIFY(shop.settles());
+        QVERIFY(
+            shop.isDoneUnseen("project.save-as", {{str("path"), m_dir->filePath(str("w.hbl"))}}));
+        QVERIFY(shop.settles());
+        shop.agent.reset();
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QCOMPARE(shop.window.project(0) == nullptr, isGone);
+        if (isGone)
+            return;
+        QPointer<QMessageBox> box = question(shop.window);
+        QVERIFY2(box->text().contains(str("typed about a shape")), qPrintable(box->text()));
+        QVERIFY(press(box, "Cancel"));
+        QVERIFY(until([&] { return !box; }));
+        shop.click({10, 20});
+        QVERIFY(
+            until([&] { return strip.shows() == str("Rectangle width 7 height 30 radius 0"); }));
     }
 
     void opensAShapeByDoubleClick() {
@@ -7410,6 +7453,42 @@ private slots:
         strip.takeBack();
         QCOMPARE(words->toPlainText(), str("Il and more"));
         QCOMPARE(strip.call()->args, (QJsonObject{{str("text"), str("Il and more")}}));
+    }
+
+    // Another shape is selected meanwhile, and somebody changes the first one.
+    void waitsForItsShape() {
+        ShapePanel strip;
+        const QSignalSpy putOff(&strip, &ShapePanel::putOff);
+        QJsonObject has{{str("family"), str("DejaVu Sans")}};
+        strip.take(textWith("v1", has), {});
+        auto* words = strip.findChild<QPlainTextEdit*>();
+        auto* size = strip.findChild<QLineEdit*>(str("size"));
+        auto* align = strip.findChild<QComboBox*>(str("align"));
+        words->setPlainText(str("Il"));
+        size->selectAll();
+        size->insert(str("70"));
+        strip.take(textWith("v2", has), {});
+        QCOMPARE(putOff.size(), 1);
+        QCOMPARE(words->toPlainText(), str("Hl"));
+        QCOMPARE(size->text(), str("20"));
+        QVERIFY(!strip.isTextChanged());
+        QCOMPARE(strip.waitingWords(), QStringList{str("Il")});
+        // Nothing was done to this one.
+        strip.take(std::nullopt, {});
+        QCOMPARE(putOff.size(), 1);
+        has[str("align")] = str("center");
+        has[str("text")] = str("Ab");
+        strip.take(textWith("v1", has), {});
+        QCOMPARE(words->toPlainText(), str("Il"));
+        QCOMPARE(size->text(), str("70"));
+        QCOMPARE(align->currentData().toString(), str("center"));
+        QCOMPARE(strip.waitingWords(), QStringList{str("Il")});
+        QCOMPARE(strip.waitingParts(), QJsonArray{});
+        // It is applied, so nothing waits any more.
+        strip.follow(*strip.call());
+        strip.take(textWith("v2", has), {});
+        QCOMPARE(putOff.size(), 1);
+        QCOMPARE(strip.waitingWords(), QStringList{});
     }
 
     // Each part on its own: what was touched since is newer than what was sent, the rest is not.

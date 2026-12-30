@@ -8,11 +8,13 @@
 
 #include <QCoreApplication>
 #include <QHBoxLayout>
+#include <QJsonArray>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QPushButton>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <tuple>
 #include <utility>
 
@@ -117,11 +119,25 @@ void ShapePanel::add(const PathField& field, QBoxLayout& row) {
 }
 
 void ShapePanel::take(std::optional<ShapeNumbers> shape, const QString& why) {
-    const bool areOthers = !m_shape || !shape || m_shape->id() != shape->id();
+    // It is another one as well if somebody has made something else of it.
+    const bool areOthers =
+        !m_shape || !shape || m_shape->id() != shape->id() || &m_shape->tool() != &shape->tool();
+    const bool isPutOff = areOthers && m_shape && typed().isAny();
+    if (isPutOff)
+        m_waiting[m_shape->id()] = typed();
     m_shape = std::move(shape);
     m_why = why;
     m_before.reset();
     showNumbers(areOthers);
+    if (areOthers && m_shape) {
+        const auto waiting = m_waiting.find(m_shape->id());
+        if (waiting != m_waiting.end() && waiting->second.tool == m_tool) {
+            putBack(waiting->second, typed());
+            m_waiting.erase(waiting);
+        }
+    }
+    if (isPutOff)
+        emit putOff();
 }
 
 bool ShapePanel::hasKeyboard() const {
@@ -243,34 +259,34 @@ std::optional<ShapeNumbers::Call> ShapePanel::call() const {
 std::optional<ShapeNumbers::Call> ShapePanel::call(QString& why) const {
     if (!m_shape)
         return std::nullopt;
-    std::vector<std::optional<double>> typed;
+    std::vector<std::optional<double>> numbers;
     for (std::size_t i = 0; i < m_lines.size(); ++i) {
-        typed.emplace_back();
+        numbers.emplace_back();
         // What was typed and taken back again was not typed.
         if (!m_lines[i]->isUndoAvailable())
             continue;
-        typed.back() = readNumber(m_lines[i]->text());
-        if (!typed.back()) {
+        numbers.back() = readNumber(m_lines[i]->text());
+        if (!numbers.back()) {
             const PathField& field = *m_shape->numbers()[i].field;
             why = toolText(field.label) + u' ' + whatItNeeds(field);
             return std::nullopt;
         }
     }
-    return m_shape->call(typed, written(), why);
+    return m_shape->call(numbers, typed().text, why);
 }
 
-std::vector<std::optional<QString>> ShapePanel::typed() const {
-    std::vector<std::optional<QString>> all;
+bool ShapePanel::Typed::isAny() const {
+    return (text && (text->isFontChosen || text->now != text->shown)) ||
+           std::ranges::any_of(lines, [](const auto& line) { return line.has_value(); });
+}
+
+ShapePanel::Typed ShapePanel::typed() const {
+    Typed all{m_tool, {}, m_written};
     for (const NumberLine* line : m_lines)
-        all.push_back(line->isUndoAvailable() ? std::optional(line->text()) : std::nullopt);
+        all.lines.push_back(line->isUndoAvailable() ? std::optional(line->text()) : std::nullopt);
+    if (all.text)
+        all.text->now = m_lettering->lettering();
     return all;
-}
-
-std::optional<ShapeNumbers::Rewritten> ShapePanel::written() const {
-    auto written = m_written;
-    if (written)
-        written->now = m_lettering->lettering();
-    return written;
 }
 
 bool ShapePanel::isTextChanged() const {
@@ -302,8 +318,39 @@ void ShapePanel::look() {
     m_hint->setText(why);
 }
 
+QStringList ShapePanel::waitingWords() const {
+    QStringList all;
+    if (isTextChanged())
+        all += words();
+    for (const auto& [id, typed] : m_waiting)
+        if (typed.text && typed.text->now.text != typed.text->shown.text)
+            all += typed.text->now.text;
+    return all;
+}
+
+bool ShapePanel::isWaiting(const std::function<bool(const doc::Id&)>& isThere) const {
+    return std::ranges::any_of(m_waiting, [&](const auto& each) { return isThere(each.first); });
+}
+
+QJsonArray ShapePanel::waitingParts() const {
+    QJsonArray parts;
+    for (const auto& [id, typed] : m_waiting) {
+        parts.append(id);
+        for (const auto& line : typed.lines)
+            parts.append(line ? QJsonValue(*line) : QJsonValue());
+        if (typed.text) {
+            const Lettering& now = typed.text->now;
+            for (const QString& part : {now.text, now.family, now.style})
+                parts.append(part);
+            parts.append(static_cast<int>(now.align));
+            parts.append(static_cast<int>(now.side));
+        }
+    }
+    return parts;
+}
+
 void ShapePanel::follow(const ShapeNumbers::Call& call) {
-    Before before{*m_shape, typed(), written()};
+    Before before{*m_shape, typed()};
     m_shape = m_shape->after(call);
     showNumbers(true);
     m_before = std::move(before);
@@ -314,33 +361,38 @@ void ShapePanel::takeBack() {
         return;
     const Before before = *std::exchange(m_before, std::nullopt);
     // The person may have gone on before the refusal was here.
-    const auto typedSince = typed();
-    const auto writtenSince = written();
+    const Typed since = typed();
     std::vector<int> places;
     for (const NumberLine* line : m_lines)
         places.push_back(line->cursorPosition());
-    const auto place = m_lettering ? m_lettering->place() : 0;
+    const int place = m_lettering ? m_lettering->place() : 0;
     m_shape = before.shape;
     showNumbers(true);
+    putBack(before.typed, since);
+    for (std::size_t i = 0; i < m_lines.size(); ++i)
+        if (since.lines[i])
+            m_lines[i]->setCursorPosition(places[i]);
+    if (m_lettering && since.text && words() == since.text->now.text)
+        m_lettering->setPlace(place);
+}
+
+// The fields show the shape, and `since` is newer than `before`.
+void ShapePanel::putBack(const Typed& before, const Typed& since) {
     for (std::size_t i = 0; i < m_lines.size(); ++i) {
-        const auto& again = typedSince[i] ? typedSince[i] : before.typed[i];
+        const auto& again = since.lines[i] ? since.lines[i] : before.lines[i];
         if (!again)
             continue;
         // As if by hand, so that it counts as typed.
         m_lines[i]->selectAll();
         m_lines[i]->insert(*again);
-        if (typedSince[i])
-            m_lines[i]->setCursorPosition(places[i]);
     }
-    if (m_written && before.written && writtenSince) {
+    if (m_written && before.text && since.text) {
         // Only what was touched. The rest may be older than what somebody else made of the text.
         Lettering again = m_written->shown;
-        const bool wasFontTouched = putTouched(*before.written, again);
-        const bool isFontTouched = putTouched(*writtenSince, again) || wasFontTouched;
+        const bool wasFontTouched = putTouched(*before.text, again);
+        const bool isFontTouched = putTouched(*since.text, again) || wasFontTouched;
         if (again != m_written->shown)
             m_lettering->showAgain(again);
-        if (again.text == writtenSince->now.text)
-            m_lettering->setPlace(place);
         // If the font of the text is missing, the box may show the chosen one in its place anyway.
         // Then nothing else says that it was chosen.
         m_written->isFontChosen = isFontTouched && !m_written->hasFont;

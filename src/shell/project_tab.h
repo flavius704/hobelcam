@@ -277,7 +277,8 @@ private:
     QJsonArray halfDoneParts() const;
     // Asks whether to close without it, and then does `next`. False if there is nothing to ask.
     bool askAboutHalfDone(std::function<void()> next);
-    void keepShapeText(); // that is changed and not applied, when its shape is about to go
+    bool keepShapeText(); // that is changed and not applied, when the strip is about to go
+    bool isShapeWaiting() const;
     bool isWaitedFor() const;
     void stayOpen(const proto::RpcError& why);
     void stayOpen();
