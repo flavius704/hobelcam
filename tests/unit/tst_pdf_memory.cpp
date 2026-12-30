@@ -145,7 +145,7 @@ private:
         PdfOptions options;
         if (hobel::test::kIsSanitized)
             options.mostWork /= 16; // All of it takes minutes there.
-        const qint64 before = hobel::test::peakFromNow();
+        const hobel::test::PeakFromNow before;
         const hobel::test::WorkTimer timer;
         const ImportedPdf drawing = readPdf(file, options);
         const qint64 more = hobel::test::peakMemory() - before;

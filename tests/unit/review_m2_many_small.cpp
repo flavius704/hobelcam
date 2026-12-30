@@ -228,7 +228,7 @@ private slots:
     // Each file has a few hundred kilobytes at most.
     void staysBounded() {
         QFETCH(const QByteArray, file);
-        const qint64 before = hobel::test::peakFromNow();
+        const hobel::test::PeakFromNow before;
         PdfOptions options;
         if (hobel::test::kIsSanitized)
             options.mostWork /= 16; // All of it takes minutes there.
