@@ -2,10 +2,15 @@
 #include "geom/number.h"
 #include "support/test_main.h"
 
+#include <QScopeGuard>
+
+#include <clocale>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <random>
+#include <string>
 
 using namespace hobel::geom;
 
@@ -20,6 +25,8 @@ private slots:
     void parseRefuses_data();
     void parseRefuses();
     void roundTrip();
+    void languageOfTheSystem_data();
+    void languageOfTheSystem();
 };
 
 // Guards the harness: under lt_LT the C library must print a comma.
@@ -95,6 +102,37 @@ void TestNumber::roundTrip() {
     for (double value : {std::numeric_limits<double>::max(), std::numeric_limits<double>::min(),
                          std::numeric_limits<double>::denorm_min()})
         QCOMPARE(parseNumber(formatNumber(value)), std::optional(value));
+}
+
+void TestNumber::languageOfTheSystem_data() {
+    QTest::addColumn<QByteArray>("locale");
+    QTest::newRow("Lithuanian") << QByteArray("lt_LT.UTF-8");
+    QTest::newRow("German") << QByteArray("de_DE.UTF-8");
+}
+
+// Whoever writes 2,5 in letters must not get 2 out of a file that says 2.5. The program for macOS
+// reads numbers with a function of Apple's library, so only a run there proves it.
+void TestNumber::languageOfTheSystem() {
+    QFETCH(QByteArray, locale);
+    const std::string before = std::setlocale(LC_ALL, nullptr);
+    const auto back = qScopeGuard([&] { std::setlocale(LC_ALL, before.c_str()); });
+    if (std::setlocale(LC_ALL, locale.constData()) == nullptr) {
+#ifndef Q_OS_MACOS
+        if (locale.startsWith("de"))
+            QSKIP("German is not installed on this system.");
+#endif
+        QFAIL("The language is not installed on this system.");
+    }
+    char written[16];
+    std::snprintf(written, sizeof written, "%.1f", 2.5);
+    QCOMPARE(written, "2,5");
+
+    QCOMPARE(parseNumber("2.5"), std::optional(2.5));
+    QCOMPARE(parseNumber("-1234.5e-1"), std::optional(-123.45));
+    QCOMPARE(parseNumber("2,5"), std::optional<double>());
+    QCOMPARE(parseNumber("1.234,5"), std::optional<double>());
+    QCOMPARE(formatNumber(2.5), std::string("2.5"));
+    QCOMPARE(formatNumber(1234567.25), std::string("1234567.25"));
 }
 
 HOBEL_TEST_MAIN(TestNumber)
