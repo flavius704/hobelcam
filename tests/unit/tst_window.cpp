@@ -7399,6 +7399,18 @@ private slots:
         QCOMPARE(strip.call()->args, call->args);
     }
 
+    // What was typed while a change was on its way, when that is refused.
+    void typedWhileAChangeIsOnItsWay() {
+        ShapePanel strip;
+        strip.take(textWith("v1", {{str("family"), str("DejaVu Sans")}}), {});
+        auto* words = strip.findChild<QPlainTextEdit*>();
+        words->setPlainText(str("Il"));
+        strip.follow(*strip.call());
+        words->setPlainText(str("Il and more"));
+        strip.takeBack();
+        QCOMPARE(words->toPlainText(), str("Il and more"));
+    }
+
     // With the host, and a size that it refuses. The person has taken back what they did to the
     // words or the font, so those of the other program stay, and only the alignment is theirs.
     void takenBackInTheWindow_data() {
@@ -7453,6 +7465,24 @@ private slots:
         QCOMPARE(strip->shape()->lettering()->family, str("DejaVu Sans Mono"));
     }
 
+    // The same size, and the person goes on writing before the answer is there.
+    void wordsWrittenBeforeARefusal() {
+        Workshop shop(0);
+        ShapePanel* strip = nullptr;
+        beginWithAText(shop, strip);
+        QVERIFY(strip && strip->shape());
+        auto* words = strip->findChild<QPlainTextEdit*>();
+        auto* line = strip->findChild<QLineEdit*>(str("size"));
+        line->selectAll();
+        QTest::keyClicks(line, str("2000000000"));
+        QTest::keyClick(line, Qt::Key_Return);
+        words->moveCursor(QTextCursor::End);
+        QTest::keyClicks(words, str(" and more"));
+        QCOMPARE(words->toPlainText(), str("Hl and more"));
+        QVERIFY(until([&] { return shop.messages.size() == 1; }));
+        QVERIFY(shop.settles());
+        QCOMPARE(words->toPlainText(), str("Hl and more"));
+    }
     static void beginWithAText(Workshop& shop, ShapePanel*& strip) {
         QVERIFY(shop.isDoneUnseen("draw.text", {{str("on"), str("l1")},
                                                 {str("text"), str("Hl")},
