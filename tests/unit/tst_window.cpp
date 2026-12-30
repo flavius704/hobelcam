@@ -5955,7 +5955,7 @@ private slots:
         shop.click({110, 20});
         QVERIFY(until([&] { return strip.panel()->shape()->id() == str("v2"); }));
         if (isGone)
-            QVERIFY(shop.isDoneUnseen("arrange.delete", {{str("objects"), QJsonArray{str("v1")}}}));
+            QVERIFY(shop.isDoneUnseen("arrange.delete", {{str("objects"), str("v1")}}));
         QVERIFY(shop.settles());
         QVERIFY(
             shop.isDoneUnseen("project.save-as", {{str("path"), m_dir->filePath(str("w.hbl"))}}));
@@ -6662,7 +6662,7 @@ private slots:
             size->insert(str(number));
         };
 
-        // Another text is selected after the refusal, and then the first one again.
+        // Another text is selected after the refusal, and then the first one again, where it waits.
         strip.take(one, {});
         type();
         QVERIFY(strip.call());
@@ -6673,7 +6673,8 @@ private slots:
         strip.take(other, {});
         QVERIFY(!strip.call());
         strip.take(one, {});
-        QVERIFY(!strip.call());
+        QVERIFY(strip.call());
+        QCOMPARE(strip.call()->args[str("family")].toString(), typed);
 
         // Another text is selected, or none, before the refusal is known.
         for (const auto& next : {other, std::optional<ShapeNumbers>()}) {
@@ -7861,13 +7862,13 @@ private slots:
         strip.take(numbers("v2", 20), {});
         QVERIFY(!strip.call());
         strip.take(numbers("v1", 30), {});
-        QVERIFY(!strip.call());
+        QVERIFY(strip.call());
         // Nothing selected in between.
         emit styles->activated(styles->currentIndex());
         strip.take(std::nullopt, str("None"));
         QVERIFY(!strip.call());
         strip.take(numbers("v1", 30), {});
-        QVERIFY(!strip.call());
+        QVERIFY(strip.call());
         // Applied, and an Undo brings the missing font back.
         emit styles->activated(styles->currentIndex());
         const auto done = strip.call();
