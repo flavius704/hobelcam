@@ -3104,13 +3104,14 @@ private slots:
         QVERIFY(dialog);
         // It is hidden before it says that a file was chosen, and with that the export begins.
         QVERIFY(dialog->windowHandle());
-        bool isAsked = false;
-        connect(dialog, &QFileDialog::accepted, this, [&isAsked] { isAsked = true; });
-        bool isInTime = false;
-        connect(dialog->windowHandle(), &QWindow::visibleChanged, this, [&](bool isVisible) {
-            if (isVisible || isAsked)
+        // Shared, as the dialog is still there if a check fails and the test ends early.
+        const auto isAsked = std::make_shared<bool>(false);
+        const auto isInTime = std::make_shared<bool>(false);
+        connect(dialog, &QFileDialog::accepted, this, [isAsked] { *isAsked = true; });
+        connect(dialog->windowHandle(), &QWindow::visibleChanged, this, [=, this](bool isVisible) {
+            if (isVisible || *isAsked)
                 return;
-            isInTime = true;
+            *isInTime = true;
             const QDir dir(m_dir->path());
             // Wine says that it is gone, and it still takes the file.
             dir.rmdir(str("gone"));
@@ -3118,7 +3119,7 @@ private slots:
                 dir.mkdir(str("gone/a.dxf"));
         });
         QVERIFY(chooseFile(shop.window, file("gone/a.dxf")));
-        QVERIFY(isInTime);
+        QVERIFY(*isInTime);
         box = question(shop.window);
         QVERIFY(box);
         QVERIFY2(box->text().startsWith(u"a.dxf was not exported."), qPrintable(box->text()));
