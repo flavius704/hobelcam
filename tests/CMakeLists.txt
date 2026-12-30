@@ -206,6 +206,7 @@ if(UNIX) # hosts are stopped with signals
 endif()
 if(HOBEL_MCP)
   hobel_test(tst_mcp_roots SOURCES unit/tst_mcp_roots.cpp DEPENDS hobel_hobel)
+  hobel_test(review_links SOURCES unit/review_links.cpp DEPENDS hobel_hobel)
 endif()
 hobel_test(tst_staged_file SOURCES unit/tst_staged_file.cpp DEPENDS hobel_io)
 hobel_test(review_host SOURCES unit/review_host.cpp DEPENDS hobel_proto)
