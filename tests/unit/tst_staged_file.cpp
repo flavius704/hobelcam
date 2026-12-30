@@ -34,6 +34,14 @@
 #include <csignal>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#include <sched.h>
+#include <sys/wait.h>
+#include <sys/xattr.h>
 #endif
 
 using namespace hobel::io;
@@ -90,6 +98,79 @@ bool setRights(const QString& path, const char* rights) {
                                         DACL_SECURITY_INFORMATION, made) != 0;
     LocalFree(made);
     return isSet;
+}
+#endif
+
+#ifdef Q_OS_LINUX
+constexpr const char* kAccessList = "system.posix_acl_access";
+
+// Of the owner, one more user, the group, the most for these two, and everybody (see acl(5)): two
+// bytes for whom, two for what and four for which.
+QByteArray listOf(int owner, int user, int group, int most, int others, uid_t who = 1) {
+    const auto entry = [](int whom, int may, quint32 which = 0xffffffff) {
+        QByteArray bytes(8, '\0');
+        bytes[0] = char(whom);
+        bytes[2] = char(may);
+        for (int i = 0; i < 4; ++i)
+            bytes[4 + i] = char((which >> (8 * i)) & 0xffU);
+        return bytes;
+    };
+    return QByteArray("\2\0\0\0", 4) + entry(1, owner) + entry(2, user, who) + entry(4, group) +
+           entry(16, most) + entry(32, others);
+}
+
+bool setList(const QString& path, const char* which, const QByteArray& list) {
+    return ::setxattr(QFile::encodeName(path).constData(), which, list.constData(),
+                      std::size_t(list.size()), 0) == 0;
+}
+
+QByteArray listOfFile(const QString& path) {
+    QByteArray list(4096, '\0');
+    const ssize_t size = ::getxattr(QFile::encodeName(path).constData(), kAccessList, list.data(),
+                                    std::size_t(list.size()));
+    return list.first(std::max<qsizetype>(size, 0));
+}
+
+unsigned modeOf(const QString& path) {
+    struct stat now{};
+    return ::stat(QFile::encodeName(path).constData(), &now) == 0 ? now.st_mode & 07777U : 0U;
+}
+
+// That this user may give a file to.
+std::optional<gid_t> anotherGroup() {
+    std::vector<gid_t> all(1024);
+    all.resize(std::size_t(std::max(::getgroups(int(all.size()), all.data()), 0)));
+    const auto found = std::ranges::find_if(all, [](gid_t id) { return id != ::getegid(); });
+    return found == all.end() ? std::nullopt : std::optional(*found);
+}
+
+bool writeText(const char* path, const QByteArray& text) {
+    const int file = ::open(path, O_WRONLY | O_CLOEXEC);
+    if (file < 0)
+        return false;
+    const bool isDone = ::write(file, text.constData(), std::size_t(text.size())) == text.size();
+    ::close(file);
+    return isDone;
+}
+
+// Saves "new" as somebody who knows no group but the first, as in a sandbox. False if the system
+// does not allow such a one.
+bool savesWithoutOtherGroups(const QString& path) {
+    const QByteArray user = QByteArray::number(::geteuid());
+    const QByteArray group = QByteArray::number(::getegid());
+    const pid_t child = ::fork();
+    if (child == 0) {
+        if (::unshare(CLONE_NEWUSER) != 0 || !writeText("/proc/self/setgroups", "deny") ||
+            !writeText("/proc/self/uid_map", user + ' ' + user + " 1") ||
+            !writeText("/proc/self/gid_map", group + ' ' + group + " 1"))
+            ::_exit(1);
+        StagedFile staged(path);
+        ::_exit(staged.writeBytes("new", goesOn) || staged.replace() ? 2 : 0);
+    }
+    int status = 0;
+    if (child < 0 || ::waitpid(child, &status, 0) != child)
+        return false;
+    return !WIFEXITED(status) || WEXITSTATUS(status) != 1; // a failed save shows in the file
 }
 #endif
 
@@ -530,6 +611,97 @@ private slots:
         QVERIFY(!staged.writeBytes("new", goesOn));
         QVERIFY(!staged.replace());
         QCOMPARE(rightsOf(path()), usual);
+    }
+#endif
+
+#ifdef Q_OS_LINUX
+    // Somebody else may write, the group may do nothing.
+    void accessList_data() {
+        QTest::addColumn<QString>("name");
+        QTest::newRow("short") << str("job.hbl");
+        QTest::newRow("long") << QString(251, u'n') + str(".hbl"); // needs another one meanwhile
+    }
+    void accessList() {
+        QFETCH(const QString, name);
+        const QString file = m_dir->filePath(name);
+        QVERIFY(file == path() || QFile::copy(path(), file));
+        const QByteArray list = listOf(6, 6, 0, 6, 0);
+        if (!setList(file, kAccessList, list))
+            QSKIP("This disk has no access lists.");
+        QCOMPARE(modeOf(file), 0660U);
+        const QStringList before = files();
+        StagedFile staged(file);
+        QVERIFY(!staged.writeBytes("secret", goesOn));
+        // Not even meanwhile.
+        for (const QString& each : files())
+            if (each == name || !before.contains(each))
+                QCOMPARE(listOfFile(m_dir->filePath(each)), list);
+        QVERIFY(!staged.replace());
+        QCOMPARE(listOfFile(file), list);
+        QCOMPARE(modeOf(file), 0660U);
+        QCOMPARE(bytesOf(file), "secret");
+    }
+
+    // A folder can give a list to every new file. The old one got none, or somebody took it away.
+    void listOfTheFolder() {
+        QVERIFY(QFile::setPermissions(path(), QFile::ReadOwner | QFile::WriteOwner));
+        if (!setList(m_dir->path(), "system.posix_acl_default", listOf(7, 6, 6, 7, 4)))
+            QSKIP("This disk has no access lists.");
+        StagedFile staged(path());
+        QVERIFY(!staged.writeBytes("secret", goesOn));
+        for (const QString& each : files())
+            QCOMPARE(listOfFile(m_dir->filePath(each)), QByteArray());
+        QVERIFY(!staged.replace());
+        QCOMPARE(listOfFile(path()), QByteArray());
+        QCOMPARE(modeOf(path()), 0600U);
+    }
+
+    void group_data() {
+        // Who else is on the list: nobody, this user or one whom the sandbox does not know.
+        QTest::addColumn<int>("who");
+        QTest::addColumn<bool>("isRefused");
+        QTest::addColumn<uint>("before");
+        QTest::addColumn<uint>("after");
+        const int self = int(::geteuid());
+        QTest::newRow("given") << -1 << false << 0660U << 0660U;
+        QTest::newRow("given, list") << self << false << 0660U << 0660U;
+        QTest::newRow("refused") << -1 << true << 0660U << 0600U;
+        QTest::newRow("refused, all may read") << -1 << true << 0664U << 0644U;
+        QTest::newRow("refused, list") << self << true << 0664U << 0664U;
+        QTest::newRow("refused, list too") << self + 1 << true << 0664U << 0644U;
+    }
+    void group() {
+        QFETCH(const int, who);
+        QFETCH(const bool, isRefused);
+        QFETCH(const uint, before);
+        QFETCH(const uint, after);
+        const std::optional<gid_t> other = anotherGroup();
+        if (!other)
+            QSKIP("This user belongs to one group only.");
+        const QByteArray name = QFile::encodeName(path());
+        QCOMPARE(::chown(name.constData(), uid_t(-1), *other), 0);
+        QCOMPARE(::chmod(name.constData(), before), 0);
+        const int others = int(before & 7U);
+        const auto list = [&](int group) { return listOf(6, 6, group, 6, others, uid_t(who)); };
+        if (who >= 0 && !setList(path(), kAccessList, list(6)))
+            QSKIP("This disk has no access lists.");
+        if (!isRefused) {
+            StagedFile staged(path());
+            QVERIFY(!staged.writeBytes("new", goesOn));
+            QVERIFY(!staged.replace());
+        } else if (!savesWithoutOtherGroups(path())) {
+            QSKIP("This user may not give up its groups.");
+        }
+        struct stat now{};
+        QCOMPARE(::stat(name.constData(), &now), 0);
+        QCOMPARE(bytesOf(path()), "new");
+        QCOMPARE(now.st_gid, isRefused ? ::getegid() : *other);
+        QCOMPARE(modeOf(path()), after);
+        // The one on the list keeps the rights, the new group has only those of everybody.
+        if (who == int(::geteuid()))
+            QCOMPARE(listOfFile(path()), list(isRefused ? others : 6));
+        else
+            QCOMPARE(listOfFile(path()), QByteArray());
     }
 #endif
 
