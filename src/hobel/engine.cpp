@@ -611,26 +611,28 @@ std::optional<RpcError> Engine::saveProject(const Job& job, const doc::Command& 
     if (!m_loaded.save)
         return internalError(QStringLiteral("This project cannot be saved."));
 
-    // project.close promises no value.
-    const QJsonObject value = call.kind == Job::Kind::Close
-                                  ? QJsonObject()
-                                  : QJsonObject{{QStringLiteral("path"), target.toPass()}};
+    // project.close promises no path.
+    QJsonObject value = call.kind == Job::Kind::Close
+                            ? QJsonObject()
+                            : QJsonObject{{QStringLiteral("path"), target.toPass()}};
     const std::int64_t revision = m_loaded.session->revision();
     const bool isMoving = lock.has_value();
     const Move move(m_registration);
-    if (const auto error =
-            m_loaded.save({target.file(), isMoving, mayOverwrite}, m_loaded.session->project(),
-                          watch, [&](const QByteArray& hash) -> std::optional<doc::Error> {
-                              // Before the file is there: nobody may open it as a project of its
-                              // own.
-                              if (isMoving)
-                                  if (auto refused = m_registration.startMove(*std::move(lock)))
-                                      return refused;
-                              if (auto refused = watch.admit({value, revision, false, {}}, nullptr))
-                                  return refused;
-                              m_journal->saving({target, hash, revision});
-                              return std::nullopt;
-                          })) {
+    if (const auto error = m_loaded.save(
+            {target.file(), isMoving, mayOverwrite}, m_loaded.session->project(), watch,
+            [&](const QByteArray& hash, const QJsonArray& notes) -> std::optional<doc::Error> {
+                // Before the file is there: nobody may open it as a project of its
+                // own.
+                if (isMoving)
+                    if (auto refused = m_registration.startMove(*std::move(lock)))
+                        return refused;
+                if (!notes.isEmpty())
+                    value.insert(QStringLiteral("notes"), notes);
+                if (auto refused = watch.admit({value, revision, false, {}}, nullptr))
+                    return refused;
+                m_journal->saving({target, hash, revision});
+                return std::nullopt;
+            })) {
         m_journal->notSaved();
         return rpcError(*error);
     }

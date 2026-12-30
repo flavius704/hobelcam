@@ -266,6 +266,8 @@ private:
     void saveTo(const QString& path, bool overwrite, Saved done);
     void saveHere(bool overwrite, Saved done);
     void saveRefused(const proto::RpcError& error, const QString& path, Saved done);
+    void saved(const ProjectClient::Outcome& outcome, const Saved& done);
+    void tellNotes(const ProjectClient::Outcome& outcome, QWidget* on);
     // Refused with `ifRevision` once the project has a newer one, and then asked about again.
     void tryClose(bool save, bool discard, std::optional<std::int64_t> ifRevision = {});
     void closeAsked(const proto::RpcError& error);

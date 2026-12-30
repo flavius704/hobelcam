@@ -2683,8 +2683,8 @@ void ProjectTab::saveTo(const QString& path, bool overwrite, Saved done) {
     const auto reply = [this, path, done = std::move(done)](const ProjectClient::Outcome& outcome) {
         if (const auto* error = refusal(outcome))
             saveRefused(*error, path, done);
-        else if (done)
-            done(true);
+        else
+            saved(outcome, done);
     };
     inTurn({Waiting::Kind::File, [this, path, overwrite, reply] {
                 m_client->command(text("project.save-as"),
@@ -2696,14 +2696,44 @@ void ProjectTab::saveHere(bool overwrite, Saved done) {
     const auto reply = [this, done = std::move(done)](const ProjectClient::Outcome& outcome) {
         if (const auto* error = refusal(outcome))
             saveRefused(*error, {}, done);
-        else if (done)
-            done(true);
+        else
+            saved(outcome, done);
     };
     inTurn({Waiting::Kind::File, [this, overwrite, reply] {
                 m_client->command(
                     text("project.save"),
                     {{text("path"), m_client->path()}, {text("overwrite"), overwrite}}, reply);
             }});
+}
+
+void ProjectTab::saved(const ProjectClient::Outcome& outcome, const Saved& done) {
+    tellNotes(outcome, done ? nullptr : this);
+    if (done)
+        done(true);
+}
+
+// What the person should know about the file that was written. Without `on` it stays when the tab
+// and the window close, as this is said only once.
+void ProjectTab::tellNotes(const ProjectClient::Outcome& outcome, QWidget* on) {
+    const auto* reply = std::get_if<QJsonObject>(&outcome);
+    if (!reply)
+        return;
+    const QJsonObject value = reply->value(text("value")).toObject();
+    QStringList lines;
+    for (const QJsonValue& note : value.value(text("notes")).toArray())
+        lines << note[text("message")].toString();
+    if (lines.isEmpty())
+        return;
+    auto* box = new QMessageBox(QMessageBox::Warning, tr("HobelCAM"), {}, QMessageBox::Ok, on);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setTextFormat(Qt::PlainText);
+    // The name can be a new one, of which the window has not heard yet.
+    const QString path = value.value(text("path")).toString(m_client->shownPath());
+    box->setText(QFileInfo(path).fileName() + text("\n\n") + lines.join(u'\n'));
+    if (on)
+        box->open();
+    else
+        box->show();
 }
 
 // `path` is where it was to go, or empty for its own file.
@@ -3009,7 +3039,7 @@ void ProjectTab::tryClose(bool save, bool discard, std::optional<std::int64_t> i
             if (const auto* error = refusal(outcome))
                 closeAsked(*error);
         },
-        ifRevision);
+        ifRevision, [this](const auto& outcome) { tellNotes(outcome, nullptr); });
 }
 
 void ProjectTab::closeAsked(const proto::RpcError& error) {

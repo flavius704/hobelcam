@@ -12,6 +12,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
@@ -155,9 +156,9 @@ bool writeText(const char* path, const QByteArray& text) {
     return isDone;
 }
 
-// Saves "new" as somebody who knows no group but the first, as in a sandbox. False if the system
-// does not allow such a one.
-bool savesWithoutOtherGroups(const QString& path) {
+// Saves "new" as somebody who knows no group but the first, as in a sandbox, and says whether the
+// rights were kept. Nothing if the system does not allow such a one.
+std::optional<bool> savesWithoutOtherGroups(const QString& path) {
     const QByteArray user = QByteArray::number(::geteuid());
     const QByteArray group = QByteArray::number(::getegid());
     const pid_t child = ::fork();
@@ -167,12 +168,16 @@ bool savesWithoutOtherGroups(const QString& path) {
             !writeText("/proc/self/gid_map", group + ' ' + group + " 1"))
             ::_exit(1);
         StagedFile staged(path);
-        ::_exit(staged.writeBytes("new", goesOn) || staged.replace() ? 2 : 0);
+        if (staged.writeBytes("new", goesOn) || staged.replace())
+            ::_exit(2);
+        ::_exit(staged.areRightsKept() ? 0 : 3);
     }
     int status = 0;
     if (child < 0 || ::waitpid(child, &status, 0) != child)
-        return false;
-    return !WIFEXITED(status) || WEXITSTATUS(status) != 1; // a failed save shows in the file
+        return std::nullopt;
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 1)
+        return std::nullopt;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0; // a failed save shows in the file
 }
 #endif
 
@@ -604,9 +609,54 @@ private slots:
         const QStringList both = files().filter(str(".hobelcam-"));
         QCOMPARE(both.size(), 1);
         QCOMPARE(rightsOf(m_dir->filePath(both.front())), own);
+        QVERIFY(staged.areRightsKept());
         QVERIFY(!staged.replace());
         QCOMPARE(rightsOf(path()), own);
         QCOMPARE(bytesOf(path()), "secret");
+    }
+
+    // The new file takes the rights of the old one, also if nobody may delete it then.
+    void leavesNothingThatNobodyMayDelete() {
+        const auto open = qScopeGuard([&] {
+            (void)setRights(m_dir->path(), "D:P(A;OICI;FA;;;WD)");
+            (void)setRights(path(), "D:P(A;;FA;;;WD)");
+        });
+        // The folder has to forbid it too.
+        QVERIFY(setRights(m_dir->path(), "D:P(D;;DC;;;WD)(A;OICI;FA;;;WD)"));
+        QVERIFY(setRights(path(), "D:P(D;;SD;;;WD)(A;;FA;;;WD)"));
+        if (::DeleteFileW(hobel::doc::systemPath(path()).c_str()))
+            QSKIP("This system does not keep these rights.");
+        const QStringList before = files();
+        for (int i = 0; i < 2; ++i) {
+            StagedFile staged(path());
+            QVERIFY(!staged.writeBytes("new", goesOn));
+            QVERIFY(files().size() == before.size() + 1);
+            // Refused by the system for the same reason, or because the file has changed.
+            (void)staged.replace([] { return false; });
+        }
+        QCOMPARE(files(), before);
+    }
+
+    // A folder, as one on the network, can keep people from changing the rights of what they own.
+    void rightsThatNobodyMayChange() {
+        QVERIFY(setRights(path(), "D:P(A;;FA;;;WD)"));
+        QVERIFY(setRights(m_dir->path(), "D:P(A;;FA;;;WD)(A;OICIIO;0x1301bf;;;OW)"));
+        const auto open =
+            qScopeGuard([&] { (void)setRights(m_dir->path(), "D:P(A;OICI;FA;;;WD)"); });
+        {
+            QFile other(m_dir->filePath(str("other")));
+            QVERIFY(other.open(QIODevice::WriteOnly));
+        }
+        if (setRights(m_dir->filePath(str("other")), "D:P(A;;FA;;;WD)"))
+            QSKIP("On this system the owner may always change them.");
+        StagedFile first(path());
+        QVERIFY(!first.writeBytes("new", goesOn));
+        QVERIFY(!first.areRightsKept());
+        QVERIFY(!first.replace());
+        // It is told once, as now there is nothing more to lose.
+        StagedFile second(path());
+        QVERIFY(!second.writeBytes("newer", goesOn));
+        QVERIFY(second.areRightsKept());
     }
 
     // Those of the folder stay those of the folder, also when they change later.
@@ -615,6 +665,7 @@ private slots:
         StagedFile staged(path());
         QVERIFY(!staged.writeBytes("new", goesOn));
         QVERIFY(!staged.replace());
+        QVERIFY(staged.areRightsKept());
         QCOMPARE(rightsOf(path()), usual);
     }
 #endif
@@ -641,6 +692,7 @@ private slots:
         for (const QString& each : files())
             if (each == name || !before.contains(each))
                 QCOMPARE(listOfFile(m_dir->filePath(each)), list);
+        QVERIFY(staged.areRightsKept());
         QVERIFY(!staged.replace());
         QCOMPARE(listOfFile(file), list);
         QCOMPARE(modeOf(file), 0660U);
@@ -693,8 +745,12 @@ private slots:
             StagedFile staged(path());
             QVERIFY(!staged.writeBytes("new", goesOn));
             QVERIFY(!staged.replace());
-        } else if (!savesWithoutOtherGroups(path())) {
-            QSKIP("This user may not give up its groups.");
+            QVERIFY(staged.areRightsKept());
+        } else {
+            const std::optional<bool> isKept = savesWithoutOtherGroups(path());
+            if (!isKept)
+                QSKIP("This user may not give up its groups.");
+            QVERIFY(!*isKept);
         }
         struct stat now{};
         QCOMPARE(::stat(name.constData(), &now), 0);
@@ -706,6 +762,22 @@ private slots:
             QCOMPARE(listOfFile(path()), list(isRefused ? others : 6));
         else
             QCOMPARE(listOfFile(path()), QByteArray());
+        // It is told once, as now there is nothing more to lose.
+        if (isRefused)
+            QCOMPARE(savesWithoutOtherGroups(path()), std::optional(true));
+    }
+
+    // Another group that could do no more than everybody has lost nothing.
+    void groupWithoutRights() {
+        const QByteArray name = QFile::encodeName(path());
+        if (!givenToAnotherGroup(name))
+            QSKIP("This user can give files to one group only.");
+        QCOMPARE(::chmod(name.constData(), 0644), 0);
+        const std::optional<bool> isKept = savesWithoutOtherGroups(path());
+        if (!isKept)
+            QSKIP("This user may not give up its groups.");
+        QVERIFY(*isKept);
+        QCOMPARE(modeOf(path()), 0644U);
     }
 
     // By the reviewer of M1-120: the list of the file names somebody whom the sandbox does not
@@ -717,8 +789,10 @@ private slots:
             !setList(m_dir->path(), "system.posix_acl_default",
                      listOf(7, 6, 6, 7, 0, notOnTheList)))
             QSKIP("This disk has no access lists.");
-        if (!savesWithoutOtherGroups(path()))
+        const std::optional<bool> isKept = savesWithoutOtherGroups(path());
+        if (!isKept)
             QSKIP("This user may not give up its groups.");
+        QVERIFY(!*isKept);
         QCOMPARE(bytesOf(path()), "new");
         QCOMPARE(listOfFile(path()), QByteArray());
         QCOMPARE(modeOf(path()), 0640U);

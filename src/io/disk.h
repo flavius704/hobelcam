@@ -36,11 +36,15 @@ std::optional<QString> replaceFile(const QString& from, const QString& to,
 bool moveToFreeName(const QString& from, const QString& to);
 // False if it is still there. Waits less, as what is left behind does no harm.
 bool removeFile(const QString& path);
+// The same for a file that this program has made. It may have taken rights that forbid deleting it,
+// and gives them up for that.
+bool removeOwnFile(const QString& path);
 
 // Gives the open and still empty file `to` the rights that `from` has of its own: on Windows those
 // that do not come from the folder, elsewhere the permissions with the group and on Linux the
 // access list. Otherwise others could read what a person has closed to them. Does its best, as a
-// folder on the network may let nobody change them, but never gives the group more for that.
-void takeRights(const QString& from, QFileDevice& to);
+// folder on the network may let nobody change them, but never gives the group more for that. False
+// if somebody may do something else with the new file now. Who owns it does not count.
+bool takeRights(const QString& from, QFileDevice& to);
 
 } // namespace hobel::io

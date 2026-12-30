@@ -37,8 +37,9 @@ struct SaveTo {
 };
 // Writes the project, and calls `commit` when nothing is left but to replace the file. If that
 // refuses, or anything before or after it, the old file is as it was and the reason is given.
-// `hash` is that of the new file.
-using CommitSave = std::function<std::optional<doc::Error>(const QByteArray& hash)>;
+// `hash` is that of the new file, `notes` what the person should know about it: code and message.
+using CommitSave =
+    std::function<std::optional<doc::Error>(const QByteArray& hash, const QJsonArray& notes)>;
 using Saver = std::function<std::optional<doc::Error>(
     const SaveTo& to, const doc::Project& project, doc::RunWatch& watch, const CommitSave& commit)>;
 

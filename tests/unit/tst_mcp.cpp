@@ -8,6 +8,7 @@
 #include "io/staged_file.h"
 #include "proto/project_path.h"
 #include "support/peer.h"
+#include "support/sandbox.h"
 #include "support/small_pdf.h"
 #include "support/test_main.h"
 
@@ -783,6 +784,31 @@ private slots:
         QCOMPARE(codeOf(agent.tool("export_file", on(obj({{"sheet", "s1"}, {"file", "b.svg"}})))),
                  str("already_exists"));
     }
+
+#ifdef Q_OS_LINUX
+    void rightsThatAreLost() {
+        const QString program = test::sandboxed(str(HOBEL_PROGRAM), m_dir->path());
+        if (program.isEmpty())
+            QSKIP("This system allows no sandbox.");
+        const QString path = makeProject("w/job.hbl");
+        if (!test::letStrangerWrite(path))
+            QSKIP("This disk has no access lists.");
+        const QByteArray name = program.toUtf8();
+        Agent agent(root(), name.constData());
+        agent.begin();
+        const QJsonObject handle = obj({{"project", agent.open(path)}});
+        const auto told = [&](const char* tool, QJsonObject args) {
+            const QJsonArray notes = agent.tool(tool, args).value(str("notes")).toArray();
+            return notes.isEmpty() ? QString() : notes[0][str("code")].toString();
+        };
+        QCOMPARE(told("project_save", handle), str("rights_not_kept"));
+        QCOMPARE(told("project_save", handle), QString());
+        QVERIFY(test::letStrangerWrite(path));
+        QJsonObject closing = handle;
+        closing.insert(str("save"), true);
+        QCOMPARE(told("project_close", closing), str("rights_not_kept"));
+    }
+#endif
 
     // Someone in a window moves the project to where the agent may not go.
     void savedOutside() {

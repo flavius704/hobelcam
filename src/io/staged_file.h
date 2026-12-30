@@ -37,6 +37,8 @@ public:
     std::optional<FileError> writeBytes(QByteArrayView bytes,
                                         const std::function<bool()>& isCancelled);
     const QByteArray& hash() const { return m_hash; }
+    // Whether everybody may do the same with it as with the old file. See takeRights().
+    bool areRightsKept() const { return m_areRightsKept; }
 
     // Puts it into the place of the destination, whatever is there. If it is refused with
     // write_failed, that is still as it was. On Windows it waits a while if another program has a
@@ -50,6 +52,7 @@ private:
     std::optional<FileError> finish();
     std::unique_ptr<Device> m_device;
     QByteArray m_hash;
+    bool m_areRightsKept = true;
 };
 
 } // namespace hobel::io

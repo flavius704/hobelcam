@@ -179,13 +179,15 @@ private slots:
         const Arguments size(QJsonObject{{u"size"_s, QJsonArray{600, 300}}});
         auto loaded = load({proto::Mode::New, made.value(), {}}, size, watch);
         QVERIFY2(loaded, loaded ? "" : qPrintable(loaded.error().message));
-        const auto agree = [](const QByteArray&) { return std::optional<Error>(); };
+        const auto agree = [](const QByteArray&, const QJsonArray&) {
+            return std::optional<Error>();
+        };
         const auto first = loaded.value().save({file}, sample(), watch, agree);
         QVERIFY2(!first, first ? qPrintable(first->message) : "");
 
         QFile writer(file);
         std::jthread other;
-        const auto start = [&](const QByteArray&) {
+        const auto start = [&](const QByteArray&, const QJsonArray&) {
             // The last look at the old file is over.
             if (writer.open(QIODevice::ReadWrite))
                 other = std::jthread([&] {

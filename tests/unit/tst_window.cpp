@@ -24,12 +24,14 @@
 #include "shell/working_copy.h"
 #include "support/peer.h"
 #include "support/process_control.h"
+#include "support/sandbox.h"
 #include "support/small_pdf.h"
 #include "support/widget_test_main.h"
 #include "text/outline.h"
 
 #include <QAbstractButton>
 #include <QAction>
+#include <QApplication>
 #include <QBuffer>
 #include <QCheckBox>
 #include <QClipboard>
@@ -1163,6 +1165,53 @@ private slots:
     }
 
 #ifdef Q_OS_LINUX
+    // A save that loses rights says so once. The window can be gone by then.
+    void rightsThatAreLost_data() {
+        QTest::addColumn<bool>("isClosing");
+        QTest::newRow("Save") << false;
+        QTest::newRow("Save at the end") << true;
+    }
+    void rightsThatAreLost() {
+        QFETCH(const bool, isClosing);
+        const QString program = test::sandboxed(str(HOBEL_PROGRAM), m_dir->path());
+        if (program.isEmpty())
+            QSKIP("This system allows no sandbox.");
+        makeFile("a.hbl");
+        if (!test::letStrangerWrite(file("a.hbl")))
+            QSKIP("This disk has no access lists.");
+        const auto told = [] {
+            QPointer<QMessageBox> found;
+            for (QWidget* each : QApplication::topLevelWidgets())
+                if (auto* box = qobject_cast<QMessageBox*>(each);
+                    box && box->isVisible() && box->text().contains(str("access rights")))
+                    found = box;
+            return found;
+        };
+        MainWindow window({proto::Registry::open().value(), program, {}});
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        if (isClosing) {
+            window.close();
+            QVERIFY(press(question(window), "Save"));
+            QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+        } else {
+            action(window, "Save")->trigger();
+        }
+        QVERIFY(until([&] { return !told().isNull(); }));
+        const QPointer<QMessageBox> box = told();
+        QVERIFY(box->text().contains(str("a.hbl")));
+        QVERIFY(press(box, "OK"));
+        QVERIFY(until([&] { return !box; }));
+        if (isClosing)
+            return;
+        QVERIFY(draw(window, 0, 200));
+        action(window, "Save")->trigger();
+        QVERIFY(until([&] { return !window.project(0)->client().hasUnsaved(); }));
+        QTest::qWait(50);
+        QVERIFY(!told());
+    }
+
     // It does not matter which program started the host.
     void stopsTheHostOfAnother() {
         makeFile("a.hbl");

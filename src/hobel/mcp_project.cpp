@@ -192,6 +192,9 @@ void Project::answered(const Outcome& outcome) {
         m_isClosing = true;
         m_closed = std::move(done.call.reply);
         m_closedValue = {{text("closed"), !done.leavesAfter}};
+        const QJsonObject value = std::get<QJsonObject>(outcome).value(u"value").toObject();
+        if (const QJsonValue notes = value.value(u"notes"); notes.isArray())
+            m_closedValue.insert(text("notes"), notes);
         // An owner waits for the host to say that it closes, or to hang up.
         if (done.leavesAfter)
             finish(closedHere());

@@ -1369,6 +1369,10 @@ Only for the client that owns the session. Refused with clients_attached or unsa
 | `disconnect` | integer | at least 1, can be repeated, default  | Numbers of other clients that may be disconnected. |
 | `path` | file |  | With save: the path the project is believed to have, as for project.save. |
 
+| Result | Type | Notes | |
+|---|---|---|---|
+| `notes` | object | can be repeated | What the person should know about the saved file: code and message. With rights_not_kept the system did not let it keep all the access rights of the file that it replaced. Absent if there is nothing. |
+
 ### project.export
 
 Write a sheet as an SVG or DXF file for other programs.
@@ -1534,6 +1538,7 @@ Refused with file_changed if another program changed or removed the file since i
 | Result | Type | Notes | |
 |---|---|---|---|
 | `path` | text | required | The file that was written. |
+| `notes` | object | can be repeated | What the person should know about the saved file: code and message. With rights_not_kept the system did not let it keep all the access rights of the file that it replaced. Absent if there is nothing. |
 
 ### project.save-as
 
@@ -1553,6 +1558,7 @@ The old file stays as it was last saved. Refused with already_exists if there is
 | Result | Type | Notes | |
 |---|---|---|---|
 | `path` | text | required | The file that was written. |
+| `notes` | object | can be repeated | What the person should know about the saved file: code and message. With rights_not_kept the system did not let it keep all the access rights of the file that it replaced. Absent if there is nothing. |
 
 ### project.undo
 

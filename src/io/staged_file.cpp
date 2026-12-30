@@ -99,7 +99,8 @@ void removeLeftOver(const QString& path) {
         if (found.lastModified().secsTo(QDateTime::currentDateTime()) < kSurelyOver)
             continue;
 #endif
-        folder.remove(found.fileName());
+        if (!folder.remove(found.fileName()))
+            (void)removeOwnFile(found.filePath());
     }
 }
 
@@ -133,7 +134,7 @@ private:
         if (!m_isThere)
             return;
         close();
-        (void)removeFile(fileName());
+        (void)removeOwnFile(fileName());
         m_isThere = false;
     }
     bool m_isThere = false;
@@ -226,7 +227,7 @@ std::optional<FileError> StagedFile::begin(const std::function<bool()>& isCancel
     if (!file.begin())
         return writeFailed(file.errorString());
     if (old.exists())
-        takeRights(m_device->destination, file);
+        m_areRightsKept = takeRights(m_device->destination, file);
     m_device->isCancelled = isCancelled;
     m_device->open(QIODevice::WriteOnly | QIODevice::Unbuffered);
     return std::nullopt;
