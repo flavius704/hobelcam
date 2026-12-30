@@ -86,6 +86,11 @@ private slots:
     void nearestOfSeveralLetters();
     void signBeforeAccent_data();
     void signBeforeAccent();
+    void readFromTheRight_data();
+    void readFromTheRight();
+    void signBehindTurnedAccent();
+    void signBehindWideAccent_data();
+    void signBehindWideAccent();
     void copiesOnOnePlace();
     void veryLongText();
     void damagedLists();
@@ -117,6 +122,8 @@ void ReviewAnchors::likeAnotherShaper_data() {
     QTest::newRow("q, dot below, acute") << QStringLiteral("q\u0323\u0301") << -804 << 1638;
     QTest::newRow("a with ogonek, macron") << QStringLiteral("\u0105\u0304") << -395 << 1526;
     QTest::newRow("c, macron, acute") << QStringLiteral("c\u0304\u0301") << -29 << 1638;
+    // Qt lists the accent before the letter here, but behind it in Hebrew.
+    QTest::newRow("x, acute, turned round") << QStringLiteral("\u202Ex\u0301\u202C") << 0 << 1638;
     // By a point on both sides, at the same height.
     QTest::newRow("a with ogonek, acute") << QStringLiteral("\u0105\u0301") << -395 << 1638;
 }
@@ -247,9 +254,75 @@ void ReviewAnchors::signBeforeAccent() {
         isRound ? farthest(text::outlineAlong(onArc(plain)), text::outlineAlong(onArc(parted)))
                 : farthest(text::outlineOf(onLine(plain, spacing)),
                            text::outlineOf(onLine(parted, spacing)));
-    if (isRound || spacing != 0.0)
-        QEXPECT_FAIL("", "The accent is spaced and turned as a letter of its own", Continue);
     QVERIFY2(off < 0.01, qPrintable(QString::number(off)));
+}
+
+// As likeAnotherShaper(), with the bold font. In it the points of Hebrew name points of the
+// outline, so that Qt 6.11 sets them too high.
+void ReviewAnchors::readFromTheRight_data() {
+    QTest::addColumn<QString>("text");
+    QTest::addColumn<int>("low");
+    QTest::addColumn<int>("high");
+    QTest::newRow("alef, dagesh") << QStringLiteral("\u05D0\u05BC") << 0 << 1120;
+    QTest::newRow("bet, holam") << QStringLiteral("\u05D1\u05B9") << 0 << 1478;
+    QTest::newRow("alef, dagesh, patah") << QStringLiteral("\u05D0\u05BC\u05B7") << -350 << 1120;
+    QTest::newRow("alef, a sign that nobody sees, dagesh")
+        << QStringLiteral("\u05D0\u200C\u05BC") << 0 << 1120;
+}
+
+void ReviewAnchors::readFromTheRight() {
+    if (!QFontDatabase::styles(kDejaVu).contains(QStringLiteral("Bold")))
+        QSKIP("DejaVu Sans Bold is not installed");
+    QFETCH(const QString, text);
+    QFETCH(const int, low);
+    QFETCH(const int, high);
+    for (const double spacing : {0.0, 0.3}) {
+        doc::TextShape shape = onLine(text + text, spacing);
+        shape.weight = 700;
+        shape.em = 2048.0;
+        const Heights found = heightsOf(text::outlineOf(shape));
+        QVERIFY2(std::abs(found.low - low) < 1.5 && std::abs(found.high - high) < 1.5,
+                 qPrintable(QStringLiteral("%1 to %2").arg(found.low).arg(found.high)));
+    }
+}
+
+// The letter comes last in this group, and neither end of it is an accent.
+void ReviewAnchors::signBehindTurnedAccent() {
+    if (!QFontDatabase::families().contains(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    doc::TextShape shape = onLine(QStringLiteral("\u202Ex\u0301\u034F"), 0.0);
+    shape.em = 2048.0;
+    const Heights found = heightsOf(text::outlineOf(shape));
+    QEXPECT_FAIL("", "The way from the letter to its accents is guessed wrongly (M1-114)",
+                 Continue);
+    QVERIFY2(std::abs(found.high - 1638) < 1.5, qPrintable(QString::number(found.high)));
+}
+
+// A sign can stand between a letter and an accent with an advance of its own, where the direction
+// of reading changes. That is no reason to refuse the text.
+void ReviewAnchors::signBehindWideAccent_data() {
+    QTest::addColumn<QString>("family");
+    QTest::addColumn<QString>("text");
+    QTest::newRow("Devanagari") << QStringLiteral("Noto Sans Devanagari")
+                                << QStringLiteral("\u0915\u200F\u0902\u200F");
+    QTest::newRow("Khmer") << QStringLiteral("Noto Sans Khmer")
+                           << QStringLiteral("\u1780\u200F\u17C6\u200F");
+}
+
+void ReviewAnchors::signBehindWideAccent() {
+    QFETCH(const QString, family);
+    QFETCH(const QString, text);
+    if (!QFontDatabase::families().contains(family))
+        QSKIP("The font is not installed");
+    doc::TextShape straight = onLine(text, 0.3);
+    straight.family = family;
+    const auto one = text::outlineOf(straight);
+    QVERIFY2(one, one ? "" : qPrintable(one.error().message));
+    doc::CurveTextShape along = onArc(text);
+    along.family = family;
+    along.em = 20.0;
+    const auto other = text::outlineAlong(along);
+    QVERIFY2(other, other ? "" : qPrintable(other.error().message));
 }
 
 // Accents that come again and again, not only one behind the other.

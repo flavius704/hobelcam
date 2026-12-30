@@ -581,6 +581,7 @@ public:
         double left = 0.0;
         double advance = 0.0;
         std::size_t letter = 0;
+        std::size_t letters = 1;  // from that one on, which stay together
         bool isInvisible = false; // and without an advance
     };
     // The letters from left to right, whichever way each is read. Nothing if they do not
@@ -607,13 +608,15 @@ public:
             }
             all.push_back({box.left(), box.width(), i});
         }
+        joinAccented(all);
         std::sort(all.begin(), all.end(), [](const Place& a, const Place& b) {
             return std::pair(a.left, a.advance) < std::pair(b.left, b.advance);
         });
-        // Fonts say nothing finer than one unit.
-        constexpr double kUnit = 1.0;
         double end = 0.0;
         for (const Place& place : all) {
+            // Signs that nobody sees can stand within letters that move as one.
+            if (place.advance == 0.0 && place.left < end)
+                continue;
             if (std::abs(place.left - end) >= kUnit)
                 return std::nullopt;
             end = place.left + place.advance;
@@ -622,9 +625,9 @@ public:
             return std::nullopt;
         for (Place& place : all) {
             const auto characters = letter(place.letter).toUcs4();
-            place.isInvisible =
-                place.advance == 0.0 && std::all_of(characters.begin(), characters.end(),
-                                                    [](char32_t c) { return isInvisible(c); });
+            place.isInvisible = place.letters == 1 && place.advance == 0.0 &&
+                                std::all_of(characters.begin(), characters.end(),
+                                            [](char32_t c) { return isInvisible(c); });
         }
         return all;
     }
@@ -639,6 +642,9 @@ private:
         return isLast ? text + kSoftHyphen : text;
     }
 
+    // Fonts say nothing finer than one unit.
+    static constexpr double kUnit = 1.0;
+
     static constexpr QTextLayout::GlyphRunRetrievalFlags kEverything =
         QTextLayout::RetrieveGlyphIndexes | QTextLayout::RetrieveGlyphPositions |
         QTextLayout::RetrieveStringIndexes;
@@ -646,6 +652,30 @@ private:
     qsizetype sizeOf(std::size_t which) const {
         return (which + 1 < m_starts.size() ? m_starts[which + 1] : m_text.size()) -
                m_starts[which];
+    }
+
+    // Letters that carry each other's accents move as one. Only where the direction changes between
+    // them can others stand in between, and then each moves alone.
+    void joinAccented(std::vector<Place>& all) const {
+        std::vector<Place> joined;
+        for (std::size_t first = 0, end = 0; first < all.size(); first = end) {
+            Place whole = all[first];
+            double sum = 0.0;
+            for (; end < all.size() && m_accented[end] == m_accented[first]; ++end) {
+                const double right =
+                    std::max(whole.left + whole.advance, all[end].left + all[end].advance);
+                whole.left = std::min(whole.left, all[end].left);
+                whole.advance = right - whole.left;
+                sum += all[end].advance;
+            }
+            whole.letters = end - first;
+            if (std::abs(whole.advance - sum) < kUnit)
+                joined.push_back(whole);
+            else
+                joined.insert(joined.end(), all.begin() + static_cast<std::ptrdiff_t>(first),
+                              all.begin() + static_cast<std::ptrdiff_t>(end));
+        }
+        all = std::move(joined);
     }
 
     void findAccented() {
@@ -750,8 +780,12 @@ std::optional<Spread> spread(const Line& line, double gap, const GoesOn& goesOn,
     double shift = 0.0;
     bool isFirst = true;
     for (const Line::Place& place : *places) {
+        const auto setAll = [&](std::vector<double>& values, double value) {
+            std::fill_n(values.begin() + static_cast<std::ptrdiff_t>(place.letter), place.letters,
+                        value);
+        };
         if (withMiddles)
-            result.middles[place.letter] = place.left + shift + place.advance / 2.0;
+            setAll(result.middles, place.left + shift + place.advance / 2.0);
         // One that only says how its neighbours are set gets no gap of its own.
         if (place.isInvisible)
             continue;
@@ -763,7 +797,7 @@ std::optional<Spread> spread(const Line& line, double gap, const GoesOn& goesOn,
             result.right = isFirst ? right : std::max(result.right, right);
         }
         isFirst = false;
-        result.shifts[place.letter] = shift;
+        setAll(result.shifts, shift);
         shift += gap;
     }
     return result;
