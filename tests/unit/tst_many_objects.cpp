@@ -317,7 +317,7 @@ void TestManyObjects::time() {
         timer.start();
         const std::clock_t before = std::clock();
         const auto reply = session.run(str(name), arguments, Author::Cli);
-        const auto busy = qint64(std::clock() - before) * 1000 / CLOCKS_PER_SEC;
+        const auto busy = qint64(std::clock() - before) * 1000 / qint64(CLOCKS_PER_SEC);
         const qint64 taken = timer.elapsed();
         if (!reply) {
             QTest::qFail(qPrintable(reply.error().message), __FILE__, __LINE__);
