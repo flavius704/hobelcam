@@ -294,7 +294,8 @@ private slots:
             silent.back()->connectToServer(windowAddress());
             QVERIFY(silent.back()->waitForConnected(5000));
             silent.back()->write(QByteArray("\x10\x00", 2));
-            QCoreApplication::processEvents();
+            // Windows has few places for those who wait, and this thread makes the new ones.
+            QTRY_VERIFY(silent.back()->bytesAvailable() > 0);
         }
         auto start = std::async(std::launch::async, [registry = registry()] {
             return FileInbox::pass(registry, {QStringLiteral("/a.hbl")}, 5s);
