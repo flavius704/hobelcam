@@ -390,6 +390,10 @@ private:
         addCounterClockwise(m_pieces, piece.close());
         m_places.resize(m_pieces.size(), m_place);
     }
+    void addRoundPiece(Vec2 centre, double radius) {
+        addDisc(m_pieces, centre, radius);
+        m_places.resize(m_pieces.size(), m_place);
+    }
 
     // Without hooks.
     Ends endsOf(const Segment& edge) const {
@@ -467,7 +471,7 @@ private:
         if (m_isLine)
             pieces = withoutHooks(pieces);
         if (pieces.empty()) { // back to its start, and hardly away from it
-            addDisc(m_pieces, m_edges[first].start(), tightDisc(back));
+            addRoundPiece(m_edges[first].start(), tightDisc(back));
             return {m_edges[first].startDirection(), m_edges[last].endDirection()};
         }
         // A round cutter leaves what it would along the arcs themselves. Other corners show the
@@ -496,7 +500,7 @@ private:
                 for (const Vec2 at : {piece.start(), piece.end()}) {
                     if (lastTight && geom::distance(*lastTight, at) <= skipped)
                         continue;
-                    addDisc(m_pieces, at, disc);
+                    addRoundPiece(at, disc);
                     lastTight = at;
                 }
             }
@@ -727,7 +731,7 @@ private:
             // It could as well be half a turn to the other side: at a thin tip the directions are
             // not exact enough to tell.
             if (!m_isLine && angle < -kNearlyBack)
-                addDisc(m_pieces, at, m_distance);
+                addRoundPiece(at, m_distance);
             return;
         }
         addArcAround(at, from, to, angle);

@@ -414,6 +414,21 @@ private slots:
         checkSamples(given, distance, *result, grownBox(given, 4.0));
     }
 
+    // Moved inwards, its curve leaves nothing but discs. The program once crashed there.
+    void speckInwards() {
+        const Contour speck = *ContourBuilder({0, 0})
+                                   .lineTo({58e-6, -52e-6})
+                                   .cubicTo({106e-6, -30e-6}, {72e-6, -18e-6}, {58e-6, -54e-6})
+                                   .close();
+        for (const double distance : {-0.25, -3.0})
+            for (const OffsetCorners corners :
+                 {OffsetCorners::Round, OffsetCorners::Sharp, OffsetCorners::Bevel}) {
+                const auto result = offset({{speck}}, distance, corners);
+                QVERIFY(result);
+                QVERIFY(result->empty());
+            }
+    }
+
     void roundedRectangle() {
         const double t = std::tan(pi / 8.0);
         const Contour rounded = *ContourBuilder({1, 0})
