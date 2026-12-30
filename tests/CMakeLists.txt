@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: EUPL-1.2
 # The source rules are about QtWidgets too, and take the names of its headers from there.
 if(HOBEL_QT6)
-  find_path(HOBEL_WIDGET_HEADERS NAMES QLabel HINTS ${Qt6Core_INCLUDE_DIRS}
-    PATH_SUFFIXES QtWidgets ../QtWidgets REQUIRED)
+  find_path(HOBEL_WIDGET_HEADERS NAMES QLabel HINTS ${Qt6Widgets_INCLUDE_DIRS} REQUIRED
+    NO_DEFAULT_PATH)
   add_test(NAME source_rules
     COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
       -DWIDGET_HEADERS=${HOBEL_WIDGET_HEADERS} -P ${CMAKE_CURRENT_SOURCE_DIR}/source_rules.cmake)
@@ -443,9 +443,9 @@ if(NOT WIN32) # there it would find no fonts
   set_tests_properties(review_letters review_text PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
-# A file that is in no test checks nothing, and nobody notices. Some are only built where there are
-# signals, others only with the window or the MCP server, so this is only looked at where all are there.
-if(UNIX AND HOBEL_QT6 AND HOBEL_MCP)
+# A file that is in no test checks nothing, and nobody notices. Some are only built on Linux, others only
+# with the window or the MCP server, so this is only looked at where all are there.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND HOBEL_QT6 AND HOBEL_MCP)
   get_property(targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
   set(tested)
   get_property(tests DIRECTORY PROPERTY TESTS)
