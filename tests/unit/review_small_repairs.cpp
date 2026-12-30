@@ -18,6 +18,8 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -358,6 +360,66 @@ private slots:
         const QString result = look(project(), proto::Mode::Open);
         QCOMPARE(result, u"host_silent The project was started, but does not answer."_s);
         QCOMPARE(m_hint, u"Try again."_s); // and not to stop a process that is gone
+    }
+
+    // The same in the other ways to start, of which none has a process to stop either.
+    void ownIsSilentInEveryMode_data() {
+        QTest::addColumn<int>("mode");
+        QTest::newRow("new") << int(proto::Mode::New);
+        QTest::newRow("recover") << int(proto::Mode::Recover);
+    }
+    void ownIsSilentInEveryMode() {
+        QFETCH(const int, mode);
+        if (mode != int(proto::Mode::New))
+            QVERIFY(put(path(u"job.hbl"_s), {}));
+        qputenv("HOBEL_STUB_FAULT", "silent");
+        QCOMPARE(look(project(), proto::Mode(mode)),
+                 u"host_silent The project was started, but does not answer."_s);
+        QCOMPARE(m_hint, u"Try again."_s);
+    }
+
+    // Somebody else's host is silent. It stays, so its number has to be told: with nothing started
+    // here, and with an own host that is still starting.
+    void otherIsSilent_data() {
+        QTest::addColumn<bool>("hasOwn");
+        QTest::newRow("alone") << false;
+        QTest::newRow("beside an own one") << true;
+    }
+    void otherIsSilent() {
+        QFETCH(const bool, hasOwn);
+        QVERIFY(put(path(u"job.hbl"_s), {}));
+        const QString name = project().toPass();
+        QProcess other;
+        const auto startOther = [&] {
+            auto surroundings = QProcessEnvironment::systemEnvironment();
+            surroundings.insert(u"HOBEL_STUB_FAULT"_s, u"silent"_s);
+            other.setProcessEnvironment(surroundings);
+            other.start(QStringLiteral(HOBEL_STUB_HOST),
+                        {u"host"_s, u"--path"_s, name, u"--mode"_s, u"open"_s, u"--starter"_s,
+                         proto::randomId()});
+        };
+        if (!hasOwn) {
+            startOther();
+            QTRY_VERIFY_WITH_TIMEOUT(registry().find(project()).value().has_value(), 15000);
+        }
+        qputenv("HOBEL_STUB_FAULT", "slow");
+        QTimer watch; // the other one comes when the own one runs already
+        connect(&watch, &QTimer::timeout, &watch, [&] {
+            if (starts() == 1 && other.state() == QProcess::NotRunning)
+                startOther();
+        });
+        if (hasOwn)
+            watch.start(10ms);
+        const QString result = look(project(), proto::Mode::Open, {}, {.total = 6000ms});
+        watch.stop();
+        const auto number = other.processId();
+        const bool isLeft = other.state() == QProcess::Running;
+        other.kill();
+        QVERIFY(other.waitForFinished(10000));
+        QCOMPARE(result, u"host_silent The project is open, but its host does not answer."_s);
+        QVERIFY(isLeft);
+        QCOMPARE(m_hint, u"Wait, or stop the process \"hobel\" with the number %1."_s.arg(number));
+        QCOMPARE(starts(), hasOwn ? 2 : 1);
     }
 
     // ---- M1-101
