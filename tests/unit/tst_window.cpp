@@ -7540,6 +7540,42 @@ private slots:
         }));
     }
 
+    // Words that nobody has applied, and then the text is no longer selected or the strip is left.
+    // Kept, or at least named in a message.
+    void wordsAreNotLostWithTheSelection_data() {
+        QTest::addColumn<QString>("way");
+        QTest::newRow("another program") << str("other");
+        QTest::newRow("Escape") << str("escape");
+        QTest::newRow("a click beside it") << str("click");
+    }
+    void wordsAreNotLostWithTheSelection() {
+        QFETCH(const QString, way);
+        Workshop shop(0);
+        ShapePanel* strip = nullptr;
+        beginWithAText(shop, strip);
+        QVERIFY(strip && strip->shape());
+        auto* words = strip->findChild<QPlainTextEdit*>();
+        words->selectAll();
+        QTest::keyClicks(words, str("Long words"));
+        QCOMPARE(words->toPlainText(), str("Long words"));
+        if (way == str("other"))
+            shop.agent->command("selection.set", {{str("ids"), QJsonArray{}}});
+        else if (way == str("escape"))
+            QTest::keyClick(words, Qt::Key_Escape);
+        else
+            shop.click({500, 20});
+        QTest::qWait(500);
+        shop.agent->pump();
+        action(shop.window, "Select All")->trigger();
+        if (way == str("escape"))
+            action(shop.window, "Change Shape")->trigger();
+        QTest::qWait(500);
+        strip = shop.window.project(0)->findChild<ShapePanel*>();
+        QVERIFY(strip && strip->shape());
+        QVERIFY(!shop.messages.isEmpty() ||
+                strip->findChild<QPlainTextEdit*>()->toPlainText() == str("Long words"));
+    }
+
     // By the keyboard and the button in the window, which leaves the keyboard in the box.
     void typedFontTriedAgainInTheWindow() {
         const QString alias = str("Sans Serif");
