@@ -6939,6 +6939,127 @@ private slots:
         QSettings().remove(str("draw"));
     }
 
+    // Somebody else changes one part of a text while the person changes another one. That is
+    // refused, and the next try must not write the old value of the first part.
+    void secondTryLeavesTheRestAlone_data() {
+        QTest::addColumn<QString>("mine");
+        QTest::addColumn<QString>("part");
+        QTest::addColumn<QString>("value");
+        for (const char* mine : {"text", "size"})
+            for (const auto& [part, value] :
+                 {std::pair("text", "Ab"), std::pair("align", "right"),
+                  std::pair("family", "DejaVu Serif"), std::pair("side", "right")})
+                if (str(mine) != str(part))
+                    QTest::addRow("%s, then %s", mine, part)
+                        << str(mine) << str(part) << str(value);
+        QTest::addRow("align, then text") << str("align") << str("text") << str("Ab");
+    }
+    void secondTryLeavesTheRestAlone() {
+        QFETCH(const QString, mine);
+        QFETCH(const QString, part);
+        QFETCH(const QString, value);
+        if (!QFontDatabase::families().contains(str("DejaVu Serif")) ||
+            !QFontDatabase::families().contains(str("DejaVu Sans")))
+            QSKIP("needs these fonts");
+        const bool isAlong = part == str("side");
+        const QJsonObject before{{str("family"), str("DejaVu Sans")}};
+        QJsonObject after = before;
+        after.insert(part, value);
+        ShapePanel strip;
+        strip.take(textWith("v1", before, isAlong), {});
+        QVERIFY(strip.shape());
+        if (mine == str("text")) {
+            strip.findChild<QPlainTextEdit*>()->setPlainText(str("Il"));
+        } else if (mine == str("align")) {
+            auto* align = strip.findChild<QComboBox*>(str("align"));
+            align->setCurrentIndex(1);
+            emit align->activated(1);
+        } else {
+            auto* size = strip.findChild<QLineEdit*>(str("size"));
+            size->selectAll();
+            size->insert(str("30"));
+        }
+        strip.take(textWith("v1", after, isAlong), {});
+        const auto call = strip.call();
+        QVERIFY(call);
+        QCOMPARE(call->args.size(), 1);
+        strip.follow(*call);
+        strip.takeBack();
+        QVERIFY(strip.call());
+        QCOMPARE(strip.call()->args, call->args);
+    }
+
+    // The font of the text goes missing while the words wait. Then the change needs another font,
+    // and the strip says so.
+    void fontGoesMissingWhileWordsWait() {
+        if (!QFontDatabase::families().contains(str("DejaVu Sans")))
+            QSKIP("needs this font");
+        ShapePanel strip;
+        strip.take(textWith("v1", {{str("family"), str("DejaVu Sans")}}), {});
+        strip.findChild<QPlainTextEdit*>()->setPlainText(str("Il"));
+        strip.take(textWith("v1", {}), {});
+        QVERIFY(strip.call());
+        QVERIFY(strip.call()->args.contains(str("family")));
+        QVERIFY(strip.findChild<QLabel*>(str("hint"))->text().contains(str("not installed")));
+    }
+
+    // The same in the window: a font that the commands refuse, and then one that they take. The
+    // words that somebody else wrote meanwhile stay.
+    void wordsOfSomebodyElseStayAfterARefusal() {
+        const QString alias = str("Sans Serif");
+        const QString good = str("DejaVu Serif");
+        const QStringList all = QFontDatabase::families();
+        if (!all.contains(alias) || QFontInfo(QFont(alias)).family() == alias ||
+            !all.contains(good) || !all.contains(str("DejaVu Sans")))
+            QSKIP("needs these fonts and a name that only stands for one");
+        doc::TextShape shape;
+        shape.text = str("Hl");
+        shape.family = str("DejaVu Sans");
+        shape.em = 20.0;
+        makeFileOf("words.hbl", shape);
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("words.hbl"));
+        QVERIFY(shows(window, 0));
+        QStringList messages;
+        connect(window.project(0), &ProjectTab::said, &window,
+                [&](const QString& message) { messages << message; });
+        auto& client = const_cast<ProjectClient&>(window.project(0)->client());
+        ShapePanel* strip = stripFor(window);
+        QVERIFY(strip && strip->shape());
+        auto* fonts = strip->findChild<QFontComboBox*>();
+        auto* apply = strip->findChild<QPushButton*>(str("apply"));
+        const auto choose = [&](const QString& family) {
+            fonts->setCurrentIndex(fonts->findText(family));
+            emit fonts->activated(fonts->currentIndex());
+        };
+        const auto has = [&](const char* text, const QString& family) {
+            return until([&] {
+                const auto& now = strip->shape();
+                return now && now->lettering()->text == str(text) &&
+                       now->lettering()->family == family;
+            });
+        };
+        choose(alias);
+        QCOMPARE(run(client, "shape.text",
+                     {{str("object"), strip->shape()->id()}, {str("text"), str("Ab")}}),
+                 QString());
+        QVERIFY(has("Ab", str("DejaVu Sans")));
+        QTest::mouseClick(apply, Qt::LeftButton);
+        QVERIFY(until([&] { return messages.size() == 1; }));
+        choose(good);
+        QVERIFY(until([&] { return apply->isEnabled(); }));
+        QVERIFY(until([&] {
+            messages.clear();
+            QTest::mouseClick(apply, Qt::LeftButton);
+            QTest::qWait(200);
+            return messages.isEmpty();
+        }));
+        QTest::qWait(500);
+        QCOMPARE(strip->shape()->lettering()->family, good);
+        QCOMPARE(strip->shape()->lettering()->text, str("Ab"));
+    }
+
     // By the keyboard and the button in the window, which leaves the keyboard in the box.
     void typedFontTriedAgainInTheWindow() {
         const QString alias = str("Sans Serif");
