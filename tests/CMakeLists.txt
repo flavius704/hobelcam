@@ -88,8 +88,9 @@ hobel_test(tst_chop_commands SOURCES unit/tst_chop_commands.cpp unit/doc_samples
     DEPENDS hobel_doc)
 hobel_test(tst_leftover_commands SOURCES unit/tst_leftover_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+# Each function by itself: with the sanitizers one alone can take over 200 s.
 hobel_test(review_chop SOURCES unit/review_chop.cpp unit/doc_samples.h
-    DEPENDS hobel_doc PARTS 17)
+    DEPENDS hobel_doc PARTS 43)
 hobel_test(review_leftover SOURCES unit/review_leftover.cpp unit/doc_samples.h
     DEPENDS hobel_doc PARTS 3)
 hobel_test(tst_shape_commands SOURCES unit/tst_shape_commands.cpp unit/doc_samples.h

@@ -448,20 +448,30 @@ private slots:
     void coveredSheetByCommand();
     void gapsAtTheEdges_data();
     void gapsAtTheEdges();
+    void gapsAtTheEdgesToo_data();
+    void gapsAtTheEdgesToo();
     void roundPartsAtTheEdges_data();
     void roundPartsAtTheEdges();
     void smallPartsAtTheEdges_data();
     void smallPartsAtTheEdges();
     void smallPartsAtTheEdgesToo_data();
     void smallPartsAtTheEdgesToo();
-    void oneGapInARowBelow_data();
-    void oneGapInARowBelow();
-    void oneGapInARowToTheRight_data();
-    void oneGapInARowToTheRight();
-    void oneGapInARowAbove_data();
-    void oneGapInARowAbove();
-    void oneGapInARowToTheLeft_data();
-    void oneGapInARowToTheLeft();
+    void oneGapInARow1_data();
+    void oneGapInARow1();
+    void oneGapInARow2_data();
+    void oneGapInARow2();
+    void oneGapInARow3_data();
+    void oneGapInARow3();
+    void oneGapInARow4_data();
+    void oneGapInARow4();
+    void oneGapInARow5_data();
+    void oneGapInARow5();
+    void oneGapInARow6_data();
+    void oneGapInARow6();
+    void oneGapInARow7_data();
+    void oneGapInARow7();
+    void oneGapInARow8_data();
+    void oneGapInARow8();
     void alongALargeDiscToAWall();
     void specksAcrossTheEdge_data();
     void specksAcrossTheEdge();
@@ -475,6 +485,7 @@ private slots:
 private:
     static void clearanceKept();
     static void nothingChanged();
+    static void gapsKept();
     static void smallPartsKept();
     static void gapIsFound();
 };
@@ -1239,10 +1250,23 @@ void judged(const std::vector<Contour>& drawn, const Bounds& area, const Chops& 
 // Rows of parts along the edges and around the corners of a small sheet: over the edge, just
 // inside and just outside, of very different sizes, with gaps of about twice the clearance.
 void ReviewChop::gapsAtTheEdges_data() {
-    seeds(40);
+    seeds(20);
 }
 
 void ReviewChop::gapsAtTheEdges() {
+    gapsKept();
+}
+
+// In two halves, for the time with the sanitizers.
+void ReviewChop::gapsAtTheEdgesToo_data() {
+    seeds(20, 1);
+}
+
+void ReviewChop::gapsAtTheEdgesToo() {
+    gapsKept();
+}
+
+void ReviewChop::gapsKept() {
     QFETCH(int, seed);
     Random random(unsigned(seed) * 4801u + 11u);
     const Bounds area{{0, 0}, {pick(random, 200, 500), pick(random, 150, 400)}};
@@ -1343,51 +1367,90 @@ void ReviewChop::smallPartsKept() {
 
 namespace {
 
-// In quarter turns from the lower edge on.
-void gapsInRows(unsigned side) {
+// Every eighth, as all of them together take too long with the sanitizers. The sides, in quarter
+// turns from the lower edge on, need very different times, so each part gets something of all.
+void gapsInRows(int part) {
     QTest::addColumn<unsigned>("side");
     QTest::addColumn<double>("depth"); // of the row, in clearances
     QTest::addColumn<double>("size");
     QTest::addColumn<double>("room"); // from the middle of the gap, more or less than the clearance
+    int row = 0;
     for (const double depth : {0.02, 0.3, 0.6, 0.9, 0.98})
         for (const double size : {0.004, 0.1, 0.4})
             for (const double room : {-0.1, -0.01, -0.001, 0.001, 0.01, 0.1, 0.25})
-                QTest::addRow("depth %g, size %g, room %g", depth, size, room)
-                    << side << depth << size << room;
+                for (const unsigned side : {0U, 1U, 2U, 3U}) {
+                    // One further after each eight, or a part would only get one of the sides.
+                    if ((row + row / 8) % 8 == part - 1)
+                        QTest::addRow("side %u, depth %g, size %g, room %g", side, depth, size,
+                                      room)
+                            << side << depth << size << room;
+                    ++row;
+                }
 }
 
 } // namespace
 
-// One edge at a time: all four together took over 360 s with the sanitizers.
-void ReviewChop::oneGapInARowBelow_data() {
-    gapsInRows(0);
-}
-
-void ReviewChop::oneGapInARowBelow() {
-    gapIsFound();
-}
-
-void ReviewChop::oneGapInARowToTheRight_data() {
+void ReviewChop::oneGapInARow1_data() {
     gapsInRows(1);
 }
 
-void ReviewChop::oneGapInARowToTheRight() {
+void ReviewChop::oneGapInARow1() {
     gapIsFound();
 }
 
-void ReviewChop::oneGapInARowAbove_data() {
+void ReviewChop::oneGapInARow2_data() {
     gapsInRows(2);
 }
 
-void ReviewChop::oneGapInARowAbove() {
+void ReviewChop::oneGapInARow2() {
     gapIsFound();
 }
 
-void ReviewChop::oneGapInARowToTheLeft_data() {
+void ReviewChop::oneGapInARow3_data() {
     gapsInRows(3);
 }
 
-void ReviewChop::oneGapInARowToTheLeft() {
+void ReviewChop::oneGapInARow3() {
+    gapIsFound();
+}
+
+void ReviewChop::oneGapInARow4_data() {
+    gapsInRows(4);
+}
+
+void ReviewChop::oneGapInARow4() {
+    gapIsFound();
+}
+
+void ReviewChop::oneGapInARow5_data() {
+    gapsInRows(5);
+}
+
+void ReviewChop::oneGapInARow5() {
+    gapIsFound();
+}
+
+void ReviewChop::oneGapInARow6_data() {
+    gapsInRows(6);
+}
+
+void ReviewChop::oneGapInARow6() {
+    gapIsFound();
+}
+
+void ReviewChop::oneGapInARow7_data() {
+    gapsInRows(7);
+}
+
+void ReviewChop::oneGapInARow7() {
+    gapIsFound();
+}
+
+void ReviewChop::oneGapInARow8_data() {
+    gapsInRows(8);
+}
+
+void ReviewChop::oneGapInARow8() {
     gapIsFound();
 }
 
