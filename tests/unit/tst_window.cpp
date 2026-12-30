@@ -901,6 +901,17 @@ class WindowTest : public QObject {
         }
     };
 
+    static void waysAndWords() {
+        QTest::addColumn<QString>("way");
+        QTest::addColumn<QString>("since");
+        for (const char* way :
+             {"stays", "tool", "Escape", "Select", "text tool", "other", "other tool",
+              "other Escape", "tool strip", "other tool strip", "Escape strip Escape"})
+            for (const char* since : {"-", "", " ", "\n ", "Il and more", "Foo", "Hl"})
+                QTest::addRow("%s, \"%s\"", way, *since == '\n' ? "line" : since)
+                    << str(way) << str(since);
+    }
+
     // The strip with the numbers of one shape.
     struct ShapeStrip {
         Workshop& shop;
@@ -8208,13 +8219,13 @@ private slots:
     // Texts with typing, changes by others, selections, answers that come late, and a strip that is
     // closed and opened again, by Escape or by another tool. What the person has typed is there or
     // was given away as words, once, and what they gave up stays given up.
-    void typingOutlastsTheStrip_data() {
-        QTest::addColumn<quint32>("first");
-        for (const quint32 first : {1U, 101U, 201U, 301U, 401U})
-            QTest::addRow("from %u", first) << first; // together they take too long for one
-    }
-    void typingOutlastsTheStrip() {
-        QFETCH(const quint32, first);
+    // In five, as together they take too long for one part of the tests.
+    void typingOutlastsTheStrip1() { typingOutlastsTheStrip(1); }
+    void typingOutlastsTheStrip2() { typingOutlastsTheStrip(101); }
+    void typingOutlastsTheStrip3() { typingOutlastsTheStrip(201); }
+    void typingOutlastsTheStrip4() { typingOutlastsTheStrip(301); }
+    void typingOutlastsTheStrip5() { typingOutlastsTheStrip(401); }
+    void typingOutlastsTheStrip(quint32 first) {
         const QStringList fonts{str("DejaVu Sans"), str("DejaVu Serif"), str("DejaVu Sans Mono")};
         for (const QString& each : fonts)
             if (!QFontDatabase::families().contains(each))
@@ -8952,23 +8963,13 @@ private slots:
     }
 
     // The host is held, so the answer comes after all that the person did meanwhile.
-    void sentWordsInEachOrder_data() {
-        QTest::addColumn<QString>("way");
-        QTest::addColumn<QString>("since");
-        QTest::addColumn<bool>("isKilled");
-        for (const bool isKilled : {false, true})
-            for (const char* way :
-                 {"stays", "tool", "Escape", "Select", "text tool", "other", "other tool",
-                  "other Escape", "tool strip", "other tool strip", "Escape strip Escape"})
-                for (const char* since : {"-", "", " ", "\n ", "Il and more", "Foo", "Hl"})
-                    QTest::addRow("%s, \"%s\", %s", way, *since == '\n' ? "line" : since,
-                                  isKilled ? "killed" : "refused")
-                        << str(way) << str(since) << isKilled;
-    }
-    void sentWordsInEachOrder() {
+    void refusedWordsInEachOrder_data() { waysAndWords(); }
+    void refusedWordsInEachOrder() { sentWordsInEachOrder(false); }
+    void wordsOfAKilledHostInEachOrder_data() { waysAndWords(); }
+    void wordsOfAKilledHostInEachOrder() { sentWordsInEachOrder(true); }
+    void sentWordsInEachOrder(bool isKilled) {
         QFETCH(const QString, way);
         QFETCH(const QString, since);
-        QFETCH(const bool, isKilled);
         Workshop shop(1);
         const ShapeStrip strip{shop};
         QVERIFY(shop.isDoneUnseen("draw.text", {{str("on"), str("l1")},
@@ -20679,20 +20680,19 @@ private slots:
 
     // ---- Review of M5-32
 
-    // What was typed and taken back is as if it had never been typed, for the mouse too.
-    void undoneNumbersAreTheMousesAgain_data() {
+private:
+    void numbersToUndo(const char* what) {
         QTest::addColumn<QString>("tool");
         QTest::addColumn<int>("clicks");
         QTest::addColumn<QPointF>("first");
         QTest::addColumn<int>("field");
         QTest::addColumn<QString>("what");
-        const auto rows = [](const char* tool, int clicks, QPointF first, const char* way,
-                             const QStringList& fields) {
+        const auto rows = [what](const char* tool, int clicks, QPointF first, const char* way,
+                                 const QStringList& fields) {
             for (qsizetype i = 0; i < fields.size(); ++i)
-                for (const char* what : {"42", "-", ""})
-                    QTest::addRow("%s, %d clicks, %s, %s '%s'", tool, clicks, way,
-                                  qPrintable(fields[i]), what)
-                        << str(tool) << clicks << first << int(i) << str(what);
+                QTest::addRow("%s, %d clicks, %s, %s '%s'", tool, clicks, way,
+                              qPrintable(fields[i]), what)
+                    << str(tool) << clicks << first << int(i) << str(what);
         };
         const QPointF low(200, 100);
         const QPointF high(400, 300);
@@ -20717,7 +20717,7 @@ private slots:
             rows(tool, 1, low, "up", {str("x"), str("y"), str("length"), str("angle")});
         }
     }
-    void undoneNumbersAreTheMousesAgain() {
+    void undoneIsTheMousesAgain() {
         QFETCH(QString, tool);
         QFETCH(int, clicks);
         QFETCH(QPointF, first);
@@ -20778,6 +20778,15 @@ private slots:
                                      .arg(is[i], 0, 'g', 12)
                                      .arg(wanted[i], 0, 'g', 12)));
     }
+
+private slots:
+    // What was typed and taken back is as if it had never been typed, for the mouse too.
+    void undoneNumbersAreTheMousesAgain_data() { numbersToUndo("42"); }
+    void undoneNumbersAreTheMousesAgain() { undoneIsTheMousesAgain(); }
+    void undoneSignsAreTheMousesAgain_data() { numbersToUndo("-"); }
+    void undoneSignsAreTheMousesAgain() { undoneIsTheMousesAgain(); }
+    void undoneNothingIsTheMousesAgain_data() { numbersToUndo(""); }
+    void undoneNothingIsTheMousesAgain() { undoneIsTheMousesAgain(); }
 
     // Half of the end of an arc was typed, and the other half begun and taken back. The end is not
     // chosen by that.
