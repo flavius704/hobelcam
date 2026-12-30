@@ -114,6 +114,51 @@ private slots:
 #endif
     }
 
+    // The names with a colon above are refused as well where nobody knows them. Here the disk or
+    // the server is asked first, and what it does not know is said, for the list of the Windows
+    // job.
+    void anotherNameOfAJunction_data() {
+        QTest::addColumn<bool>("isOnTheNetwork");
+        QTest::addColumn<QString>("name");
+        for (const bool isOnTheNetwork : {false, true})
+            for (const char* name :
+                 {"out::$INDEX_ALLOCATION", "OUT::$index_allocation", "out:$I30:$INDEX_ALLOCATION"})
+                QTest::addRow("%s %s", isOnTheNetwork ? "network" : "disk", name)
+                    << isOnTheNetwork << QString::fromLatin1(name);
+    }
+    void anotherNameOfAJunction() {
+#ifndef Q_OS_WIN
+        QSKIP("Only Windows has junctions.");
+#else
+        QFETCH(const bool, isOnTheNetwork);
+        QFETCH(const QString, name);
+        const QString here = QDir(m_dir->path()).absolutePath();
+        QCOMPARE(here.at(1), u':');
+        const QString top =
+            isOnTheNetwork ? QStringLiteral("//localhost/%1$").arg(here.front()) + here.sliced(2)
+                           : here;
+        const QString root = top + QStringLiteral("/root");
+        if (!QFileInfo(root).isDir())
+            QSKIP("This user does not reach the own disk over the network.");
+        QVERIFY(makeJunction(file("wide"), file("root/out")));
+        const auto away = qScopeGuard([&] { (void)QDir().rmdir(file("root/out")); });
+        if (!QFileInfo(root + u'/' + name + QStringLiteral("/there")).exists())
+            QSKIP("This name of a folder is not known there.");
+
+        const auto roots = hobel::mcp::Roots::of({root});
+        QVERIFY(roots);
+        for (const char* rest : {"/there", "/a.svg", "/new/a.svg"}) {
+            const auto got = roots.value().inside(name + QString::fromLatin1(rest));
+            QVERIFY2(!got, qPrintable(got ? got.value() : QString()));
+        }
+        // As the folder of the agent it is the real one or none.
+        const auto wide = hobel::mcp::Roots::of({root + u'/' + name});
+        if (wide)
+            QVERIFY2(wide.value().folders()[0].endsWith(QStringLiteral("/wide")),
+                     qPrintable(wide.value().folders()[0]));
+#endif
+    }
+
     // Other spellings of places outside. Only asked for, nothing is written there.
     void noWayOut_data() {
         QTest::addColumn<QString>("path"); // %1 is the folder above both, %2 its short name
