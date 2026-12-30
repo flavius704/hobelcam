@@ -124,6 +124,7 @@ class ReviewSmallRepairs : public QObject {
         return proto::Registry::open(path(u"registry"_s), proto::socketRules()).value();
     }
     // "code message" of the failure, or "found".
+    mutable QString m_hint; // of the last refusal
     QString look(const ProjectPath& project, proto::Mode mode,
                  const std::function<void()>& later = {},
                  proto::FindTimes times = {.total = 2000ms}) const {
@@ -131,8 +132,10 @@ class ReviewSmallRepairs : public QObject {
                           QStringLiteral(HOBEL_STUB_HOST), times);
         QString result;
         connect(&finder, &HostFinder::found, &finder, [&] { result = u"found"_s; });
-        connect(&finder, &HostFinder::failed, &finder,
-                [&](const Error& error) { result = error.code + u' ' + error.message; });
+        connect(&finder, &HostFinder::failed, &finder, [&](const Error& error) {
+            result = error.code + u' ' + error.message;
+            m_hint = error.hint;
+        });
         finder.start();
         if (later)
             QTimer::singleShot(700ms, &finder, later);
@@ -353,8 +356,8 @@ private slots:
         QVERIFY(put(path(u"job.hbl"_s), {}));
         qputenv("HOBEL_STUB_FAULT", "silent");
         const QString result = look(project(), proto::Mode::Open);
-        qInfo().noquote() << result;
-        QVERIFY(!result.contains(u"Another program"));
+        QCOMPARE(result, u"host_silent The project was started, but does not answer."_s);
+        QCOMPARE(m_hint, u"Try again."_s); // and not to stop a process that is gone
     }
 
     // ---- M1-101

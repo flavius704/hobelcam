@@ -37,6 +37,19 @@ doc::Error tooSlow() {
             {}};
 }
 
+// One that this program has started itself is ended with the search, so there is none to stop.
+doc::Error silent(std::int64_t process, bool isStartedHere) {
+    if (isStartedHere)
+        return {QStringLiteral("host_silent"),
+                translated("The project was started, but does not answer."),
+                translated("Try again."),
+                {}};
+    return {QStringLiteral("host_silent"),
+            translated("The project is open, but its host does not answer."),
+            translated("Wait, or stop the process \"hobel\" with the number %1.").arg(process),
+            {}};
+}
+
 doc::Error alreadyOpen(const ProjectPath& path) {
     return {QStringLiteral("already_exists"),
             translated("\"%1\" exists or is being created by another program.").arg(path.toPass()),
@@ -165,11 +178,7 @@ void HostFinder::timeIsUp() {
 void HostFinder::attempt() {
     if (m_deadline.hasExpired()) {
         if (m_silent)
-            fail({QStringLiteral("host_silent"),
-                  translated("The project is open, but its host does not answer."),
-                  translated("Wait, or stop the process \"hobel\" with the number %1.")
-                      .arg(m_silent->pid),
-                  {}});
+            fail(silent(m_silent->pid, m_candidate && m_candidate->processId() == m_silent->pid));
         else
             fail(m_candidate && !m_hasOthers ? tooSlow() : busy());
         return;
