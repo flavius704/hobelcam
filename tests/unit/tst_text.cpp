@@ -216,6 +216,8 @@ private slots:
     void sameLetterOnOnePlace();
     void refusesTooManyCrossings();
     void findsEveryName();
+    void findsNamesNextToAnotherWeight();
+    void forgetsNamesOfRemovedFonts();
     void refusesTooManyPoints();
     void refusesTooManyPointsInLines();
     void refusesThemBeforeCutting();
@@ -1059,6 +1061,65 @@ void TestText::findsEveryName() {
     }
     QCOMPARE(squares(QStringLiteral("Hobel Probe"), ""), QStringLiteral("font_not_found family"));
     QVERIFY(text::installedFont({QStringLiteral("Hobel Probe"), {}}, 400, false).family.isEmpty());
+}
+
+// "A" in this font, as the number of its squares, or why there is none.
+static QString squaresIn(const QString& family, const QString& style = {}) {
+    doc::TextShape shape = shapeOf(family, QStringLiteral("A"));
+    shape.style = style;
+    const auto letters = text::outlineOf(shape);
+    return letters ? QString::number(letters.value().size())
+                   : letters.error().code + u' ' + letters.error().argument;
+}
+
+// A weight of its own often has two families: one for older programs, and that of the others. The
+// second one is then a name of two families in the list, and still means the one.
+void TestText::findsNamesNextToAnotherWeight() {
+    const auto add = [](const std::vector<test::MadeFont::Name>& names, int squares, bool isBold) {
+        return QFontDatabase::addApplicationFontFromData(
+                   test::MadeFont::ofSquares(names, squares, isBold)) >= 0;
+    };
+    QVERIFY(add({{0x407, 1, QStringLiteral("Hobel Nachbar")},
+                 {0x407, 2, QStringLiteral("Standard")},
+                 {0x409, 1, QStringLiteral("Hobel Next")},
+                 {0x409, 2, QStringLiteral("Regular")}},
+                1, false));
+    QCOMPARE(squaresIn(QStringLiteral("Hobel Nachbar")), QStringLiteral("1"));
+    QVERIFY(add({{0x407, 1, QStringLiteral("Hobel Nachbar Schwer")},
+                 {0x407, 2, QStringLiteral("Standard")},
+                 {0x407, 16, QStringLiteral("Hobel Nachbar")},
+                 {0x407, 17, QStringLiteral("Schwer")},
+                 {0x409, 1, QStringLiteral("Hobel Next Heavy")},
+                 {0x409, 2, QStringLiteral("Regular")},
+                 {0x409, 16, QStringLiteral("Hobel Next")},
+                 {0x409, 17, QStringLiteral("Heavy")}},
+                2, true));
+    QCOMPARE(squaresIn(QStringLiteral("Hobel Nachbar")), QStringLiteral("1"));
+    QCOMPARE(squaresIn(QStringLiteral("Hobel Nachbar"), QStringLiteral("Standard")),
+             QStringLiteral("1"));
+    QCOMPARE(squaresIn(QStringLiteral("Hobel Nachbar"), QStringLiteral("Schwer")),
+             QStringLiteral("2"));
+}
+
+// The list of families is the same before and after, but the name is no longer one of the font.
+void TestText::forgetsNamesOfRemovedFonts() {
+    const auto names = [](const QString& german) {
+        return std::vector<test::MadeFont::Name>{{0x407, 1, german},
+                                                 {0x407, 2, QStringLiteral("Standard")},
+                                                 {0x409, 1, QStringLiteral("Hobel Change")},
+                                                 {0x409, 2, QStringLiteral("Regular")}};
+    };
+    const QString before = QStringLiteral("Hobel Wechsel");
+    const QString after = QStringLiteral("Hobel Tausch");
+    const int first =
+        QFontDatabase::addApplicationFontFromData(test::MadeFont::ofSquares(names(before), 1));
+    QVERIFY(first >= 0);
+    QCOMPARE(squaresIn(before), QStringLiteral("1"));
+    QVERIFY(QFontDatabase::removeApplicationFont(first));
+    QVERIFY(QFontDatabase::addApplicationFontFromData(test::MadeFont::ofSquares(names(after), 2)) >=
+            0);
+    QCOMPARE(squaresIn(before), QStringLiteral("font_not_found family"));
+    QCOMPARE(squaresIn(after), QStringLiteral("2"));
 }
 
 // They are not all collected first: each takes about a megabyte.
