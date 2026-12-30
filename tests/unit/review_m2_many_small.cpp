@@ -223,8 +223,11 @@ private slots:
     void staysBounded() {
         QFETCH(const QByteArray, file);
         const qint64 before = hobel::test::peakFromNow();
+        PdfOptions options;
+        if (hobel::test::kIsSanitized)
+            options.mostWork /= 16; // All of it takes minutes there.
         const hobel::test::WorkTimer timer;
-        const ImportedPdf drawing = readPdf(file, {});
+        const ImportedPdf drawing = readPdf(file, options);
         const qint64 more = hobel::test::peakMemory() - before;
         qInfo("%lld MiB, %lld ms, file %lld KiB, %s", more, qint64(timer.elapsed()),
               qint64(file.size() / 1024), drawing.error ? qPrintable(drawing.error->code) : "read");
