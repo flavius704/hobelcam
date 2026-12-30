@@ -901,15 +901,19 @@ class WindowTest : public QObject {
         }
     };
 
-    static void waysAndWords() {
+    static void waysAndWords(const std::vector<const char*>& ways) {
         QTest::addColumn<QString>("way");
         QTest::addColumn<QString>("since");
-        for (const char* way :
-             {"stays", "tool", "Escape", "Select", "text tool", "other", "other tool",
-              "other Escape", "tool strip", "other tool strip", "Escape strip Escape"})
+        for (const char* way : ways)
             for (const char* since : {"-", "", " ", "\n ", "Il and more", "Foo", "Hl"})
                 QTest::addRow("%s, \"%s\"", way, *since == '\n' ? "line" : since)
                     << str(way) << str(since);
+    }
+    // By short ways and by longer ones, as all of them take minutes with a sanitizer.
+    static void shortWays() { waysAndWords({"stays", "tool", "Escape", "Select", "text tool"}); }
+    static void longerWays() {
+        waysAndWords({"other", "other tool", "other Escape", "tool strip", "other tool strip",
+                      "Escape strip Escape"});
     }
 
     // The strip with the numbers of one shape.
@@ -9043,10 +9047,14 @@ private slots:
     }
 
     // The host is held, so the answer comes after all that the person did meanwhile.
-    void refusedWordsInEachOrder_data() { waysAndWords(); }
+    void refusedWordsInEachOrder_data() { shortWays(); }
     void refusedWordsInEachOrder() { sentWordsInEachOrder(false); }
-    void wordsOfAKilledHostInEachOrder_data() { waysAndWords(); }
+    void refusedWordsByLongerWays_data() { longerWays(); }
+    void refusedWordsByLongerWays() { sentWordsInEachOrder(false); }
+    void wordsOfAKilledHostInEachOrder_data() { shortWays(); }
     void wordsOfAKilledHostInEachOrder() { sentWordsInEachOrder(true); }
+    void wordsOfAKilledHostByLongerWays_data() { longerWays(); }
+    void wordsOfAKilledHostByLongerWays() { sentWordsInEachOrder(true); }
     void sentWordsInEachOrder(bool isKilled) {
         QFETCH(const QString, way);
         QFETCH(const QString, since);
