@@ -179,13 +179,21 @@ bool isRandomId(QStringView text) {
            });
 }
 
-std::optional<QString> withoutLinks(const QString& path) {
+std::optional<Place> placeBehind(const QString& path) {
+    bool isCertain = true;
 #ifdef Q_OS_WIN
     // Qt keeps the names there as they were typed, and Windows has a second, short one for many.
     if (const auto found = finalPath(doc::systemPath(path)))
-        return QDir::fromNativeSeparators(QString::fromStdWString(*found));
+        return Place{QDir::fromNativeSeparators(QString::fromStdWString(*found))};
+    isCertain = false;
 #endif
-    return doc::behindLinks(path);
+    const auto found = doc::behindLinks(path);
+    return found ? std::optional(Place{*found, isCertain}) : std::nullopt;
+}
+
+std::optional<QString> withoutLinks(const QString& path) {
+    const auto place = placeBehind(path);
+    return place ? std::optional(place->path) : std::nullopt;
 }
 
 ProjectPath ProjectPath::untitled() {

@@ -521,6 +521,10 @@ private slots:
         QVERIFY(QFile::remove(path));
         QCOMPARE(codeOf(saveAs(*gui, typed.c_str())), str("file_changed"));
         QCOMPARE(saveAs(*gui, typed.c_str(), true), saved(path, 2));
+#ifdef Q_OS_WIN
+        // A junction to the folder it is in: nobody should go through it while deleting.
+        QVERIFY(QDir(m_dir->path()).rmdir(str("same")));
+#endif
     }
 
     void saveAsElsewhere() {
