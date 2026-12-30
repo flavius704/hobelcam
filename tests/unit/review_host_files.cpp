@@ -1233,13 +1233,19 @@ private slots:
         // Held meanwhile: it looks so often that it would put its own back in between.
         const auto number = pid_t(gui->process->processId());
         QCOMPARE(::kill(number, SIGSTOP), 0);
+        // Not with write(): that ends this program if it fails, and the host would stay held.
+        const auto putFile = [](const QString& at) {
+            QFile there(at);
+            const QByteArray text = "of somebody else";
+            return there.open(QIODevice::WriteOnly) && there.write(text) == text.size();
+        };
         bool isPut = QDir(registry).removeRecursively();
         if (what == u"nothing above")
             isPut = isPut && QDir(m_dir->path()).rmdir(str("run"));
         else if (what == u"link")
             isPut = isPut && makeLink(file("theirs"), registry);
         else if (what == u"file")
-            write(registry, "of somebody else");
+            isPut = isPut && putFile(registry);
         else
             isPut = isPut && QDir().mkdir(registry) &&
                     ::chmod(QFile::encodeName(registry).constData(),
