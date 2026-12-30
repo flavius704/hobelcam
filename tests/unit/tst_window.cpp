@@ -7771,6 +7771,122 @@ private slots:
         QVERIFY(faults.isEmpty());
     }
 
+    // The number of a rectangle and the words of a text wait, and nobody has chosen to lose either.
+    void numbersBesideWaitingWords_data() {
+        QTest::addColumn<QString>("way");
+        for (const char* way : {"Escape", "another tool", "the host is killed"})
+            QTest::newRow(way) << str(way);
+    }
+    void numbersBesideWaitingWords() {
+        QFETCH(const QString, way);
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        waitWithNumberAndWords(shop, strip);
+        QVERIFY(strip.panel() && strip.panel()->isTextChanged());
+        QVERIFY(strip.panel()->isWaiting([](const doc::Id& id) { return id == str("v1"); }));
+        shop.messages.clear();
+        if (way == str("the host is killed"))
+            QVERIFY(killHost(shop.window.project(0)));
+        else if (way == str("Escape"))
+            QTest::keyClick(strip.panel()->findChild<QPlainTextEdit*>(), Qt::Key_Escape);
+        else
+            action(shop.window, "Rectangle")->trigger();
+        QTest::qWait(200);
+        const QString all = shop.messages.join(u' ');
+        QVERIFY2(all.contains(str("left out")) || all.contains(str("missing")), qPrintable(all));
+    }
+    static void waitWithNumberAndWords(Workshop& shop, const ShapeStrip& strip) {
+        QVERIFY(shop.isDoneUnseen("draw.text", {{str("on"), str("l1")},
+                                                {str("text"), str("Hl")},
+                                                {str("family"), str("DejaVu Sans")},
+                                                {str("em"), 20},
+                                                {str("at"), QJsonArray{200, 200}}}));
+        QVERIFY(shop.settles());
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "7");
+        shop.agent->command("selection.set", obj({{"ids", QJsonArray{str("v2")}}}));
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return strip.panel()->shape() && strip.panel()->shape()->id() == str("v2");
+        }));
+        auto* words = strip.panel()->findChild<QPlainTextEdit*>();
+        words->selectAll();
+        QTest::keyClicks(words, str("Long words"));
+    }
+
+    // The message has said that it is there again when the shape is selected.
+    void numbersOfAnotherShapeAfterTheStrip_data() {
+        QTest::addColumn<bool>("isTool");
+        QTest::newRow("Escape") << false;
+        QTest::newRow("another tool and back") << true;
+    }
+    void numbersOfAnotherShapeAfterTheStrip() {
+        QFETCH(const bool, isTool);
+        Workshop shop(2);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "7");
+        shop.click({110, 20});
+        QVERIFY(until([&] { return strip.panel()->shape()->id() == str("v2"); }));
+        QVERIFY(shop.messages.join(u' ').contains(str("there again")));
+        if (isTool)
+            action(shop.window, "Rectangle")->trigger();
+        else
+            QTest::keyClick(&strip.field("width"), Qt::Key_Escape);
+        action(shop.window, "Change Shape")->trigger();
+        QVERIFY(until([&] { return strip.panel() != nullptr; }));
+        shop.agent->command("selection.set", obj({{"ids", QJsonArray{str("v1")}}}));
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return strip.panel()->shape() && strip.panel()->shape()->id() == str("v1");
+        }));
+        QCOMPARE(strip.shows(), str("Rectangle width 7 height 30 radius 0"));
+    }
+
+    // It is still there, in a group, and an Undo or Ungroup brings it back to the picture.
+    void closesWithANumberInAGroup() {
+        Workshop shop(2);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "7");
+        action(shop.window, "Select All")->trigger();
+        QVERIFY(until([&] { return strip.shows() == str("nothing"); }));
+        action(shop.window, "Group")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
+        QVERIFY(shop.settles());
+        QVERIFY(
+            shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("g.hbl"))}})));
+        QVERIFY(shop.settles());
+        shop.agent.reset();
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QVERIFY(shop.window.project(0));
+        QVERIFY(question(shop.window)->text().contains(str("typed about a shape")));
+    }
+
+    // Typed over with the number that it had: nothing waits, and nobody is told or asked.
+    void theSameNumberDoesNotWait() {
+        ShapePanel strip;
+        const QSignalSpy putOff(&strip, &ShapePanel::putOff);
+        const QJsonObject has{{str("family"), str("DejaVu Sans")}};
+        strip.take(textWith("v1", has), {});
+        auto* size = strip.findChild<QLineEdit*>(str("size"));
+        size->selectAll();
+        size->insert(str("7"));
+        size->selectAll();
+        size->insert(str("20"));
+        QVERIFY(!strip.call());
+        strip.take(textWith("v2", has), {});
+        QCOMPARE(putOff.size(), 0);
+        QVERIFY(!strip.isWaiting([](const doc::Id&) { return true; }));
+    }
+
     // A circle that somebody stretches is an ellipse, which has other fields. Undo brings both
     // back.
     void numberOfAStretchedCircle() {
@@ -7789,6 +7905,48 @@ private slots:
         QVERIFY(shop.isDoneUnseen("project.undo", {}));
         QVERIFY(strip.becomes("Circle diameter 7"));
         QVERIFY(strip.canApply());
+    }
+
+    // The refusal comes when another shape is selected already.
+    void refusedWhileAnotherIsSelected() {
+        Workshop shop(2);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.enter("width", "2000000000");
+        shop.click({110, 20});
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shop.messages.size() == 1;
+        }));
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        shop.click({10, 20});
+        QVERIFY(until([&] { return strip.panel()->shape()->id() == str("v1"); }));
+        QVERIFY(shop.settles());
+        QCOMPARE(strip.shows(), str("Rectangle width 2000000000 height 30 radius 0"));
+    }
+
+    // The newer words are in the strip, so the older ones are not kept a second time.
+    void newerWordsAreKeptOnce() {
+        Workshop shop(0);
+        ShapePanel* strip = nullptr;
+        beginWithAText(shop, strip);
+        QVERIFY(strip && strip->shape());
+        auto* words = strip->findChild<QPlainTextEdit*>();
+        auto* line = strip->findChild<QLineEdit*>(str("size"));
+        words->selectAll();
+        QTest::keyClicks(words, str("Il"));
+        line->selectAll();
+        QTest::keyClicks(line, str("2000000000"));
+        QTest::keyClick(line, Qt::Key_Return);
+        words->moveCursor(QTextCursor::End);
+        QTest::keyClicks(words, str(" and more"));
+        QVERIFY(until([&] { return shop.messages.size() == 1; }));
+        QVERIFY(shop.settles());
+        QCOMPARE(words->toPlainText(), str("Il and more"));
+        QVERIFY2(!shop.messages.front().contains(str("kept for the text tool")),
+                 qPrintable(shop.messages.front()));
     }
 
     // Deleted by somebody else and brought back by Undo, or grouped and taken apart again.
