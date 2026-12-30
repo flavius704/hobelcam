@@ -7916,13 +7916,19 @@ private slots:
             action(shop.window, "Rectangle")->trigger();
         QTest::qWait(200);
         const QString all = shop.messages.join(u' ');
-        QVERIFY2(all.contains(way == str("the host is killed") ? str("missing")
-                                                               : str("not applied yet")),
-                 qPrintable(all));
-        if (way == str("the host is killed"))
-            return;
+        QVERIFY2(all.contains(str("not applied yet")), qPrintable(all));
         // Nothing was left out. It is there again, as the message says.
-        QVERIFY(all.contains(str("kept for the text tool")));
+        QVERIFY2(all.contains(str("kept for the text tool")), qPrintable(all));
+        if (way == str("the host is killed")) {
+            shop.agent.reset();
+            QVERIFY(press(shop.window.project(0), "Reopen"));
+            QVERIFY(shows(shop.window, 0));
+            action(shop.window, "Change Shape")->trigger();
+            shop.click({10, 20});
+            QVERIFY(until(
+                [&] { return strip.shows() == str("Rectangle width 7 height 30 radius 0"); }));
+            return;
+        }
         action(shop.window, "Change Shape")->trigger();
         shop.agent->command("selection.set", obj({{"ids", QJsonArray{str("v1")}}}));
         QVERIFY(strip.becomes("Rectangle width 7 height 30 radius 0"));
@@ -8485,20 +8491,94 @@ private slots:
         QVERIFY(until([&] { return !shop.window.isVisible(); }));
     }
 
-    // Only told, as the project is not there any more to be asked about.
+    // Nobody chose to do without it, so it is there again when the project is.
+    void hostKilledWhileANumberWaits_data() {
+        QTest::addColumn<QString>("way");
+        for (const char* way : {"in the strip", "put aside", "on its way", "on its way, put aside"})
+            QTest::newRow(way) << str(way);
+    }
     void hostKilledWhileANumberWaits() {
+        QFETCH(const QString, way);
         Workshop shop(1);
         const ShapeStrip strip{shop};
         action(shop.window, "Change Shape")->trigger();
         shop.click({10, 20});
         QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
-        strip.type("width", "7");
-        action(shop.window, "Line")->trigger();
-        QVERIFY(!strip.panel());
+        ProjectTab* tab = shop.window.project(0);
+        const Process host(pidOf(tab->client().path()));
+        const bool isSent = way.startsWith(str("on its way"));
+        if (isSent) {
+            QVERIFY(host.hold());
+            strip.enter("width", "7");
+            QVERIFY(!strip.panel()->isAnyButWords());
+        } else {
+            strip.type("width", "7");
+        }
+        if (way.endsWith(str("put aside"))) {
+            action(shop.window, "Line")->trigger();
+            QVERIFY(!strip.panel());
+        }
         shop.messages.clear();
-        QVERIFY(killHost(shop.window.project(0)));
-        QVERIFY2(until([&] { return shop.messages.join(u' ').contains(str("may be missing")); }),
+        QVERIFY(killHost(tab));
+        const auto said = [&] { return shop.messages.join(u' '); };
+        QVERIFY2(until([&] { return said().contains(str("not applied yet")); }),
+                 qPrintable(said()));
+        QCOMPARE(said().contains(str("may be missing")), isSent);
+
+        // Closing asks about it even now.
+        action(shop.window, "Close Project")->trigger();
+        QPointer<QMessageBox> box = question(shop.window);
+        QVERIFY(box && box->text().contains(str("typed about a shape")));
+        QVERIFY(press(box, "Cancel"));
+        QVERIFY(until([&] { return !box; }));
+
+        QVERIFY(press(tab, "Reopen"));
+        QVERIFY(shows(shop.window, 0));
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(
+            until([&] { return strip.shows() == str("Rectangle width 7 height 30 radius 0"); }));
+        QVERIFY(strip.panel()->isAnyButWords());
+        QTest::keyClick(strip.panel(), Qt::Key_Escape);
+        action(shop.window, "Change Shape")->trigger();
+        QVERIFY(
+            until([&] { return strip.shows() == str("Rectangle width 50 height 30 radius 0"); }));
+    }
+
+    // The host has closed the project already when the person is asked and wants it back.
+    void numberTypedWhileTheProjectCloses() {
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        QVERIFY(
+            shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("k.hbl"))}})));
+        QVERIFY(shop.settles());
+        shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(
+            until([&] { return strip.shows() == str("Rectangle width 50 height 30 radius 0"); }));
+        ProjectTab* tab = shop.window.project(0);
+        const Process host(pidOf(tab->client().path()));
+        QVERIFY(host.hold());
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(!question(shop.window));
+        strip.type("width", "7");
+        shop.messages.clear();
+        QVERIFY(host.goOn());
+        QVERIFY(until([&] { return question(shop.window) != nullptr; }));
+        QPointer<QMessageBox> box = question(shop.window);
+        QVERIFY2(box->text().contains(str("typed about a shape")), qPrintable(box->text()));
+        QVERIFY(tab->client().state() == State::Ended);
+        QVERIFY(press(box, "Cancel"));
+        QVERIFY(shows(shop.window, 0));
+        QVERIFY2(shop.messages.join(u' ').contains(str("not applied yet")),
                  qPrintable(shop.messages.join(u' ')));
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(
+            until([&] { return strip.shows() == str("Rectangle width 7 height 30 radius 0"); }));
+        QVERIFY(strip.panel()->isAnyButWords());
     }
 
     // Deleted by the other program. The question comes at each close, until the person has chosen.
@@ -8580,7 +8660,7 @@ private slots:
         if (isKilled) {
             QVERIFY(killHost(shop.window.project(0)));
             QTest::qWait(200);
-            QVERIFY2(shop.messages.join(u' ').contains(str("missing")),
+            QVERIFY2(shop.messages.join(u' ').contains(str("not applied yet")),
                      qPrintable(shop.messages.join(u' ')));
             return;
         }
@@ -9096,7 +9176,10 @@ private slots:
         QVERIFY(shop.settles());
         QCOMPARE(words->toPlainText(), str("Il"));
         QTest::keyClicks(words, str("Foo"));
-        QVERIFY(words->toPlainText().contains(str("Foo")));
+        QCOMPARE(words->toPlainText(), str("Foo"));
+        for (int i = 0; i < 4 && words->toPlainText() != str("Il"); ++i)
+            QTest::keyClick(words, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(words->toPlainText(), str("Il"));
     }
 
     // By the keyboard and the button in the window, which leaves the keyboard in the box.

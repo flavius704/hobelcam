@@ -306,6 +306,10 @@ void LetteringBox::setPlace(int place) {
     m_text->setTextCursor(cursor);
 }
 
+void LetteringBox::selectText() {
+    m_text->selectAll();
+}
+
 void LetteringBox::remember(const Lettering& lettering) {
     QSettings settings;
     settings.setValue(text(kFamily), lettering.family);

@@ -365,6 +365,10 @@ bool ShapePanel::takeBack() {
             m_lines[i]->setCursorPosition(places[i]);
     if (m_lettering && since.text && words() == since.text->now.text)
         m_lettering->setPlace(place);
+    // Emptied to write anew. The next key takes their place, and Undo brings them back.
+    if (m_lettering && since.text && since.text->now.text.trimmed().isEmpty() &&
+        before.typed.hasWords())
+        m_lettering->selectText();
     return true;
 }
 

@@ -50,6 +50,7 @@ public:
     // Of the cursor in the text.
     int place() const;
     void setPlace(int place);
+    void selectText(); // all of it
     static void remember(const Lettering& lettering);
 
 signals:
