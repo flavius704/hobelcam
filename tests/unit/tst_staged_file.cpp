@@ -26,7 +26,11 @@
 #include <thread>
 #include <vector>
 
-#ifndef Q_OS_WIN
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+
+#include <sddl.h>
+#else
 #include <csignal>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -59,6 +63,35 @@ QByteArray noise(qsizetype size) {
 bool goesOn() {
     return false;
 }
+
+#ifdef Q_OS_WIN
+// Who may do what with it, in the letters of the system. A "P" in front keeps the rights of the
+// folder away, and "ID" stands for one that comes from there.
+QString rightsOf(const QString& path) {
+    std::vector<DWORD> room(4096);
+    DWORD size = 0;
+    wchar_t* text = nullptr;
+    if (!GetFileSecurityW(hobel::doc::systemPath(path).c_str(), DACL_SECURITY_INFORMATION,
+                          room.data(), DWORD(room.size() * sizeof(DWORD)), &size) ||
+        !ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            room.data(), SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &text, nullptr))
+        return {};
+    const QString result = QString::fromWCharArray(text);
+    LocalFree(text);
+    return result;
+}
+
+bool setRights(const QString& path, const char* rights) {
+    PSECURITY_DESCRIPTOR made = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorA(rights, SDDL_REVISION_1, &made,
+                                                              nullptr))
+        return false;
+    const bool isSet = SetFileSecurityW(hobel::doc::systemPath(path).c_str(),
+                                        DACL_SECURITY_INFORMATION, made) != 0;
+    LocalFree(made);
+    return isSet;
+}
+#endif
 
 } // namespace
 
@@ -449,6 +482,54 @@ private slots:
         QCOMPARE(error->code, str("write_failed"));
         QVERIFY(QFileInfo(m_dir->filePath(str("a"))).isSymLink());
         QCOMPARE(QDir(m_dir->path()).entryList(all, QDir::Name), before);
+    }
+#endif
+
+#ifdef Q_OS_WIN
+    // What a person closed to others must not be open to them after the next save, nor meanwhile.
+    void ownRights_data() {
+        QTest::addColumn<QByteArray>("rights");
+        QTest::addColumn<bool>("isByLink");
+        for (const bool isByLink : {false, true}) {
+            const char* const how = isByLink ? "by a link" : "itself";
+            QTest::addRow("only the owner, %s", how)
+                << QByteArray("D:P(A;;FA;;;OW)(A;;FA;;;BA)") << isByLink;
+            QTest::addRow("others may read, %s", how)
+                << QByteArray("D:P(A;;FA;;;OW)(A;;FA;;;BA)(A;;FR;;;WD)") << isByLink;
+            QTest::addRow("refused to guests, %s", how)
+                << QByteArray("D:(D;;FA;;;BG)(A;ID;FA;;;OW)(A;ID;FA;;;BA)") << isByLink;
+        }
+    }
+    void ownRights() {
+        QFETCH(const QByteArray, rights);
+        QFETCH(const bool, isByLink);
+        if (isByLink && !canMakeLinks())
+            QSKIP("This user may not make links.");
+        const QString link = m_dir->filePath(str("link"));
+        QVERIFY(!isByLink || makeLink(path(), link));
+        const QString usual = rightsOf(path());
+        QVERIFY(!usual.isEmpty());
+        QVERIFY(setRights(path(), rights.constData()));
+        const QString own = rightsOf(path());
+        if (own == usual)
+            QSKIP("This system does not keep these rights.");
+        StagedFile staged(isByLink ? link : path());
+        QVERIFY(!staged.writeBytes("secret", goesOn));
+        const QStringList both = files().filter(str(".hobelcam-"));
+        QCOMPARE(both.size(), 1);
+        QCOMPARE(rightsOf(m_dir->filePath(both.front())), own);
+        QVERIFY(!staged.replace());
+        QCOMPARE(rightsOf(path()), own);
+        QCOMPARE(bytesOf(path()), "secret");
+    }
+
+    // Those of the folder stay those of the folder, also when they change later.
+    void rightsOfTheFolder() {
+        const QString usual = rightsOf(path());
+        StagedFile staged(path());
+        QVERIFY(!staged.writeBytes("new", goesOn));
+        QVERIFY(!staged.replace());
+        QCOMPARE(rightsOf(path()), usual);
     }
 #endif
 
