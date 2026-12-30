@@ -492,26 +492,39 @@ private slots:
 
     // Another program changes the project right before and right behind the Join, and the window
     // hears of all of it at once.
+    // Three tests, as together they take too long for one part of them.
     void joinedAmongOthers_data() {
+        amongOthers();
+        QTest::newRow("some") << 3 << 5 << QStringList() << false;
+        QTest::newRow("some, delete") << 3 << 5 << QStringList{str("Delete")} << false;
+        QTest::newRow("some, undo, delete")
+            << 3 << 5 << QStringList{str("Undo"), str("Delete")} << false;
+        // So many that the host sends only the last one, here and in the two behind.
+        QTest::newRow("many") << 12 << 60 << QStringList() << false;
+    }
+    void joinedAmongOthers() { joinWithOthers(); }
+    void changedAmongOthers_data() {
+        amongOthers();
+        QTest::newRow("many, delete") << 12 << 60 << QStringList{str("Delete")} << false;
+        QTest::newRow("many, arrow") << 12 << 60 << QStringList{str("arrow")} << false;
+    }
+    void changedAmongOthers() { joinWithOthers(); }
+    void undoneAmongOthers_data() {
+        amongOthers();
+        QTest::newRow("many, delete, undo")
+            << 12 << 60 << QStringList{str("Delete"), str("Undo")} << false;
+        QTest::newRow("many, after a refusal") << 12 << 60 << QStringList() << true;
+    }
+    void undoneAmongOthers() { joinWithOthers(); }
+
+private:
+    static void amongOthers() {
         QTest::addColumn<int>("before");
         QTest::addColumn<int>("behind");
         QTest::addColumn<QStringList>("orders");
         QTest::addColumn<bool>("isRefusedBefore");
-        const QStringList none;
-        const QStringList deletes{str("Delete")};
-        QTest::newRow("some") << 3 << 5 << none << false;
-        QTest::newRow("some, delete") << 3 << 5 << deletes << false;
-        QTest::newRow("some, undo, delete")
-            << 3 << 5 << QStringList{str("Undo"), str("Delete")} << false;
-        // So many that the host sends only the last one.
-        QTest::newRow("many") << 12 << 60 << none << false;
-        QTest::newRow("many, delete") << 12 << 60 << deletes << false;
-        QTest::newRow("many, arrow") << 12 << 60 << QStringList{str("arrow")} << false;
-        QTest::newRow("many, delete, undo")
-            << 12 << 60 << QStringList{str("Delete"), str("Undo")} << false;
-        QTest::newRow("many, after a refusal") << 12 << 60 << none << true;
     }
-    void joinedAmongOthers() {
+    void joinWithOthers() {
         QFETCH(const int, before);
         QFETCH(const int, behind);
         QFETCH(const QStringList, orders);
@@ -614,6 +627,7 @@ private slots:
         QCOMPARE(shop.there("l1").size(), std::size_t(1200));
     }
 
+private slots:
     // Another program takes the Join back before the window has shown it. What is ordered behind it
     // is about what the Join has left.
     void joinedAndUndoneByAnother() {

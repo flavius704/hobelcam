@@ -32,7 +32,7 @@ hobel_test(tst_side_panel SOURCES unit/tst_side_panel.cpp support/peer.h support
     DEPENDS hobel_shell)
 hobel_test(tst_window SOURCES unit/tst_window.cpp support/peer.h support/small_pdf.h
     support/widget_test_main.h unit/doc_samples.h
-    DEPENDS hobel_shell hobel_io PARTS 16)
+    DEPENDS hobel_shell hobel_io PARTS 48)
 target_compile_definitions(tst_window PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
     HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
 add_dependencies(tst_window hobel slow_host)
@@ -86,7 +86,7 @@ if(UNIX) # hosts are stopped with signals
   add_dependencies(review_copies hobel many_copies_host)
   hobel_test(review_transforms_at_once SOURCES unit/review_transforms_at_once.cpp
       support/peer.h support/widget_test_main.h
-      DEPENDS hobel_shell PARTS 4)
+      DEPENDS hobel_shell PARTS 8)
   target_compile_definitions(review_transforms_at_once PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
   add_dependencies(review_transforms_at_once hobel)
 endif()
