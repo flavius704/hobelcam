@@ -6508,14 +6508,9 @@ private slots:
         QTest::addColumn<bool>("isActivated");
         for (const char* has : {"DejaVu Serif", "No Such Font 525", "Sans Serif"})
             for (const char* chosen : {"Sans Serif", "Monospace", "DejaVu Sans"})
-                for (const bool isActivated : {true, false}) {
-                    // One that is typed but not confirmed does not count yet if the font of the
-                    // text is missing.
-                    if (!isActivated && str(has) != str("DejaVu Serif"))
-                        continue;
+                for (const bool isActivated : {true, false})
                     QTest::addRow("%s, %s %s", has, isActivated ? "chosen" : "typed", chosen)
                         << str(has) << str(chosen) << isActivated;
-                }
     }
     void sameChangeAfterARefusal() {
         QFETCH(const QString, has);
@@ -6580,6 +6575,182 @@ private slots:
                     QCOMPARE(strip.call()->args, wanted->args);
                 }
             }
+    }
+
+    // The numbers of a text as query.get says them.
+    static std::optional<ShapeNumbers> textIn(const char* id, const QString& family,
+                                              const QString& words = str("Hl")) {
+        QString why;
+        return ShapeNumbers::of(obj({{"id", str(id)},
+                                     {"kind", str("text")},
+                                     {"shape", obj({{"text", words},
+                                                    {"family", family},
+                                                    {"style", QString()},
+                                                    {"weight", 400},
+                                                    {"italic", false},
+                                                    {"em", 20},
+                                                    {"align", str("left")},
+                                                    {"letter_spacing", 0},
+                                                    {"line_spacing", 1.2},
+                                                    {"x", 0},
+                                                    {"y", 0},
+                                                    {"matrix", QJsonArray{1, 0, 0, 1, 0, 0}}})}}),
+                                why);
+    }
+
+    // A font that was refused is only for the text it was typed for, and only one that somebody
+    // typed is kept for a second try.
+    void typedFontIsOnlyForItsText() {
+        const QString gone = str("No Such Font 525");
+        const QString typed = str("DejaVu Serif");
+        if (!QFontDatabase::families().contains(typed) ||
+            !QFontDatabase::families().contains(str("DejaVu Sans")))
+            QSKIP("needs these fonts");
+        QSettings().setValue(str("draw/text-family"), str("DejaVu Sans"));
+        const auto one = textIn("v1", gone);
+        const auto other = textIn("v2", gone);
+        ShapePanel strip;
+        auto fonts = [&] { return strip.findChild<QFontComboBox*>(); };
+        const auto type = [&] { fonts()->setCurrentIndex(fonts()->findText(typed)); };
+        const auto typeSize = [&](const char* number) {
+            auto* size = strip.findChild<QLineEdit*>(str("size"));
+            size->selectAll();
+            size->insert(str(number));
+        };
+
+        // Another text is selected after the refusal, and then the first one again.
+        strip.take(one, {});
+        type();
+        QVERIFY(strip.call());
+        strip.follow(*strip.call());
+        QVERIFY(!strip.call());
+        strip.takeBack();
+        QVERIFY(strip.call());
+        strip.take(other, {});
+        QVERIFY(!strip.call());
+        strip.take(one, {});
+        QVERIFY(!strip.call());
+
+        // Another text is selected, or none, before the refusal is known.
+        for (const auto& next : {other, std::optional<ShapeNumbers>()}) {
+            strip.take(other, {});
+            strip.take(one, {});
+            fonts()->setCurrentIndex(fonts()->findText(str("DejaVu Sans")));
+            strip.take(other, {});
+            strip.take(one, {});
+            type();
+            QVERIFY(strip.call());
+            strip.follow(*strip.call());
+            strip.take(next, {});
+            strip.takeBack();
+            QVERIFY(!strip.call());
+            strip.take(one, {});
+            QVERIFY(!strip.call());
+        }
+
+        // Only a number was typed: nobody chose a font.
+        strip.take(other, {});
+        strip.take(one, {});
+        typeSize("30");
+        QVERIFY(strip.call());
+        strip.follow(*strip.call());
+        strip.takeBack();
+        QCOMPARE(strip.call()->args[str("em")].toDouble(), 30.0);
+        typeSize("20");
+        QVERIFY(!strip.call());
+
+        // It was done.
+        strip.take(other, {});
+        fonts()->setCurrentIndex(fonts()->findText(str("DejaVu Sans")));
+        strip.take(one, {});
+        type();
+        QVERIFY(strip.call());
+        strip.follow(*strip.call());
+        strip.take(textIn("v1", typed), {});
+        QVERIFY(!strip.call());
+        typeSize("30");
+        QVERIFY(strip.call());
+        QVERIFY(!strip.call()->args.contains(str("family")));
+        QSettings().remove(str("draw"));
+    }
+
+    // The text was changed by somebody else between the refusal and the next try. That sends the
+    // font that is in the box, and nothing else.
+    void changedBetweenRefusalAndNextTry() {
+        const QString typed = str("DejaVu Serif");
+        if (!QFontDatabase::families().contains(typed) ||
+            !QFontDatabase::families().contains(str("DejaVu Sans")))
+            QSKIP("needs these fonts");
+        QSettings().setValue(str("draw/text-family"), str("DejaVu Sans"));
+        for (const char* family : {"No Such Font 525", "Another 526", "DejaVu Sans"}) {
+            ShapePanel strip;
+            strip.take(textIn("v1", str("No Such Font 525")), {});
+            auto* fonts = strip.findChild<QFontComboBox*>();
+            fonts->setCurrentIndex(fonts->findText(typed));
+            strip.follow(*strip.call());
+            strip.takeBack();
+            strip.take(textIn("v1", str(family), str("Il")), {});
+            QVERIFY(strip.call());
+            QCOMPARE(fonts->currentFont().family(), typed);
+            QCOMPARE(strip.call()->args[str("family")].toString(), typed);
+            QVERIFY(!strip.call()->args.contains(str("text")));
+            QVERIFY(!strip.call()->args.contains(str("em")));
+        }
+        QSettings().remove(str("draw"));
+    }
+
+    // By the keyboard and the button in the window, which leaves the keyboard in the box.
+    void typedFontTriedAgainInTheWindow() {
+        const QString alias = str("Sans Serif");
+        if (!QFontDatabase::families().contains(alias) || QFontInfo(QFont(alias)).family() == alias)
+            QSKIP("needs a name in the list that only stands for a font");
+        QSettings().remove(str("draw"));
+        doc::TextShape gone;
+        gone.text = str("Hl");
+        gone.family = str("No Such Font 525");
+        gone.em = 20.0;
+        makeFileOf("gone.hbl", gone);
+        MainWindow window(hosts());
+        window.resize(1200, 800);
+        window.show();
+        window.openProject(file("gone.hbl"));
+        QVERIFY(shows(window, 0));
+        QStringList messages;
+        connect(window.project(0), &ProjectTab::said, &window,
+                [&](const QString& message) { messages << message; });
+        auto& client = const_cast<ProjectClient&>(window.project(0)->client());
+        ShapePanel* strip = stripFor(window);
+        QVERIFY(strip && strip->shape());
+        auto* fonts = strip->findChild<QFontComboBox*>();
+        auto* apply = strip->findChild<QPushButton*>(str("apply"));
+        fonts->lineEdit()->setFocus();
+        fonts->lineEdit()->selectAll();
+        QTest::keyClicks(fonts->lineEdit(), alias);
+        QCOMPARE(fonts->currentFont().family(), alias);
+        const doc::Id id = strip->shape()->id();
+        const auto pressAndBeRefused = [&](int n) {
+            QTest::mouseClick(apply, Qt::LeftButton);
+            return until([&] { return messages.size() == n; });
+        };
+        QVERIFY(apply->isEnabled());
+        QVERIFY(pressAndBeRefused(1));
+        QVERIFY(until([&] { return apply->isEnabled(); }));
+        QCOMPARE(fonts->currentFont().family(), alias);
+        // Moved meanwhile.
+        const std::int64_t before = client.view()->revision;
+        QCOMPARE(
+            run(client, "transform.move", {{str("objects"), id}, {str("by"), QJsonArray{5, 0}}}),
+            QString());
+        QVERIFY(until([&] { return client.view()->revision > before; }));
+        // The button works again once the numbers of the moved text are known.
+        QVERIFY(until([&] {
+            messages.clear();
+            QTest::mouseClick(apply, Qt::LeftButton);
+            (void)until([&] { return !messages.isEmpty(); });
+            return !messages.value(0).contains(str("still being worked out"));
+        }));
+        QVERIFY(until([&] { return apply->isEnabled(); }));
+        QCOMPARE(strip->shape()->lettering()->family, str("No Such Font 525"));
     }
 
     // Whatever the commands draw is shown as installed.
