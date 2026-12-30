@@ -152,7 +152,22 @@ void ShapePanel::showNumbers(bool areOthers) {
                 (!m_written->isFontChosen && m_lettering->lettering() == m_written->shown))) {
         const bool hasFont = m_lettering->show(*m_shape->lettering());
         m_written = {m_lettering->lettering(), {}, hasFont};
+    } else if (m_lettering && !m_written->hasFont && m_lettering->hasFont(*m_shape->lettering())) {
+        // Somebody else gave the text a font that is installed. It stays, unless the person has
+        // chosen another one here.
+        const Lettering now = m_lettering->lettering();
+        Lettering& shown = m_written->shown;
+        if (!m_written->isFontChosen && now.family == shown.family && now.style == shown.style) {
+            m_lettering->showFont(*m_shape->lettering());
+            const Lettering font = m_lettering->lettering();
+            shown.family = font.family;
+            shown.style = font.style;
+            shown.weight = font.weight;
+            shown.isItalic = font.isItalic;
+            m_written->hasFont = true;
+        }
     }
+    m_isFontHere = m_lettering && m_shape && m_lettering->hasFont(*m_shape->lettering());
     look();
     // The field that had it may be gone or off, and then it would be at a button.
     if (hadKeyboard && !hasKeyboard())
@@ -215,7 +230,7 @@ void ShapePanel::look() {
     m_apply->setEnabled(canChange);
     if (!m_shape)
         why = m_why;
-    else if (why.isEmpty() && m_written && !m_written->hasFont)
+    else if (why.isEmpty() && m_written && !m_written->hasFont && !m_isFontHere)
         why = tr("The font %1 is not installed here as the text has it. Any change gives the text "
                  "the font that is chosen here.")
                   .arg(m_shape->lettering()->family);

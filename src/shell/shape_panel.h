@@ -68,6 +68,7 @@ private:
     // What the box had in it before the person did anything. The box can only show what is
     // installed, so this is not always what the text has.
     std::optional<ShapeNumbers::Rewritten> m_written;
+    bool m_isFontHere = false; // the one the text has now, which others can change meanwhile
     struct Before {
         ShapeNumbers shape;
         std::vector<std::optional<QString>> typed;
