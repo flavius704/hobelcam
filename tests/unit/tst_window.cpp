@@ -888,6 +888,26 @@ class WindowTest : public QObject {
         }
     };
 
+    // What the window remembers for the next time is put back, or it changes the tests after this.
+    class KeptSettings {
+    public:
+        KeptSettings() {
+            const QSettings settings;
+            for (const QString& key : settings.allKeys())
+                m_before[key] = settings.value(key);
+        }
+        ~KeptSettings() {
+            QSettings settings;
+            settings.clear();
+            for (auto each = m_before.cbegin(); each != m_before.cend(); ++each)
+                settings.setValue(each.key(), each.value());
+        }
+        Q_DISABLE_COPY_MOVE(KeptSettings)
+
+    private:
+        QMap<QString, QVariant> m_before;
+    };
+
     // The strip with the numbers of one shape.
     struct ShapeStrip {
         Workshop& shop;
@@ -8065,6 +8085,7 @@ private slots:
 
     // Both are there again with the text tool, one after the other.
     void waitingWordsAfterTheHostIsGone() {
+        const KeptSettings kept; // the text tool remembers its font
         Workshop shop(0);
         const ShapeStrip strip{shop};
         for (int i = 0; i < 2; ++i)
@@ -8115,7 +8136,7 @@ private slots:
         using Parts = QMap<QString, QString>;
         QStringList faults;
         int answersWithoutStrip = 0;
-        for (quint32 seed = 1; seed <= 400 && faults.size() < 4; ++seed) {
+        for (quint32 seed = 1; seed <= 500 && faults.size() < 4; ++seed) {
             QRandomGenerator any(seed);
             const auto one = [&](const QStringList& of) { return of[any.bounded(of.size())]; };
             QMap<int, Parts> has, mine;
@@ -8155,7 +8176,9 @@ private slots:
                 if (sentFor == at)
                     put(base, sent);
                 if (what < 5 && strip && isShown) {
-                    const QString value = one(values[part]);
+                    // Emptying the box throws nothing away that was sent.
+                    const bool isEmptied = part == str("text") && any.bounded(6) == 0;
+                    const QString value = isEmptied ? QString() : one(values[part]);
                     if (value == mine[at].value(part, base[part]))
                         continue;
                     if (value == has[at][part] && value != base[part])
@@ -8182,6 +8205,10 @@ private slots:
                     const int which = any.bounded(3);
                     const QString value = one(values[part]);
                     if (sentFor || mine[which].contains(part))
+                        continue;
+                    // Typed back to the number that was there: it stays as it was typed.
+                    if (part == str("em") && strip && isShown && which == at &&
+                        strip->findChild<QLineEdit*>(str("size"))->isUndoAvailable())
                         continue;
                     has[which][part] = value;
                     log << str("others v%1 %2 %3").arg(which).arg(part, value);
@@ -8218,6 +8245,8 @@ private slots:
                     select();
                 } else if (what < 12 && strip && isShown && !sentFor) {
                     const auto call = strip->call();
+                    if (mine[at].value(str("text"), str("-")).isEmpty())
+                        continue; // not a text
                     if (call.has_value() == mine[at].isEmpty())
                         fault(str("call"));
                     if (!call)
@@ -8234,7 +8263,10 @@ private slots:
                         put(has[which], sent);
                     } else {
                         log << str("refused");
-                        const Parts since = mine[which];
+                        Parts since = mine[which];
+                        if (sent.contains(str("text")) &&
+                            since.value(str("text"), str("-")).isEmpty())
+                            since.remove(str("text"));
                         mine[which] = sent;
                         put(mine[which], since);
                         if (strip) {
@@ -8279,7 +8311,7 @@ private slots:
         for (const QString& each : std::as_const(faults))
             qInfo().noquote() << each;
         QVERIFY(faults.isEmpty());
-        QVERIFY(answersWithoutStrip > 50);
+        QVERIFY2(answersWithoutStrip > 50, qPrintable(QString::number(answersWithoutStrip)));
     }
 
     // Saved under another name, moved by the other program, undone and done again, all while the
@@ -8331,6 +8363,7 @@ private slots:
 
     // The number waits without the strip. One question, and the answer holds.
     void closesWithoutTheNumber() {
+        const KeptSettings kept; // the window remembers its place
         Workshop shop(1);
         const ShapeStrip strip{shop};
         action(shop.window, "Change Shape")->trigger();
@@ -8518,6 +8551,7 @@ private slots:
         int tried = 0;
         int left = 0;
         for (qsizetype which = 0;; ++which) {
+            const KeptSettings kept; // some of them switch something for good
             Workshop shop(1);
             const ShapeStrip strip{shop};
             QList<QAction*> all;
@@ -8824,6 +8858,154 @@ private slots:
         QVERIFY2(isTrue(), qPrintable(shop.messages.join(u' ')));
         action(shop.window, "Line")->trigger();
         QVERIFY2(isTrue(), qPrintable(shop.messages.join(u' ')));
+    }
+
+    // The host is held, so the answer comes after all that the person did meanwhile.
+    void sentWordsInEachOrder_data() {
+        QTest::addColumn<QString>("way");
+        QTest::addColumn<QString>("since");
+        QTest::addColumn<bool>("isKilled");
+        for (const bool isKilled : {false, true})
+            for (const char* way :
+                 {"stays", "tool", "Escape", "Select", "text tool", "other", "other tool",
+                  "other Escape", "tool strip", "other tool strip", "Escape strip Escape"})
+                for (const char* since : {"-", "", " ", "\n ", "Il and more", "Foo", "Hl"})
+                    QTest::addRow("%s, \"%s\", %s", way, *since == '\n' ? "line" : since,
+                                  isKilled ? "killed" : "refused")
+                        << str(way) << str(since) << isKilled;
+    }
+    void sentWordsInEachOrder() {
+        QFETCH(const QString, way);
+        QFETCH(const QString, since);
+        QFETCH(const bool, isKilled);
+        const KeptSettings kept; // the text tool remembers its font
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        QVERIFY(shop.isDoneUnseen("draw.text", {{str("on"), str("l1")},
+                                                {str("text"), str("Hl")},
+                                                {str("family"), str("DejaVu Sans")},
+                                                {str("em"), 20},
+                                                {str("at"), QJsonArray{200, 200}}}));
+        QVERIFY(shop.settles());
+        action(shop.window, "Change Shape")->trigger();
+        const auto choose = [&](const char* id) {
+            shop.agent->command("selection.set", obj({{"ids", QJsonArray{str(id)}}}));
+            return until([&] {
+                shop.agent->pump();
+                return strip.panel()->shape() && strip.panel()->shape()->id() == str(id);
+            });
+        };
+        QVERIFY(choose("v2"));
+        QVERIFY(shop.settles());
+        ProjectTab* tab = shop.window.project(0);
+        const Process host(pidOf(tab->client().path()));
+        QVERIFY(host.hold());
+        auto* words = strip.panel()->findChild<QPlainTextEdit*>();
+        words->selectAll();
+        QTest::keyClicks(words, str("Il"));
+        strip.enter("size", "2000000000");
+        QVERIFY(!strip.panel()->isAnyButWords()); // it is on its way
+        if (since != str("-")) {
+            words->selectAll();
+            QTest::keyClick(words, Qt::Key_Delete);
+            for (const QChar each : since)
+                if (each == u'\n')
+                    QTest::keyClick(words, Qt::Key_Return);
+                else
+                    QTest::keyClicks(words, QString(each));
+            QCOMPARE(words->toPlainText(), since);
+        }
+        for (const QString& each : way.split(u' ')) {
+            if (each == str("tool"))
+                action(shop.window, way == str("text tool") ? "Text" : "Rectangle")->trigger();
+            else if (each == str("Select"))
+                action(shop.window, "Select")->trigger();
+            else if (each == str("Escape"))
+                QTest::keyClick(strip.panel(), Qt::Key_Escape);
+            else if (each == str("strip"))
+                action(shop.window, "Change Shape")->trigger();
+            else if (each == str("other"))
+                shop.click({10, 20});
+        }
+        const QStringList before = std::exchange(shop.messages, {});
+        QStringList found;
+        const auto all = [&] {
+            return u'"' + found.join(str("\" \"")) + str("\" before: ") + before.join(u'|') +
+                   str(" then: ") + shop.messages.join(u'|');
+        };
+        if (isKilled) {
+            QVERIFY(killHost(tab));
+            QVERIFY(press(tab, "Reopen"));
+            QVERIFY(shows(shop.window, 0));
+            shop.agent = join(*ProjectPath::readUntitled(tab->client().path()));
+        } else {
+            QVERIFY(host.goOn());
+            QVERIFY(until([&] {
+                shop.agent->pump();
+                return shop.messages.join(u' ').contains(str("outside its range"));
+            }));
+            QVERIFY(shop.settles());
+            if (strip.panel()) {
+                QVERIFY(choose("v2"));
+                QVERIFY(shop.settles());
+            }
+        }
+        const QStringList told = shop.messages;
+        action(shop.window, "Rectangle")->trigger();
+        action(shop.window, "Text")->trigger();
+        for (int i = 0; i < 4; ++i) {
+            const QString text = shop.canvas().drawing()->lettering().text;
+            if (text.isEmpty())
+                break;
+            found << text;
+            const std::size_t count = objectsIn(shop.project());
+            shop.click({300, 100.0 + 60 * i});
+            QVERIFY(until([&] {
+                shop.agent->pump();
+                return objectsIn(shop.project()) == count + 1;
+            }));
+            QVERIFY(shop.settles());
+        }
+        shop.messages = told;
+        QVERIFY2(found.count(str("Il")) <= 1 && found.count(since) <= 1, qPrintable(all()));
+        // In an open strip others replace the refused ones, as everybody can see there. Those that
+        // the text has anyway are no change then.
+        const bool isOpen = !isKilled && (way == str("stays") || way == str("other"));
+        const bool isReplaced = isOpen && (since == str("Foo") || since == str("Hl"));
+        if (!since.trimmed().isEmpty() && since != str("-") && !(isOpen && since == str("Hl")))
+            QVERIFY2(found.contains(since), qPrintable(all()));
+        if (!isReplaced)
+            QVERIFY2(found.join(u' ').contains(str("Il")), qPrintable(all()));
+        const bool isKept = (before + told).join(u' ').contains(str("kept for the text tool"));
+        if (!isKilled && !found.isEmpty() && !strip.panel() && way != str("stays") &&
+            way != str("other") && !way.endsWith(str("strip")))
+            QVERIFY2(isKept, qPrintable(all()));
+    }
+
+    // The answer comes just when the box was emptied to write something else.
+    void writingAnewWhenTheRefusalComes() {
+        Workshop shop(0);
+        ShapePanel* strip = nullptr;
+        beginWithAText(shop, strip);
+        QVERIFY(strip && strip->shape());
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(host.hold());
+        auto* words = strip->findChild<QPlainTextEdit*>();
+        auto* line = strip->findChild<QLineEdit*>(str("size"));
+        words->selectAll();
+        QTest::keyClicks(words, str("Il"));
+        line->selectAll();
+        QTest::keyClicks(line, str("2000000000"));
+        QTest::keyClick(line, Qt::Key_Return);
+        words->setFocus();
+        words->selectAll();
+        QTest::keyClick(words, Qt::Key_Delete);
+        QVERIFY(host.goOn());
+        QVERIFY(until([&] { return shop.messages.join(u' ').contains(str("outside its range")); }));
+        QVERIFY(shop.settles());
+        QCOMPARE(words->toPlainText(), str("Il"));
+        QTest::keyClicks(words, str("Foo"));
+        QVERIFY(words->toPlainText().contains(str("Foo")));
     }
 
     // By the keyboard and the button in the window, which leaves the keyboard in the box.
