@@ -7351,6 +7351,124 @@ private slots:
             }
     }
 
+    // The person takes their change back, and somebody else has changed the same part meanwhile.
+    void takenBackIsNoChangeAfterARefusal_data() {
+        QTest::addColumn<QString>("part");
+        QTest::addColumn<bool>("isSeenAgain");
+        for (const char* part : {"text", "align", "family"})
+            for (const bool isSeenAgain : {false, true})
+                QTest::addRow("%s%s", part, isSeenAgain ? ", seen again" : "")
+                    << str(part) << isSeenAgain;
+    }
+    void takenBackIsNoChangeAfterARefusal() {
+        QFETCH(const QString, part);
+        QFETCH(const bool, isSeenAgain);
+        const QMap<QString, QStringList> values{
+            {str("text"), {str("Hl"), str("Hlx"), str("Ab")}},
+            {str("align"), {str("left"), str("right"), str("center")}},
+            {str("family"), {str("DejaVu Sans"), str("DejaVu Serif"), str("DejaVu Sans Mono")}}};
+        QJsonObject has{{str("family"), str("DejaVu Sans")}};
+        ShapePanel strip;
+        strip.take(textWith("v1", has, true), {});
+        auto* side = strip.findChild<QComboBox*>(str("side"));
+        const auto put = [&](const QString& value) {
+            if (part == str("text"))
+                return strip.findChild<QPlainTextEdit*>()->setPlainText(value);
+            auto* box = strip.findChild<QComboBox*>(part);
+            box->setCurrentIndex(part == str("family") ? box->findText(value)
+                                                       : box->findData(value));
+            emit box->activated(box->currentIndex());
+        };
+        side->setCurrentIndex(1);
+        emit side->activated(1);
+        put(values[part][1]);
+        has[part] = values[part][2];
+        strip.take(textWith("v1", has, true), {});
+        put(values[part][0]);
+        if (isSeenAgain) {
+            has[str("em")] = 30;
+            strip.take(textWith("v1", has, true), {});
+        }
+        const auto call = strip.call();
+        QVERIFY(call);
+        QCOMPARE(call->args, (QJsonObject{{str("side"), str("right")}}));
+        strip.follow(*call);
+        strip.takeBack();
+        strip.take(textWith("v1", has, true), {});
+        QVERIFY(strip.call());
+        QCOMPARE(strip.call()->args, call->args);
+    }
+
+    // With the host, and a size that it refuses. The person has taken back what they did to the
+    // words or the font, so those of the other program stay, and only the alignment is theirs.
+    void takenBackInTheWindow_data() {
+        QTest::addColumn<bool>("isFont");
+        QTest::newRow("words") << false;
+        QTest::newRow("font") << true;
+    }
+    void takenBackInTheWindow() {
+        QFETCH(const bool, isFont);
+        Workshop shop(0);
+        ShapePanel* strip = nullptr;
+        beginWithAText(shop, strip);
+        QVERIFY(strip && strip->shape());
+        auto* words = strip->findChild<QPlainTextEdit*>();
+        auto* fonts = strip->findChild<QFontComboBox*>();
+        const auto choose = [&](const QString& family) {
+            fonts->setCurrentIndex(fonts->findText(family));
+            emit fonts->activated(fonts->currentIndex());
+        };
+        auto* align = strip->findChild<QComboBox*>(str("align"));
+        align->setCurrentIndex(align->findData(str("right")));
+        emit align->activated(align->currentIndex());
+        words->moveCursor(QTextCursor::End);
+        if (isFont)
+            choose(str("DejaVu Serif"));
+        else
+            QTest::keyClicks(words, str("x"));
+        QVERIFY(strip->call());
+        QVERIFY(shop.isDoneUnseen("shape.text", {{str("object"), str("v1")},
+                                                 {str("text"), str("Ab")},
+                                                 {str("family"), str("DejaVu Sans Mono")}}));
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return strip->shape()->lettering()->text == str("Ab"); }));
+        if (isFont)
+            choose(str("DejaVu Sans"));
+        else
+            QTest::keyClick(words, Qt::Key_Backspace);
+        QVERIFY(strip->call());
+        QCOMPARE(strip->call()->args, (QJsonObject{{str("align"), str("right")}}));
+        for (const char* size : {"2000000000", "40"}) {
+            auto* line = strip->findChild<QLineEdit*>(str("size"));
+            line->selectAll();
+            QTest::keyClicks(line, str(size));
+            QTest::keyClick(line, Qt::Key_Return);
+            QVERIFY(shop.settles());
+            QTest::qWait(300);
+        }
+        QCOMPARE(shop.messages.size(), 1);
+        QCOMPARE(strip->findChild<QLineEdit*>(str("size"))->text(), str("40"));
+        QCOMPARE(strip->shape()->lettering()->align, doc::TextAlign::Right);
+        QCOMPARE(strip->shape()->lettering()->text, str("Ab"));
+        QCOMPARE(strip->shape()->lettering()->family, str("DejaVu Sans Mono"));
+    }
+
+    static void beginWithAText(Workshop& shop, ShapePanel*& strip) {
+        QVERIFY(shop.isDoneUnseen("draw.text", {{str("on"), str("l1")},
+                                                {str("text"), str("Hl")},
+                                                {str("family"), str("DejaVu Sans")},
+                                                {str("em"), 20},
+                                                {str("at"), QJsonArray{200, 200}}}));
+        QVERIFY(shop.settles());
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Change Shape")->trigger();
+        strip = shop.window.project(0)->findChild<ShapePanel*>();
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return strip->shape().has_value();
+        }));
+    }
+
     // By the keyboard and the button in the window, which leaves the keyboard in the box.
     void typedFontTriedAgainInTheWindow() {
         const QString alias = str("Sans Serif");
