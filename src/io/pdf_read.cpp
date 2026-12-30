@@ -318,10 +318,13 @@ ImportedPdf readPdf(QByteArrayView bytes, const PdfOptions& options) {
     }
     pdf::File file(bytes, options.mostWork);
     const pdf::File::Opened opened = file.open();
-    if (file.isTooLarge() && opened != pdf::File::Opened::Yes)
+    const auto tooLarge = [&] {
         return failure(
             "limit",
             QStringLiteral("The file unpacks to more than %1 bytes.").arg(options.mostWork));
+    };
+    if (file.isTooLarge() && opened != pdf::File::Opened::Yes)
+        return tooLarge();
     switch (opened) {
     case pdf::File::Opened::NotPdf:
         return failure("not_pdf", QStringLiteral("This is not a PDF file."));
@@ -340,6 +343,9 @@ ImportedPdf readPdf(QByteArrayView bytes, const PdfOptions& options) {
     bool byColour = options.layersByColour;
     while (true) {
         const auto pages = static_cast<qint64>(file.pages().size());
+        // Not all pages were looked for then.
+        if (options.page > pages && file.isTooLarge())
+            return tooLarge();
         if (options.page < 1 || options.page > pages)
             return failure("no_such_page",
                            QStringLiteral("There is no page %1. The file has %2.")

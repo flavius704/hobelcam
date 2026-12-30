@@ -13,10 +13,9 @@ constexpr qsizetype kMostOfOneStream = qsizetype(256) << 20;
 constexpr int kMostFilters = 8;
 // The specification names it as the limit of one well known reader, and no file comes near it.
 constexpr qint64 kLargestNumber = 8'388'607;
-// An object takes about so many times the memory its text does.
+// An object takes about so many times the memory its text does, if it does not say more itself.
 constexpr qint64 kWorkForText = 16;
-// At least so much for each array and dictionary, whose text can be a single byte.
-constexpr qint64 kWorkForList = 128;
+constexpr qint64 kWorkForObject = 64; // to keep it, beside what it is made of
 constexpr qint64 kWorkForTable = 2; // a byte of a table, of which little is kept
 constexpr qint64 kWorkForRow = 16;  // of a table that is in a stream
 constexpr int kLongestChain = 32; // of references to references
@@ -95,9 +94,7 @@ bool File::repair() {
     if (!m_pages.empty())
         return true;
     // The tree is missing, but perhaps not what hangs on it.
-    QList<qint64> all = m_places.keys();
-    std::ranges::sort(all);
-    for (const qint64 number : std::as_const(all))
+    for (const qint64 number : m_places.numbers())
         if (const auto page = pointerTo(object(number).value);
             page && resolved(*page, "Type").name() == "Page")
             m_pages.push_back({page, resolved(*page, "Resources"), resolved(*page, "MediaBox"),
@@ -107,9 +104,44 @@ bool File::repair() {
 
 // ---- Where the objects are
 
-void File::setPlace(qint64 number, const Place& place) {
-    if (number >= 0 && number <= kLargestNumber)
-        m_places.insert(number, place);
+// The place in the file as it is, or with the highest bit the number of a stream and the index in
+// it. All bits are set for what is deleted.
+constexpr quint64 kIsInStream = quint64(1) << 63;
+constexpr quint64 kIsDeleted = ~quint64(0);
+constexpr qint64 kMostStream = 0x7ffffffe; // more than any object has
+constexpr qint64 kMostIndex = 0xffffffff;
+
+std::optional<Places::Place> Places::find(qint64 number) const {
+    if (number < 0 || number > kLargestNumber)
+        return {};
+    const auto it = m_all.constFind(static_cast<qint32>(number));
+    if (it == m_all.cend())
+        return {};
+    if (*it == kIsDeleted)
+        return Place{false, -1, 0};
+    if ((*it & kIsInStream) == 0)
+        return Place{false, static_cast<qint64>(*it), 0};
+    return Place{true, static_cast<qint64>((*it & ~kIsInStream) >> 32),
+                 static_cast<qint64>(*it & quint64(kMostIndex))};
+}
+
+void Places::set(qint64 number, const Place& place) {
+    if (number < 0 || number > kLargestNumber)
+        return;
+    quint64 packed = kIsDeleted;
+    if (place.at >= 0 && !place.isInStream)
+        packed = static_cast<quint64>(place.at);
+    else if (place.at >= 0) // what is too large leads nowhere, and so does the largest
+        packed =
+            kIsInStream | static_cast<quint64>(std::min(place.at, kMostStream)) << 32 |
+            static_cast<quint64>(place.index < 0 ? kMostIndex : std::min(place.index, kMostIndex));
+    m_all.insert(static_cast<qint32>(number), packed);
+}
+
+std::vector<qint32> Places::numbers() const {
+    std::vector<qint32> all(m_all.keyBegin(), m_all.keyEnd());
+    std::ranges::sort(all);
+    return all;
 }
 
 bool File::charge(qint64 bytes) {
@@ -124,10 +156,12 @@ bool File::pay(qint64 work) {
 
 std::optional<Value> File::read(Lexer& lexer, qint64 workForByte) {
     const qint64 before = lexer.at() + lexer.readAgain();
-    const qint64 listsBefore = lexer.lists();
+    const qint64 takenBefore = lexer.taken();
+    // One value can take hundreds of megabytes, so it is not paid only when it is complete.
+    lexer.takeAtMost(std::max<qint64>(m_workLeft, 0));
     auto value = lexer.next();
     pay(std::max(workForByte * (lexer.at() + lexer.readAgain() - before),
-                 kWorkForList * (lexer.lists() - listsBefore)));
+                 lexer.taken() - takenBefore));
     return value;
 }
 
@@ -174,7 +208,7 @@ bool File::readTables() {
         }
         for (const qint64 number : deleted)
             if (!m_places.contains(number)) // then no older table counts either
-                setPlace(number, {false, -1, 0});
+                m_places.set(number, {false, -1, 0});
         for (const char* const key : {"Root", "Encrypt"})
             if (const Value& value = entry(trailer, key); !value.isNull())
                 m_trailer.try_emplace(QByteArray(key), value);
@@ -211,7 +245,7 @@ bool File::readTable(Lexer& lexer, Dictionary& trailer, std::vector<qint64>& del
                 return false;
             const qint64 number = *start + i;
             if (kind->word() == "n" && !m_places.contains(number))
-                setPlace(number, {false, *at->integer(), 0});
+                m_places.set(number, {false, *at->integer(), 0});
             else if (kind->word() == "f")
                 deleted.push_back(number);
         }
@@ -273,11 +307,11 @@ bool File::readTableStream(const Stream& stream) {
             if (m_places.contains(start + i))
                 continue;
             if (kind == 1)
-                setPlace(start + i, {false, second, 0});
+                m_places.set(start + i, {false, second, 0});
             else if (kind == 2)
-                setPlace(start + i, {true, second, third});
+                m_places.set(start + i, {true, second, third});
             else if (kind == 0)
-                setPlace(start + i, {false, -1, 0});
+                m_places.set(start + i, {false, -1, 0});
         }
         at = end; // also behind those that cannot count
     }
@@ -325,7 +359,7 @@ void File::lookForObjects() {
         const auto header = headerBefore(m_bytes, obj);
         if (!header)
             continue;
-        setPlace(header->number, {false, header->at, 0});
+        m_places.set(header->number, {false, header->at, 0});
         Lexer lexer(m_bytes, Lexer::References::Read, obj + qsizetype(qstrlen("obj")));
         const auto value = lexer.next();
         mostRead -= lexer.at() - obj + lexer.readAgain();
@@ -357,18 +391,21 @@ void File::lookForObjects() {
         if (const ObjectStream* const all = objectStream(number))
             for (std::size_t i = 0; i < all->objects.size(); ++i) {
                 const qint64 inner = all->objects[i].first;
-                if (const auto known = m_places.constFind(inner);
-                    known == m_places.cend() || known->isInStream)
-                    setPlace(inner, {true, number, qint64(i)});
+                if (const auto known = m_places.find(inner); !known || known->isInStream)
+                    m_places.set(inner, {true, number, qint64(i)});
             }
     m_objects.clear();
     if (entry(m_trailer, "Root").isNull() || !resolved(m_trailer, "Root").dictionary()) {
         if (catalog < 0)
-            for (auto it = m_places.cbegin(); it != m_places.cend() && catalog < 0; ++it)
-                if (it->isInStream) // the others have been looked at
-                    if (const auto one = pointerTo(object(it.key()).value);
-                        one && entry(*one, "Type").name() == "Catalog")
-                        catalog = it.key();
+            for (const qint32 number : m_places.numbers()) {
+                if (!m_places.find(number)->isInStream) // these have been looked at
+                    continue;
+                const auto one = pointerTo(object(number).value);
+                if (one && entry(*one, "Type").name() == "Catalog") {
+                    catalog = number;
+                    break;
+                }
+            }
         m_trailer.insert_or_assign(QByteArray("Root"), Value{Reference{catalog, 0}});
     }
 }
@@ -405,11 +442,13 @@ std::optional<Stream> File::stream(const Value& reference) {
 File::Object File::object(qint64 number) {
     if (const auto known = m_objects.constFind(number); known != m_objects.cend())
         return *known;
-    const auto place = m_places.constFind(number);
+    // Nothing more is read, and noting that for each of millions takes memory too.
+    if (m_workLeft < 0)
+        return {};
+    const auto place = m_places.find(number);
     // The length of a stream can be said to be in the stream itself, or in another one whose length
     // is in the next, and so on.
-    if (place == m_places.cend() || place->at < 0 || m_reading.contains(number) ||
-        m_reading.size() >= kMostAtOnce)
+    if (!place || place->at < 0 || m_reading.contains(number) || m_reading.size() >= kMostAtOnce)
         return {};
     const Place where = *place;
     m_reading.insert(number);
@@ -419,6 +458,7 @@ File::Object File::object(qint64 number) {
         m_isStrange = true;
         return {};
     }
+    pay(kWorkForObject);
     m_objects.insert(number, *it);
     return *it;
 }
@@ -521,7 +561,11 @@ const File::ObjectStream* File::objectStream(qint64 number) {
                 break;
             if (!pay(kWorkForText))
                 break;
-            result->objects.emplace_back(*inner->integer(), first + *offset->integer());
+            const qint64 inside = *inner->integer();
+            const qint64 at = first + *offset->integer();
+            result->objects.emplace_back(
+                inside >= 0 && inside <= kLargestNumber ? static_cast<qint32>(inside) : -1,
+                static_cast<qint32>(std::min<qint64>(at, std::numeric_limits<qint32>::max())));
         }
     }
     m_objectStreams.insert(number, result);
@@ -530,13 +574,12 @@ const File::ObjectStream* File::objectStream(qint64 number) {
 
 std::optional<File::Object> File::objectIn(const Place& place, qint64 number) {
     // A stream of objects cannot be in one itself.
-    if (const auto outer = m_places.constFind(place.at);
-        outer == m_places.cend() || outer->isInStream)
+    if (const auto outer = m_places.find(place.at); !outer || outer->isInStream)
         return {};
     const ObjectStream* const all = objectStream(place.at);
     if (!all)
         return {};
-    const auto isIt = [&](const std::pair<qint64, qint64>& each) { return each.first == number; };
+    const auto isIt = [&](const auto& each) { return each.first == number; };
     auto it = all->objects.end();
     if (place.index >= 0 && place.index < qint64(all->objects.size()))
         it = all->objects.begin() + place.index;
@@ -630,9 +673,9 @@ bool File::findCatalog() {
 void File::findPages() {
     struct Node {
         Value value;
-        Page from;
+        std::shared_ptr<const Page> from; // the same for all kids of one list
     };
-    std::vector<Node> next{{entry(*m_catalog, "Pages"), {}}};
+    std::vector<Node> next{{entry(*m_catalog, "Pages"), std::make_shared<const Page>()}};
     QSet<qint64> seen;
     // Lists of kids that are done, for a kid inside its own list has no number. They are kept, so
     // that no other list gets the place in memory of one of them.
@@ -647,7 +690,7 @@ void File::findPages() {
                 continue;
             seen.insert(reference->number);
         }
-        Page page = node.from;
+        Page page = *node.from;
         page.dictionary = pointerTo(resolved(node.value));
         if (!page.dictionary)
             continue;
@@ -669,8 +712,9 @@ void File::findPages() {
             // page.
             if (!charge(kKid * std::ssize(*all)))
                 break;
+            const auto from = std::make_shared<const Page>(std::move(page));
             for (auto it = all->rbegin(); it != all->rend(); ++it)
-                next.push_back({*it, page});
+                next.push_back({*it, from});
         } else {
             m_pages.push_back(std::move(page));
         }
