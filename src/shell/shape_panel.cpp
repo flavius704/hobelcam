@@ -13,6 +13,7 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 
+#include <tuple>
 #include <utility>
 
 namespace hobel::shell {
@@ -127,6 +128,41 @@ bool ShapePanel::hasKeyboard() const {
     return m_fields && m_fields->isAncestorOf(window()->focusWidget());
 }
 
+// The person is changing a part of the text. What they have not touched shows what the text has
+// now, or it would count as their change after a refusal, and undo what somebody else did.
+void ShapePanel::followOthers() {
+    const auto fontOf = [](const Lettering& each) {
+        return std::tie(each.family, each.style, each.weight, each.isItalic);
+    };
+    const Lettering text = *m_shape->lettering();
+    const Lettering before = m_lettering->lettering();
+    Lettering& shown = m_written->shown;
+    const bool isFontTheirs = !m_written->isFontChosen && fontOf(before) == fontOf(shown);
+    if (before.text == shown.text)
+        m_lettering->showText(text.text);
+    if (before.align == shown.align)
+        m_lettering->showAlign(text.align);
+    if (before.side == shown.side)
+        m_lettering->showSide(text.side);
+    // Not each time, as the person may be typing the name of another one.
+    if (isFontTheirs &&
+        (fontOf(text) != fontOf(m_followed) || (!m_written->hasFont && m_lettering->hasFont(text))))
+        m_written->hasFont = m_lettering->showFont(text);
+    const Lettering now = m_lettering->lettering();
+    if (before.text == shown.text)
+        shown.text = now.text;
+    if (before.align == shown.align)
+        shown.align = now.align;
+    if (before.side == shown.side)
+        shown.side = now.side;
+    if (isFontTheirs) {
+        shown.family = now.family;
+        shown.style = now.style;
+        shown.weight = now.weight;
+        shown.isItalic = now.isItalic;
+    }
+}
+
 void ShapePanel::showNumbers(bool areOthers) {
     const bool hadKeyboard = hasKeyboard();
     if (m_shape && m_tool != &m_shape->tool()) {
@@ -152,21 +188,11 @@ void ShapePanel::showNumbers(bool areOthers) {
                 (!m_written->isFontChosen && m_lettering->lettering() == m_written->shown))) {
         const bool hasFont = m_lettering->show(*m_shape->lettering());
         m_written = {m_lettering->lettering(), {}, hasFont};
-    } else if (m_lettering && !m_written->hasFont && m_lettering->hasFont(*m_shape->lettering())) {
-        // Somebody else gave the text a font that is installed. It stays, unless the person has
-        // chosen another one here.
-        const Lettering now = m_lettering->lettering();
-        Lettering& shown = m_written->shown;
-        if (!m_written->isFontChosen && now.family == shown.family && now.style == shown.style) {
-            m_lettering->showFont(*m_shape->lettering());
-            const Lettering font = m_lettering->lettering();
-            shown.family = font.family;
-            shown.style = font.style;
-            shown.weight = font.weight;
-            shown.isItalic = font.isItalic;
-            m_written->hasFont = true;
-        }
+    } else if (m_lettering) {
+        followOthers();
     }
+    if (m_lettering && m_shape)
+        m_followed = *m_shape->lettering();
     m_isFontHere = m_lettering && m_shape && m_lettering->hasFont(*m_shape->lettering());
     look();
     // The field that had it may be gone or off, and then it would be at a button.

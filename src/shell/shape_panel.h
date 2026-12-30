@@ -52,6 +52,7 @@ private:
     void build(); // the fields for this kind of shape
     void add(const PathField& field, QBoxLayout& row);
     void showNumbers(bool areOthers);
+    void followOthers();
     std::optional<ShapeNumbers::Call> call(QString& why) const;
     bool hasKeyboard() const; // one of the fields
     void look();
@@ -68,6 +69,7 @@ private:
     // What the box had in it before the person did anything. The box can only show what is
     // installed, so this is not always what the text has.
     std::optional<ShapeNumbers::Rewritten> m_written;
+    Lettering m_followed;      // what the text had when the box was last brought up to date
     bool m_isFontHere = false; // the one the text has now, which others can change meanwhile
     struct Before {
         ShapeNumbers shape;

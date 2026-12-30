@@ -35,6 +35,8 @@ public:
     Lettering lettering() const;
     // Says nothing about it, and leaves alone what is the same already.
     void showText(const QString& text);
+    void showAlign(doc::TextAlign align);
+    void showSide(doc::CurveSide side);
     // The same for all of it, as something new that Undo does not go behind. False if this font is
     // not installed. Then it shows the one it began with, not what was chosen for another text.
     bool show(const Lettering& lettering);

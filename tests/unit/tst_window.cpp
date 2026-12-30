@@ -6989,6 +6989,36 @@ private slots:
         QCOMPARE(strip.call()->args, call->args);
     }
 
+    // What waits stays, and the rest shows what the text has now.
+    void boxFollowsWhileWordsWait() {
+        if (!QFontDatabase::families().contains(str("DejaVu Serif")) ||
+            !QFontDatabase::families().contains(str("DejaVu Sans")))
+            QSKIP("needs these fonts");
+        ShapePanel strip;
+        strip.take(textWith("v1", {{str("family"), str("DejaVu Sans")}}, true), {});
+        auto* words = strip.findChild<QPlainTextEdit*>();
+        words->setPlainText(str("Il"));
+        strip.take(textWith("v1",
+                            {{str("family"), str("DejaVu Serif")},
+                             {str("align"), str("right")},
+                             {str("side"), str("right")}},
+                            true),
+                   {});
+        QCOMPARE(words->toPlainText(), str("Il"));
+        QCOMPARE(strip.findChild<QFontComboBox*>()->currentFont().family(), str("DejaVu Serif"));
+        for (const char* name : {"align", "side"})
+            QCOMPARE(strip.findChild<QComboBox*>(str(name))->currentData().toString(),
+                     str("right"));
+        QVERIFY(strip.call());
+        QCOMPARE(strip.call()->args, (QJsonObject{{str("text"), str("Il")}}));
+        // A choice made before still waits, and one made after it is seen against the new state.
+        auto* align = strip.findChild<QComboBox*>(str("align"));
+        align->setCurrentIndex(0);
+        emit align->activated(0);
+        QCOMPARE(strip.call()->args,
+                 (QJsonObject{{str("text"), str("Il")}, {str("align"), str("left")}}));
+    }
+
     // The font of the text goes missing while the words wait. Then the change needs another font,
     // and the strip says so.
     void fontGoesMissingWhileWordsWait() {
