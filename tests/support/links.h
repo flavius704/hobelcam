@@ -35,10 +35,14 @@ namespace hobel::test {
 #endif
 }
 
-// Windows lets only some users make links.
+// Windows lets only some users make links. Elsewhere a test has to fail if it cannot make one.
 [[nodiscard]] inline bool canMakeLinks() {
+#ifdef Q_OS_WIN
     const QTemporaryDir dir;
     return dir.isValid() && makeLink(dir.path(), dir.filePath(QStringLiteral("link")));
+#else
+    return true;
+#endif
 }
 
 // What `ln file name` makes: a second name of the same file.

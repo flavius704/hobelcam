@@ -160,11 +160,12 @@ namespace detail {
 constexpr DWORD kNothingNew = FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD;
 
 // An administrator may have the right to restore files, and whoever has it switched on makes and
-// renames folders wherever they like. Programs that are started later get what is left.
-inline void restoreNothing() {
+// renames folders wherever they like. Programs that are started later get what is left, so it is
+// given up before the test starts any.
+inline bool restoreNothing() {
     HANDLE token = nullptr;
     if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token))
-        return;
+        return false;
     for (const wchar_t* name : {SE_RESTORE_NAME, SE_BACKUP_NAME}) {
         TOKEN_PRIVILEGES one{};
         one.PrivilegeCount = 1;
@@ -172,7 +173,10 @@ inline void restoreNothing() {
             ::AdjustTokenPrivileges(token, FALSE, &one, 0, nullptr, nullptr);
     }
     ::CloseHandle(token);
+    return true;
 }
+
+inline const bool kRestoresNothing = restoreNothing();
 
 inline bool isOurs(PACL entries, DWORD index, PSID everyone) {
     void* entry = nullptr;
@@ -184,13 +188,17 @@ inline bool isOurs(PACL entries, DWORD index, PSID everyone) {
 }
 
 // SetNamedSecurityInfoW would work out the rights of all that is in the folder again.
-inline bool setRights(const std::wstring& folder, PACL entries, bool areInherited) {
+inline bool setRights(const std::wstring& folder, PACL entries,
+                      SECURITY_DESCRIPTOR_CONTROL before) {
     SECURITY_DESCRIPTOR rights{};
     const auto inherited =
         static_cast<SECURITY_DESCRIPTOR_CONTROL>(SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ);
     return ::InitializeSecurityDescriptor(&rights, SECURITY_DESCRIPTOR_REVISION) &&
            ::SetSecurityDescriptorDacl(&rights, TRUE, entries, FALSE) &&
-           (!areInherited || ::SetSecurityDescriptorControl(&rights, inherited, inherited)) &&
+           ((before & SE_DACL_AUTO_INHERITED) == 0 ||
+            ::SetSecurityDescriptorControl(&rights, inherited, inherited)) &&
+           ((before & SE_DACL_PROTECTED) == 0 ||
+            ::SetSecurityDescriptorControl(&rights, SE_DACL_PROTECTED, SE_DACL_PROTECTED)) &&
            ::SetFileSecurityW(folder.c_str(), DACL_SECURITY_INFORMATION, &rights);
 }
 
@@ -211,15 +219,13 @@ inline bool letWriteInto(const QString& folder, bool isAllowed) {
     DWORD size = static_cast<DWORD>(everyone.size());
     bool isDone = ::GetSecurityDescriptorControl(all, &control, &revision) &&
                   ::CreateWellKnownSid(WinWorldSid, nullptr, everyone.data(), &size);
-    const bool areInherited = (control & SE_DACL_AUTO_INHERITED) != 0;
     if (isDone && isAllowed) {
         // Only what was added here: everyone can have had rights before.
         for (DWORD i = old ? old->AceCount : 0; i-- > 0;)
             if (detail::isOurs(old, i, everyone.data()))
                 isDone = ::DeleteAce(old, i) && isDone;
-        isDone = isDone && detail::setRights(name, old, areInherited);
+        isDone = isDone && detail::setRights(name, old, control);
     } else if (isDone) {
-        detail::restoreNothing();
         EXPLICIT_ACCESSW entry{};
         entry.grfAccessPermissions = detail::kNothingNew;
         entry.grfAccessMode = DENY_ACCESS;
@@ -227,7 +233,7 @@ inline bool letWriteInto(const QString& folder, bool isAllowed) {
         ::BuildTrusteeWithSidW(&entry.Trustee, everyone.data());
         PACL changed = nullptr;
         isDone = ::SetEntriesInAclW(1, &entry, old, &changed) == ERROR_SUCCESS &&
-                 detail::setRights(name, changed, areInherited);
+                 detail::setRights(name, changed, control);
         ::LocalFree(changed);
     }
     ::LocalFree(all);

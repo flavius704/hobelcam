@@ -1230,16 +1230,22 @@ private slots:
         QVERIFY(QFile::setPermissions(file("theirs"), kAll));
         write(file("theirs/") + path.key() + str(".json"), "of somebody else");
         write(file("theirs/") + path.key() + str(".lock"), "of somebody else");
-        QVERIFY(QDir(registry).removeRecursively());
+        // Held meanwhile: it looks so often that it would put its own back in between.
+        const auto number = pid_t(gui->process->processId());
+        QCOMPARE(::kill(number, SIGSTOP), 0);
+        bool isPut = QDir(registry).removeRecursively();
         if (what == u"nothing above")
-            QVERIFY(QDir(m_dir->path()).rmdir(str("run")));
+            isPut = isPut && QDir(m_dir->path()).rmdir(str("run"));
         else if (what == u"link")
-            QVERIFY(makeLink(file("theirs"), registry));
+            isPut = isPut && makeLink(file("theirs"), registry);
         else if (what == u"file")
             write(registry, "of somebody else");
         else
-            QVERIFY(QDir().mkdir(registry) && ::chmod(QFile::encodeName(registry).constData(),
-                                                      what == u"read only" ? 0500 : 0777) == 0);
+            isPut = isPut && QDir().mkdir(registry) &&
+                    ::chmod(QFile::encodeName(registry).constData(),
+                            what == u"read only" ? 0500 : 0777) == 0;
+        QCOMPARE(::kill(number, SIGCONT), 0);
+        QVERIFY(isPut);
         QTest::qWait(300);
         QCOMPARE(doneAt(draw(*gui)), 3);
         QCOMPARE(doneAt(save(*gui)), 3);
