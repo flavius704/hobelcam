@@ -1030,6 +1030,40 @@ private slots:
         QVERIFY2(std::abs(length - (20.0 + 3.0 * std::numbers::pi)) < 0.05, qPrintable(text(made)));
     }
 
+    // Cubics that hardly leave their start are nothing but a disc on each side. Several of them,
+    // and no other piece, once crashed the program.
+    void onlyHooks_data() {
+        QTest::addColumn<double>("size");
+        QTest::newRow("0.002 mm") << 0.002;
+        QTest::newRow("0.004 mm") << 0.004;
+        QTest::newRow("0.007 mm") << 0.007;
+    }
+    void onlyHooks() {
+        QFETCH(double, size);
+        const auto hook = [size](Vec2 at) {
+            return *ContourBuilder(at)
+                        .cubicTo(at + Vec2{size, 0.0}, at + Vec2{size, 0.01 * size},
+                                 at + Vec2{0.0, 0.01 * size})
+                        .open();
+        };
+        const Vec2 meet{0.0, 0.01 * size};
+        const Contour corner =
+            *ContourBuilder({0, 0})
+                 .cubicTo({size, 0.0}, {size, meet.y}, meet)
+                 .cubicTo({0.0, size}, {0.01 * size, size}, {0.01 * size, meet.y})
+                 .open();
+        for (const OffsetCorners corners : {kRound, kSharp, kBevel}) {
+            const auto made = outlineOf({hook({0, 0}), hook({10, 0})}, 3.0, corners);
+            QVERIFY(made && made->size() == 2);
+            for (const Contour& disc : *made)
+                QVERIFY2(std::abs(disc.signedArea() - 9.0 * pi) < 20.0 * size,
+                         qPrintable(text(disc)));
+            QVERIFY(outlineOf({hook({0, 0}), hook({10, 0})}, 3.0, corners, LineEnds::Flat));
+            for (const LineSide side : {kLeft, kRight})
+                QVERIFY(parallel(corner, 3.0, side, corners));
+        }
+    }
+
 private:
     static void stepsInOnePlace(int count) {
         constexpr double kBy = 4.0;
