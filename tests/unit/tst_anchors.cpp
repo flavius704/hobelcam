@@ -160,6 +160,7 @@ private slots:
     void places_data();
     void places();
     void otherLettersStay();
+    void accentsBetweenSigns();
     void accentsOfSeveralSides();
     void furtherAway();
     void manyOnOneLetter();
@@ -212,6 +213,11 @@ void TestAnchors::places_data() {
     QTest::newRow("read from the right, behind a sign")
         << Glyphs{kSign, kUpper, kAccent, kLetter} << Points{letter, {1200, 1050}, low, letter}
         << Points{letter, {1200, -350}, right, letter};
+    // Letters on both sides of the accent: it goes on the first, as if there were no sign.
+    const QPointF next(2000, 50);
+    QTest::newRow("two letters and a sign")
+        << Glyphs{kLetter, kAccent, kLetter, kSign} << Points{letter, low, next, behind}
+        << Points{letter, right, next, behind};
     QTest::newRow("first of two joined")
         << Glyphs{kJoined, kAccent} << Points{letter, {1100, 1350}} << Points{letter, {1100, -50}};
     QTest::newRow("second of two joined")
@@ -242,6 +248,16 @@ void TestAnchors::otherLettersStay() {
 }
 
 // One that stands on the letter comes between two that stand on each other.
+// Without a letter that has places, nothing says that the way is turned.
+void TestAnchors::accentsBetweenSigns() {
+    const QByteArray table =
+        gpos({{6, subtable({{kUpper, plain(100, 600)}}, {{kAccent, byPoint(100, 900)}})}});
+    const QPointF sign(1000, 50);
+    QCOMPARE(Anchors(table).setRight({kSign, kAccent, kUpper, kSign}, {3, 3, 3, 3},
+                                     {sign, sign, {1000, 1550}, sign}),
+             (QList<QPointF>{sign, sign, {1000, -250}, sign}));
+}
+
 void TestAnchors::accentsOfSeveralSides() {
     const QList<quint32> glyphs{kLetter, kAccent, kPointAccent, kUpper};
     const QList<QPointF> before{{0, 0}, {200, 1300}, {200, 100}, {200, 1000}};
