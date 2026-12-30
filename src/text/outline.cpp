@@ -5,6 +5,8 @@
 #include "geom/tolerance.h"
 #include "geom/track.h"
 #include "geom/transform.h"
+#include "text/anchors.h"
+#include "text/font_table.h"
 
 #include <QFont>
 #include <QFontDatabase>
@@ -121,13 +123,6 @@ double unitsOf(const QRawFont& font) {
     if (head.size() < 20)
         return font.unitsPerEm();
     return 256.0 * static_cast<unsigned char>(head[18]) + static_cast<unsigned char>(head[19]);
-}
-
-// The numbers in a table of a font, the high byte first. 0 behind its end.
-qsizetype numberIn(QByteArrayView table, qsizetype at) {
-    if (at < 0 || at + 2 > table.size())
-        return 0;
-    return 256 * static_cast<unsigned char>(table[at]) + static_cast<unsigned char>(table[at + 1]);
 }
 
 // The weights and widths a variable font has names for: the table "fvar".
@@ -760,8 +755,13 @@ public:
         for (const QGlyphRun& run : line.runs()) {
             const QRawFont raw = run.rawFont();
             const auto glyphs = run.glyphIndexes();
-            const auto positions = run.positions();
             const auto starts = run.stringIndexes();
+            // Spaced text has a run for every letter, and the table can be large.
+            if (!m_anchors || raw != m_anchorsOf) {
+                m_anchors.emplace(raw.fontTable("GPOS"));
+                m_anchorsOf = raw;
+            }
+            const auto positions = m_anchors->setRight(glyphs, starts, run.positions());
             for (qsizetype i = 0; i < glyphs.size(); ++i) {
                 if (!goesOn())
                     return cancelled();
@@ -840,6 +840,8 @@ public:
 
 private:
     QString m_family;
+    QRawFont m_anchorsOf;
+    std::optional<Anchors> m_anchors;
     const Font& m_font;
     Converter m_converter;
     QStringList m_missing;
