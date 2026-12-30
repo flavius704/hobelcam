@@ -126,7 +126,7 @@ std::vector<Anchors::Anchor> Anchors::anchorsOf(const Subtable& table, quint32 g
 }
 
 QList<QPointF> Anchors::setRight(const QList<quint32>& glyphs, const QList<qsizetype>& starts,
-                                 QList<QPointF> positions) {
+                                 QList<QPointF> positions, bool isRightToLeft) {
     const qsizetype count = std::min({glyphs.size(), starts.size(), positions.size()});
     if (m_subtables.empty())
         return positions;
@@ -193,9 +193,10 @@ QList<QPointF> Anchors::setRight(const QList<quint32>& glyphs, const QList<qsize
         for (qsizetype i = first; i < end; ++i)
             areAccents.push_back(isAccent(glyphs[i]));
         m_steps += (end - first) * std::ssize(m_subtables);
-        // From the letter to its accents, whichever way the text is read.
-        const bool isTurned = areAccents.front() && !areAccents.back();
-        const auto at = [&](qsizetype step) { return isTurned ? end - 1 - step : first + step; };
+        // From the letter to its accents.
+        const auto at = [&](qsizetype step) {
+            return isRightToLeft ? end - 1 - step : first + step;
+        };
         std::vector<qsizetype> letters;
         std::vector<qsizetype> accents;
         for (qsizetype step = 0; step < end - first; ++step) {

@@ -203,6 +203,8 @@ private slots:
     void ligaturesStayWithoutSpacing();
     void requiredFormsStay();
     void lettersAreUnits();
+    void accentsBehindSigns_data();
+    void accentsBehindSigns();
     void rightToLeft();
     void styles();
     void oneNameOfTwoMakers();
@@ -640,6 +642,49 @@ void TestText::lettersAreUnits() {
 }
 
 // Left and right are positions, and a number inside Hebrew reads from left to right.
+void TestText::accentsBehindSigns_data() {
+    QTest::addColumn<QString>("plain");
+    QTest::addColumn<QString>("parted");
+    QTest::newRow("between letters")
+        << QStringLiteral("ox\u0301o") << QStringLiteral("ox\u200c\u0301o");
+    QTest::newRow("two of them") << QStringLiteral("ox\u0323\u0301o")
+                                 << QStringLiteral("ox\u200b\u0323\u200c\u0301o");
+    QTest::newRow("on the last letter")
+        << QStringLiteral("ox\u0301") << QStringLiteral("ox\u200c\u0301");
+    QTest::newRow("read from the right") << QStringLiteral("\u05D3\u05E9\u05B7\u05D3")
+                                         << QStringLiteral("\u05D3\u05E9\u200c\u05B7\u05D3");
+}
+
+// A sign that nobody sees takes the accent away from its letter in Qt, but not for the reader.
+void TestText::accentsBehindSigns() {
+    if (!installed(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    QFETCH(const QString, plain);
+    QFETCH(const QString, parted);
+    for (const double spacing : {0.0, 0.3, -0.1}) {
+        doc::TextShape shape = shapeOf(kDejaVu, plain);
+        shape.letterSpacing = spacing;
+        const auto wanted = text::outlineOf(shape);
+        shape.text = parted;
+        const auto found = text::outlineOf(shape);
+        QVERIFY(wanted && found);
+        QCOMPARE(found.value().size(), wanted.value().size());
+        for (std::size_t i = 0; i < wanted.value().size(); ++i) {
+            const geom::Bounds a = found.value()[i].bounds();
+            const geom::Bounds b = wanted.value()[i].bounds();
+            QVERIFY2(geom::distance(a.min, b.min) < 0.01 && geom::distance(a.max, b.max) < 0.01,
+                     qPrintable(QStringLiteral("%1: %2 %3")
+                                    .arg(spacing)
+                                    .arg(a.min.x - b.min.x)
+                                    .arg(a.min.y - b.min.y)));
+        }
+    }
+    // The accent is read the other way than its letter, and letters stand between them.
+    doc::TextShape shape = shapeOf(kDejaVu, QStringLiteral("x\u202B\u0301\u05D3\u202Cx"));
+    shape.letterSpacing = 0.3;
+    QVERIFY(text::outlineOf(shape));
+}
+
 void TestText::rightToLeft() {
     if (!installed(kDejaVu))
         QSKIP("DejaVu Sans is not installed");

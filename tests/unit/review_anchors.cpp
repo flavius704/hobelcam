@@ -247,8 +247,6 @@ void ReviewAnchors::signBeforeAccent() {
         isRound ? farthest(text::outlineAlong(onArc(plain)), text::outlineAlong(onArc(parted)))
                 : farthest(text::outlineOf(onLine(plain, spacing)),
                            text::outlineOf(onLine(parted, spacing)));
-    if (isRound || spacing != 0.0)
-        QEXPECT_FAIL("", "The accent is spaced and turned as a letter of its own", Continue);
     QVERIFY2(off < 0.01, qPrintable(QString::number(off)));
 }
 
