@@ -53,12 +53,26 @@ void TestNumber::parse() {
     QCOMPARE(parseNumber("+5"), std::optional(5.0));
     QCOMPARE(parseNumber("1e3"), std::optional(1000.0));
     QCOMPARE(parseNumber("1E-3"), std::optional(0.001));
+    QCOMPARE(parseNumber("5."), std::optional(5.0));
+    QCOMPARE(parseNumber("1e+3"), std::optional(1000.0));
+    QCOMPARE(parseNumber("0e999"), std::optional(0.0));
+    QCOMPARE(parseNumber("0.0e-999"), std::optional(0.0));
+    // Each digit counts, also of a number that is longer than any a program writes.
+    QCOMPARE(parseNumber("1" + std::string(60, '0')), std::optional(1e60));
+    QCOMPARE(parseNumber("0." + std::string(60, '0') + "1"), std::optional(1e-61));
+    // Halfway between two doubles, and just above it.
+    QCOMPARE(parseNumber("9007199254740993"), std::optional(9007199254740992.0));
+    QCOMPARE(parseNumber("9007199254740993." + std::string(60, '0') + "1"),
+             std::optional(9007199254740994.0));
 }
 
 void TestNumber::parseRefuses_data() {
     QTest::addColumn<QByteArray>("text");
-    for (const char* text : {"", " 1", "1 ", "1,5", "1.5mm", "+", "-", "+-5", "++5", "inf", "nan",
-                             "-inf", "1e999", "0x10", "1.2.3"})
+    for (const char* text :
+         {"",    " 1",  "1 ",   "1,5",   "1.5mm",  "+",       "-",        "+-5",    "++5",
+          "inf", "nan", "-inf", "1e999", "0x10",   "1.2.3",   ".",        "-.",     "e5",
+          ".e5", "1e",  "1e+",  "1e5.0", "1e-999", "-1e-999", "infinity", "nan(1)", "0x1p3",
+          "1f",  "\t1", "1\n",  "1 000", "- 1",    "--1"})
         QTest::newRow(text) << QByteArray(text);
 }
 
