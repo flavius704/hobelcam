@@ -33,6 +33,11 @@ std::optional<QString> placeOf(const QString& path) {
     const auto real = proto::placeBehind(path);
     if (!real)
         return std::nullopt;
+    // "out::$INDEX_ALLOCATION" is another name of the folder "out", also if that is a junction, and
+    // does not look like one then. Only the one behind the letter of a disk stands for nothing
+    // else.
+    if (!real->isCertain && real->path.lastIndexOf(u':') > 1)
+        return QString();
     // A disk that is mounted in a folder looks like a junction, but Windows says where it is.
     for (QString at = real->isCertain ? QString() : real->path; !at.isEmpty();) {
         const QFileInfo info(at);
