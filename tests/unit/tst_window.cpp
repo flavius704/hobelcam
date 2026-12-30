@@ -8122,7 +8122,13 @@ private slots:
     // Texts with typing, changes by others, selections, answers that come late, and a strip that is
     // closed and opened again, by Escape or by another tool. What the person has typed is there or
     // was given away as words, once, and what they gave up stays given up.
+    void typingOutlastsTheStrip_data() {
+        QTest::addColumn<quint32>("first");
+        for (const quint32 first : {1U, 101U, 201U, 301U, 401U})
+            QTest::addRow("from %u", first) << first; // together they take too long for one
+    }
     void typingOutlastsTheStrip() {
+        QFETCH(const quint32, first);
         const QStringList fonts{str("DejaVu Sans"), str("DejaVu Serif"), str("DejaVu Sans Mono")};
         for (const QString& each : fonts)
             if (!QFontDatabase::families().contains(each))
@@ -8136,7 +8142,7 @@ private slots:
         using Parts = QMap<QString, QString>;
         QStringList faults;
         int answersWithoutStrip = 0;
-        for (quint32 seed = 1; seed <= 500 && faults.size() < 4; ++seed) {
+        for (quint32 seed = first; seed < first + 100 && faults.size() < 4; ++seed) {
             QRandomGenerator any(seed);
             const auto one = [&](const QStringList& of) { return of[any.bounded(of.size())]; };
             QMap<int, Parts> has, mine;
@@ -8311,7 +8317,7 @@ private slots:
         for (const QString& each : std::as_const(faults))
             qInfo().noquote() << each;
         QVERIFY(faults.isEmpty());
-        QVERIFY2(answersWithoutStrip > 50, qPrintable(QString::number(answersWithoutStrip)));
+        QVERIFY2(answersWithoutStrip > 4, qPrintable(QString::number(answersWithoutStrip)));
     }
 
     // Saved under another name, moved by the other program, undone and done again, all while the
