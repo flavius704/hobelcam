@@ -459,9 +459,6 @@ private slots:
             QTest::addRow("%d", length) << length;
     }
     void anyNameTheSame() {
-#ifdef Q_OS_WIN
-        QSKIP("Links and permissions work differently there.");
-#else
         QFETCH(const int, length);
         QVERIFY(QFile::remove(path()));
         const QString name(length, u'x');
@@ -473,6 +470,7 @@ private slots:
 
         // A new file may be read by whoever the umask lets read it, as any other.
         QVERIFY(save(file, "new"));
+#ifndef Q_OS_WIN // Its files have no such bits: a new one takes its rights from the folder.
         const QString plain = m_dir->filePath(str("plain"));
         QFile other(plain);
         QVERIFY(other.open(QIODevice::WriteOnly));
@@ -491,6 +489,7 @@ private slots:
             QVERIFY(!staged.replace());
         }
         QVERIFY(!(QFile::permissions(file) & (QFile::ReadGroup | QFile::ReadOther)));
+#endif
 
         // Two at once do not disturb each other, and the last one wins.
         {
@@ -513,13 +512,27 @@ private slots:
         QCOMPARE(bytesOf(file), "one");
         QCOMPARE(files(), QStringList{name});
 
-        // A relative name, and a relative link in another folder.
+        // A relative name.
         const QString before = QDir::currentPath();
         QVERIFY(QDir::setCurrent(m_dir->path()));
         const bool isSaved = save(name, "relative");
         QVERIFY(QDir::setCurrent(before));
         QVERIFY(isSaved);
         QCOMPARE(bytesOf(file), "relative");
+
+        // The folder refuses new files.
+#ifndef Q_OS_WIN
+        const auto all = QFile::permissions(m_dir->path());
+        QVERIFY(QFile::setPermissions(m_dir->path(), QFile::ReadOwner | QFile::ExeOwner));
+        const bool isRefused = !save(file, "no");
+        QVERIFY(QFile::setPermissions(m_dir->path(), all));
+        QVERIFY(isRefused);
+        QCOMPARE(bytesOf(file), "relative");
+#endif
+
+        // A relative link in another folder.
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         QVERIFY(QDir(m_dir->path()).mkdir(str("inside")));
         const QString link = m_dir->filePath(str("inside/link"));
         QVERIFY(makeLink(str("../") + name, link));
@@ -527,15 +540,6 @@ private slots:
         QVERIFY(QFileInfo(link).isSymLink());
         QCOMPARE(bytesOf(file), "by link");
         QCOMPARE(files(), QStringList{name});
-
-        // The folder refuses new files.
-        const auto all = QFile::permissions(m_dir->path());
-        QVERIFY(QFile::setPermissions(m_dir->path(), QFile::ReadOwner | QFile::ExeOwner));
-        const bool isRefused = !save(file, "no");
-        QVERIFY(QFile::setPermissions(m_dir->path(), all));
-        QVERIFY(isRefused);
-        QCOMPARE(bytesOf(file), "by link");
-#endif
     }
 
     // A link to a link to a file that is not there yet.

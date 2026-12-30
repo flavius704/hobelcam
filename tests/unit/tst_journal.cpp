@@ -7,6 +7,7 @@
 #include "io/doc_bytes.h"
 #include "io/record_file.h"
 #include "io/staged_file.h"
+#include "support/links.h"
 #include "support/test_parts.h"
 #include "unit/doc_samples.h"
 
@@ -27,6 +28,8 @@
 
 using namespace hobel;
 using namespace hobel::doc;
+using hobel::test::canMakeLinks;
+using hobel::test::makeLink;
 using host::Journal;
 using host::JournalFolder;
 using host::SavedFile;
@@ -287,13 +290,12 @@ private slots:
 
     // It does not exist, and still has the name.
     void linkToNothingInTheWay() {
-#ifdef Q_OS_WIN
-        QSKIP("Needs links.");
-#endif
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         const QString journal = journalOf("a.hbl");
         QVERIFY(QDir().mkpath(QFileInfo(journal).path()));
         write(journal, "no journal");
-        QVERIFY(QFile::link(file("nowhere"), journal + str(".damaged-1")));
+        QVERIFY(makeLink(file("nowhere"), journal + str(".damaged-1")));
         QCOMPARE(Journal::setAside(folder(), path("a.hbl")), journal + str(".damaged-2"));
         QVERIFY(!QFileInfo::exists(journal));
         QCOMPARE(bytesOf(journal + str(".damaged-2")), QByteArray("no journal"));
