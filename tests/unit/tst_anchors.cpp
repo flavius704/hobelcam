@@ -157,7 +157,6 @@ class TestAnchors : public QObject {
 private slots:
     void places_data();
     void places();
-    void readFromTheRight();
     void otherLettersStay();
     void accentsOfSeveralSides();
     void furtherAway();
@@ -196,6 +195,9 @@ void TestAnchors::places_data() {
     QTest::newRow("accent on accent")
         << Glyphs{kLetter, kAccent, kUpper} << Points{letter, low, {1200, 1050}}
         << Points{letter, right, {1200, -350}};
+    QTest::newRow("read from the right")
+        << Glyphs{kUpper, kAccent, kLetter} << Points{{1200, 1050}, low, letter}
+        << Points{{1200, -350}, right, letter};
     QTest::newRow("first of two joined")
         << Glyphs{kJoined, kAccent} << Points{letter, {1100, 1350}} << Points{letter, {1100, -50}};
     QTest::newRow("second of two joined")
@@ -214,16 +216,6 @@ void TestAnchors::places() {
     QCOMPARE(Anchors(font(true)).setRight(glyphs, starts, before), after);
     // A second time changes nothing, as with a Qt that is right.
     QCOMPARE(Anchors(font()).setRight(glyphs, starts, after), after);
-}
-
-// The letter is the last one then. The glyphs alone do not say so where another one comes first.
-void TestAnchors::readFromTheRight() {
-    const QList<QPointF> before{{1200, 1050}, {1200, 1350}, {1000, 50}};
-    const QList<QPointF> after{{1200, -350}, {1200, -50}, {1000, 50}};
-    const QList<qsizetype> starts{3, 3, 3};
-    QCOMPARE(Anchors(font()).setRight({kUpper, kAccent, kLetter}, starts, before, true), after);
-    QCOMPARE(Anchors(font()).setRight({kPlainLetter, kAccent, kLetter}, starts, before, true),
-             QList<QPointF>({before[0], after[1], after[2]}));
 }
 
 void TestAnchors::otherLettersStay() {

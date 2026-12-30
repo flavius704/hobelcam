@@ -614,6 +614,9 @@ public:
         });
         double end = 0.0;
         for (const Place& place : all) {
+            // Signs that nobody sees can stand within letters that move as one.
+            if (place.advance == 0.0 && place.left < end)
+                continue;
             if (std::abs(place.left - end) >= kUnit)
                 return std::nullopt;
             end = place.left + place.advance;
@@ -903,8 +906,8 @@ public:
                 m_anchors.emplace(raw.fontTable("GPOS"));
                 m_anchorsOf = raw;
             }
-            const auto positions = m_anchors->setRight(glyphs, line.accentedAt(starts),
-                                                       run.positions(), run.isRightToLeft());
+            const auto positions =
+                m_anchors->setRight(glyphs, line.accentedAt(starts), run.positions());
             for (qsizetype i = 0; i < glyphs.size(); ++i) {
                 if (!goesOn())
                     return cancelled();
