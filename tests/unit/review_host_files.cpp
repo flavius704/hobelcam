@@ -154,9 +154,10 @@ class ReviewHostFiles : public QObject {
     // file that is being written may have no name until it is whole.
     bool hasOpenFile(const Peer& peer) const {
         const QDir open(str("/proc/%1/fd").arg(peer.process->processId()));
+        const QString here = QDir(m_dir->path()).canonicalPath(); // as the system names it
         for (const QString& entry : open.entryList(QDir::Files | QDir::System)) {
             const QString target = QFile::symLinkTarget(open.filePath(entry));
-            if (target.startsWith(m_dir->path()) && !target.startsWith(file("run")))
+            if (target.startsWith(here) && !target.startsWith(here + str("/run")))
                 return true;
         }
         return false;
@@ -554,7 +555,8 @@ private slots:
         QVERIFY(!mcp->has("session.closing"));
         QVERIFY(join(existing(str("job.hbl"))));
         QCOMPARE(doneAt(saveAs(*mcp, str("mine.hbl"))), 3);
-        QCOMPARE(gui->next("session.file")->value(str("shown")), file("mine.hbl"));
+        QCOMPARE(gui->next("session.file")->value(str("shown")),
+                 QFileInfo(file("mine.hbl")).canonicalFilePath());
         QCOMPARE(codeOf(gui->command("project.close", args)), QString());
         QCOMPARE(objectsIn(file("mine.hbl")), 3);
         QCOMPARE(bytesOf(file("job.hbl")), "of somebody else");
@@ -1135,6 +1137,30 @@ private slots:
         QVERIFY(!expected.isEmpty());
         QCOMPARE(codeOf(saveAs(*gui, str("jobs/own.hbl"))), expected);
         QCOMPARE(codeOf(saveAs(*gui, str("jobs/other.hbl"))), str("not_found"));
+    }
+
+    // The same, but the path that the user gives has a link further up too, as /tmp is on macOS.
+    void ownFolderIsBehindALink() {
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
+        auto gui = edited();
+        QDir dir(m_dir->path());
+        QVERIFY(gui && dir.mkpath(str("real/jobs")) && makeLink(file("real"), file("link")));
+        QCOMPARE(doneAt(saveAs(*gui, str("link/jobs/own.hbl"))), 2);
+        QVERIFY(dir.rename(str("real/jobs"), str("real/moved")));
+        const QString gone = codeOf(save(*gui));
+        QVERIFY(!gone.isEmpty());
+        QCOMPARE(codeOf(saveAs(*gui, str("link/jobs/own.hbl"))), gone);
+        QCOMPARE(codeOf(saveAs(*gui, str("link/jobs/other.hbl"))), str("not_found"));
+        // Without a folder that is not there, the rest is not the own path.
+        QCOMPARE(codeOf(saveAs(*gui, str("none") + file("real/jobs/own.hbl"))), str("not_found"));
+
+        QVERIFY(makeLink(file("real/moved"), file("real/jobs")));
+        const QString expected = codeOf(save(*gui));
+        for (const char* name : {"link/jobs/own.hbl", "link//jobs/./own.hbl", "real/jobs/own.hbl"})
+            QCOMPARE(codeOf(saveAs(*gui, str(name))), expected);
+        // Where the folder is now is another path, and there is a file.
+        QCOMPARE(codeOf(saveAs(*gui, str("link/moved/own.hbl"))), str("already_exists"));
     }
 
     // The same name in another folder, and a link beside it, are not the own path.
