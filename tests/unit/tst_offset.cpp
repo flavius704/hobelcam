@@ -651,6 +651,41 @@ private slots:
         QVERIFY(std::abs(more->front().bounds().max.y - 11.0) < slack);
     }
 
+    // A curve that starts and ends in one place and is almost a line. At that place the edge moved
+    // to the side opens by a few times tol::kSamePoint, which closed to a cut down to the line.
+    void noCutIntoAnAlmostFlatCurve() {
+        const auto nearest = [](const std::vector<Contour>& outline, const Contour& curve) {
+            double least = 1e9;
+            for (const Contour& contour : outline)
+                for (const Segment& piece : contour.segments())
+                    for (int i = 0; i < 8; ++i)
+                        least = std::min(least, distanceTo(curve, piece.pointAt(i / 8.0)));
+            return least;
+        };
+        int number = 0;
+        for (const double gap : {0.9e-6, 1.1e-6, 1.5e-6, 1.8e-6, 2.5e-6, 5e-6, 9.9e-6, 1.1e-5})
+            for (const double side : {1.0, -1.0}) {
+                const double distance = 0.7 + 0.31 * (number % 5);
+                const Vec2 along = rotated({1, 0}, 0.77 * ++number);
+                const Vec2 across = perpendicular(along) * (side * gap / distance);
+                const Vec2 at{75.838728261808129, 38.931157848405746};
+                const Contour curve = *Contour::fromSegments(
+                    {Segment::cubic(at, at + along * 9.14, at - (along - across) * 10.87, at)},
+                    true);
+                for (const auto corners : {OffsetCorners::Round, OffsetCorners::Sharp}) {
+                    const auto outline = offset({{curve}}, distance, corners);
+                    QVERIFY(outline);
+                    const double least = nearest(*outline, curve);
+                    QVERIFY2(least > distance - 3.0 * tol::kCurve,
+                             qPrintable(QStringLiteral("gap %1, side %2, distance %3: %4")
+                                            .arg(gap)
+                                            .arg(side)
+                                            .arg(distance)
+                                            .arg(least)));
+                }
+            }
+    }
+
     // Which edge of a tip is on which side shows only beside each other, not at the same share of
     // two edges of different lengths. Both edges of this tip bend up, the longer one less.
     void tipOfACrescent() {
