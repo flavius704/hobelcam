@@ -571,6 +571,23 @@ private slots:
         QCOMPARE(gaps, 100);
     }
 
+    // Of several equally long stretches the same one is told, wherever they lie on the sheet.
+    void theSameOfEquallyLongOverlapsAnywhere() {
+        const auto told = [](Vec2 at) {
+            const CheckReport report =
+                look({through({at, at + Vec2{10, 0}, at + Vec2{10, 10}, at + Vec2{0, 10}}, true),
+                      through({at + Vec2{-3, 0}, at + Vec2{10, 0}, at + Vec2{10, 10},
+                               at + Vec2{-3, 10}})});
+            const auto found = std::ranges::find(report.findings, Flaw::Overlap, &Finding::flaw);
+            return found == report.findings.end() ? Vec2{-1, -1} : found->at - at;
+        };
+        const Vec2 first = told({0, 0});
+        QVERIFY(first.x >= 0.0);
+        for (int i = 0; i < 400; ++i)
+            QVERIFY2(length(told({0.1 * i + 0.3, 0.7 * i + 0.1}) - first) < 1e-3,
+                     QByteArray::number(i));
+    }
+
     void loopOfACopy() {
         const Contour loop = one(Segment::cubic({0, 0}, {30, 20}, {-20, 20}, {10, 0}));
         const QStringList both = told(look({loop, loop}), kNoEnds);

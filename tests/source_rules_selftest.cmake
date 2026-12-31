@@ -55,6 +55,8 @@ check(own_name src/io/a.cpp "${spdx}constexpr double kNear = 4.0 * geom::tol::kC
 check(own_name_first src/io/a.cpp "${spdx}const double near = geom::tol::kCurve;\nbool b = near >= x;\n" "${compare}")
 check(own_name_added src/hobel/a.cpp "${spdx}const double near = geom::tol::kCurve;\nbool b = x < y - near;\n" "${compare}")
 check(own_name_given src/io/a.cpp "${spdx}const double near = geom::tol::kCurve;\nbool b = geom::isLess(x, y, near);\n" ok)
+check(name_for_others src/geom/a.h "${spdx}inline constexpr double kNear = tol::kCurve;\n" "belongs in geom/tolerance.h")
+check(default_of_an_option src/geom/a.h "${spdx}struct Options {\n    double gap = tol::kJoinGap;\n};\n" ok)
 check(limit_as_tolerance src/geom/a.cpp "${spdx}bool b = isSame(p.at(1), q, gap);\n" "${compare}")
 check(limit_in_options src/doc/a.cpp "${spdx}bool b = geom::isNothing(x, options.gap);\n" "${compare}")
 check(limit_with_tolerance src/doc/a.cpp "${spdx}bool b = geom::isAtMost(geom::distance(p, q), gap);\n" ok)

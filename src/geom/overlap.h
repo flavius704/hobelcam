@@ -19,9 +19,6 @@
 
 namespace hobel::geom::detail {
 
-// How far apart two lines may be to count as one.
-inline constexpr double kSame = tol::kCurve;
-
 inline Bounds grown(Bounds box, double by) {
     return {box.min - Vec2{by, by}, box.max + Vec2{by, by}};
 }
@@ -174,7 +171,7 @@ struct Stretch {
     double length;
 };
 
-// Where a runs along b, in the order of a. Stretches up to kSame long are left out.
+// Where a runs along b, in the order of a. Stretches up to tol::kCurve long are left out.
 std::vector<Stretch> commonStretches(const Segment& a, const Segment& b);
 
 // Whether that can be anywhere at all, which is much faster to tell. The boxes are those of the

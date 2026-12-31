@@ -39,7 +39,7 @@ double nearestOnArc(const Segment& arc, Vec2 p) {
     const double t = 0.5 + angle / std::abs(arc.sweep());
     if (t >= 0.0 && t <= 1.0)
         return t;
-    return isExactlyAtMost(distance(p, arc.start()), distance(p, arc.end())) ? 0.0 : 1.0;
+    return isAtMost(distance(p, arc.start()), distance(p, arc.end())) ? 0.0 : 1.0;
 }
 
 // Part of a segment inside the four corners `hull`. The first and last are its ends,
@@ -238,16 +238,19 @@ std::vector<double> distanceTurns(const Segment& cubic, Vec2 p) {
 }
 
 double nearestOnCubic(const Segment& cubic, Vec2 p) {
-    double best = 0.0;
-    double bestDistance = std::numeric_limits<double>::infinity();
-    for (double t : distanceTurns(cubic, p)) {
-        const double here = distance(p, cubic.pointAt(t));
-        if (isExactlyLess(here, bestDistance)) {
-            bestDistance = here;
-            best = t;
-        }
-    }
-    return best;
+    const std::vector<double> turns = distanceTurns(cubic, p);
+    std::vector<double> distances;
+    for (double t : turns)
+        distances.push_back(distance(p, cubic.pointAt(t)));
+    // Of places equally near the first, wherever the curve lies on the sheet, and there the very
+    // nearest: between neighbouring turns the distance only rises or only falls.
+    const double least = std::ranges::min(distances);
+    std::size_t best = 0;
+    while (best + 1 < distances.size() && !isAtMost(distances[best], least))
+        ++best;
+    while (best + 1 < turns.size() && isExactlyLess(distances[best + 1], distances[best]))
+        ++best;
+    return turns[best];
 }
 
 // The nearest point that is reached from `hint` by going downhill, so on the same

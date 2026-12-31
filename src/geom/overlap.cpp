@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/overlap.h"
 
+#include "geom/compare.h"
 #include "geom/intersect.h"
 
 namespace hobel::geom::detail {
@@ -29,13 +30,13 @@ std::vector<Stretch> commonStretches(const Segment& a, const Segment& b) {
         if (!(to > from))
             continue;
         const auto isNear = [&](double sample) {
-            return distanceTo(b, a.pointAt(from + (to - from) * sample)) <= kSame;
+            return isNothing(distanceTo(b, a.pointAt(from + (to - from) * sample)), tol::kCurve);
         };
         if (!isNear(0.0) || !isNear(1.0) || (!areLines && !std::ranges::all_of(kSamples, isNear)))
             continue;
         const double size =
             areLines ? distance(a.pointAt(from), a.pointAt(to)) : part(a, from, to).length();
-        if (size > kSame) // or b only ends here
+        if (isSomething(size, tol::kCurve)) // or b only ends here
             all.push_back({from, to, size});
     }
     return all;
@@ -45,7 +46,7 @@ std::vector<Stretch> commonStretches(const Segment& a, const Segment& b) {
 // the other one, which rules out nearly all that cross.
 bool canOverlap(const Segment& a, const Bounds& boxOfA, const Segment& b, const Bounds& boxOfB) {
     const auto endsIn = [](const Segment& ends, const Bounds& in) {
-        const Bounds box = grown(in, 2.0 * kSame);
+        const Bounds box = grown(in, 2.0 * tol::kCurve);
         return int(touch(box, {ends.start(), ends.start()})) +
                int(touch(box, {ends.end(), ends.end()}));
     };

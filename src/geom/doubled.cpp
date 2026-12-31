@@ -3,6 +3,7 @@
 
 #include "geom/check.h"
 #include "geom/compare.h"
+#include "geom/order.h"
 #include "geom/overlap.h"
 #include "geom/path.h"
 
@@ -117,13 +118,15 @@ private:
     }
 
     bool overlaps() {
-        std::vector<double> lengths;
+        std::vector<double> shortness;
         for (const Contour* contour : m_contours)
-            lengths.push_back(contour->length());
+            shortness.push_back(-contour->length());
+        // Of equally long ones the first, whatever the last digits say.
+        const std::vector<std::size_t> ranks = ranksOf(shortness);
         std::vector<std::size_t> order(m_contours.size());
         std::iota(order.begin(), order.end(), std::size_t{0});
         std::ranges::sort(order, {}, [&](std::size_t c) {
-            return std::tuple(!m_contours[c]->closed(), -lengths[c], c);
+            return std::tuple(!m_contours[c]->closed(), ranks[c], c);
         });
         for (std::size_t c : order)
             if (!m_outcome.contours[c] && !lookAt(c))
@@ -160,7 +163,7 @@ private:
         const Segment& segment = segmentOf(i);
         std::vector<Stretch> found;
         bool goesOn = true;
-        m_segments.at(grown(m_segments.box(i), kSame), [&](std::size_t k) {
+        m_segments.at(grown(m_segments.box(i), tol::kCurve), [&](std::size_t k) {
             if (m_stays[k] == Stays::No)
                 return true;
             ++m_pairs;

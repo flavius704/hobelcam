@@ -125,7 +125,6 @@ private slots:
         QCOMPARE(told(found.cornered), str("none"));
     }
 
-    // Parts along the left and the bottom edge.
     void theSameElsewhere_data() {
         QTest::addColumn<std::vector<Contour>>("parts");
         QTest::newRow("full height") << std::vector{box(0.0, 0.0, 100.1, 140.6)};
@@ -166,6 +165,7 @@ private slots:
         }
     }
 
+    // Parts along the left and the bottom edge.
     void turnsOnce() {
         const auto found = leftovers({box(0, 0, 490, 1250), box(0, 0, 2500, 240)}, kSheet, 10);
         QCOMPARE(told(found.straight), str("none"));

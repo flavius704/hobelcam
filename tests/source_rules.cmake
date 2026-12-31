@@ -122,6 +122,12 @@ foreach(file IN LISTS files)
     list(APPEND problems ${own})
   endif()
 
+  # Where another file can use it under this name, nobody sees there that it is a tolerance.
+  if(file MATCHES "\\.h(h|pp|xx)?$" AND NOT file STREQUAL "src/geom/tolerance.h" AND
+     text MATCHES "const(expr)? double [A-Za-z_0-9]+ = [^;,(){}]*tol::k")
+    list(APPEND problems "${file}: a tolerance with a name of its own belongs in geom/tolerance.h")
+  endif()
+
   # Which language the letters are in says nothing about numbers.
   string(REGEX REPLACE "setlocale[ \t]*\\([ \t]*LC_CTYPE[ \t]*," "" text "${text}")
   if(text MATCHES "[^A-Za-z_](strtod|strtof|atof|stod|stof|setlocale)[ \t]*\\(")

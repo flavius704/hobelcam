@@ -75,6 +75,15 @@ private slots:
         QCOMPARE(nearestPlace(path, {11, -1}), (ContourPlace{0, 1.0}));
     }
 
+    // Wherever it lies on the sheet: the last digits of the two distances differ there.
+    void nearestPlaceTakesTheFirstOfEqualsAnywhere() {
+        for (int i = 0; i < 400; ++i) {
+            const Vec2 at{0.1 * i + 0.3, 0.7 * i + 0.1};
+            const Contour path = polyline({at, at + Vec2{10, 0}, at + Vec2{10, 10}});
+            QVERIFY2(nearestPlace(path, at + Vec2{7, 3}).segment == 0, QByteArray::number(i));
+        }
+    }
+
     void splitOpen() {
         const Contour path = polyline({{0, 0}, {10, 0}, {10, 10}});
         const PathOutcome one = split(path, {{0, 0.5}});
