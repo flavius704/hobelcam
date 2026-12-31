@@ -334,6 +334,30 @@ private slots:
         QVERIFY(straight > 300 && cornered > 300);
     }
 
+    // Further out than a project goes, places are further apart than kSamePoint. What is left of a
+    // curve between two of them cannot be halved, and the search has to end there.
+    void endsWherePlacesAreFarApart() {
+        for (const double d : {1e9, 1e11, 1e12, 1e13, 1e15}) {
+            std::mt19937 random(7);
+            const auto between = [&](double least, double most) {
+                return d * std::lerp(least, most, double(random() % 1000) / 1000);
+            };
+            for (int i = 0; i < 1500; ++i) {
+                // One call in each statement: the order within one is the compiler's.
+                Vec2 ends[4];
+                const double left[4] = {-1.2, -1.1, -1.0, -1.0};
+                const double right[4] = {-1.0, -1.0, -0.9, -0.8};
+                for (int k = 0; k < 4; ++k) {
+                    ends[k].x = between(left[k], right[k]);
+                    ends[k].y = between(0.0, 1.0);
+                }
+                ContourBuilder build(ends[0]);
+                const Contour curve = *build.cubicTo(ends[1], ends[2], ends[3]).open();
+                leftovers({curve}, {{0, 0}, {1000, 1000}}, d);
+            }
+        }
+    }
+
     void isQuick() {
         std::vector<Contour> drawn;
         for (int i = 0; i < 20000; ++i)

@@ -25,11 +25,6 @@ Field pointList(const char* summary, qsizetype least) {
     return field;
 }
 
-bool storable(Vec2 p) {
-    return geom::isExactlyAtMost(std::abs(p.x), kLargestCoordinate) &&
-           geom::isExactlyAtMost(std::abs(p.y), kLargestCoordinate);
-}
-
 Error degenerate(QString message, const char* argument) {
     return refusal(
         "degenerate", std::move(message),

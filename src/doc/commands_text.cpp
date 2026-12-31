@@ -119,8 +119,7 @@ Result<std::vector<Contour>> lettersOf(const CommandContext& context, const Text
 Result<QJsonObject> drawText(CommandContext& context, const Arguments& arguments,
                              const TextOutliner& outliner) {
     const Vec2 at = arguments.pair("at");
-    if (!(geom::isExactlyAtMost(std::abs(at.x), kLargestCoordinate) &&
-          geom::isExactlyAtMost(std::abs(at.y), kLargestCoordinate)))
+    if (!storable(at))
         return refusal("out_of_range",
                        QStringLiteral("Coordinates can be at most %1 mm from the origin.")
                            .arg(kLargestCoordinate),
