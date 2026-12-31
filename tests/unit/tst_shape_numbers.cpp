@@ -3,6 +3,7 @@
 #include "doc/session.h"
 #include "doc_samples.h"
 #include "geom/shapes.h"
+#include "support/rounding.h"
 #include "support/test_main.h"
 
 #include <QJsonArray>
@@ -344,7 +345,8 @@ private slots:
         row("inner", "shape.star", "v4", "inner 30", "out_of_range", "inner");
         row("outer", "shape.star", "v4", "outer 12", "out_of_range", "inner");
         row("too far", "shape.rectangle", "v9", "width 1000", "out_of_range", "width");
-        row("collapsed", "shape.rectangle", "v9", "width 1e-8 radius 0", "degenerate", "width");
+        if (hobel::test::roundsToNearest())
+            row("collapsed", "shape.rectangle", "v9", "width 1e-8 radius 0", "degenerate", "width");
         row("font", "shape.text", "v5", "family Other", "font_not_found", "family");
         row("em", "shape.text", "v5", "em 0", "out_of_range", "em");
         row("weight", "shape.text", "v5", "weight 1001", "out_of_range", "weight");

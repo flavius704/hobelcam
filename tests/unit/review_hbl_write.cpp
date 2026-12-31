@@ -8,6 +8,7 @@
 #include "io/hbl_format.h"
 #include "io/hbl_write.h"
 #include "io/json.h"
+#include "support/rounding.h"
 #include "support/test_main.h"
 
 #include <QBuffer>
@@ -832,6 +833,9 @@ private slots:
 
     // The border is where a determinant in binary64 is still a finite number other than zero.
     void matrixBorders() {
+        // They lie where a product becomes zero or infinite.
+        if (!hobel::test::roundsToNearest())
+            QSKIP("only for sums rounded to the nearest number");
         const auto live = [](const geom::Transform& matrix) {
             doc::Path path;
             path.contours = {*geom::ContourBuilder({0, 0}).lineTo({1, 0}).lineTo({1, 1}).close()};

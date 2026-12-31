@@ -147,6 +147,19 @@ bool near(double a, double b) {
     return std::abs(a - b) <= 1e-9 * std::max(1.0, std::abs(b));
 }
 
+// The edge of a circle is calculated, and its last digit is not the same on every computer.
+QJsonObject withWholeBounds(QJsonObject bounds) {
+    for (const QString& corner : {str("min"), str("max")}) {
+        QJsonArray whole;
+        for (const QJsonValue& value : bounds[corner].toArray()) {
+            const double nearest = std::round(value.toDouble());
+            whole.append(near(value.toDouble(), nearest) ? QJsonValue(nearest) : value);
+        }
+        bounds[corner] = whole;
+    }
+    return bounds;
+}
+
 } // namespace
 
 class TestQueryCommands : public QObject {
@@ -370,7 +383,7 @@ private slots:
         QCOMPARE(circle[str("closed")].toBool(), true);
         QCOMPARE(circle[str("contours")].toInteger(), 1);
         QCOMPARE(circle[str("segments")].toInteger(), 2);
-        QCOMPARE(circle[str("bounds")].toObject(),
+        QCOMPARE(withWholeBounds(circle[str("bounds")].toObject()),
                  (QJsonObject{{str("min"), xy(7, 7)}, {str("max"), xy(13, 13)}}));
         QCOMPARE(circle[str("shape")].toObject(),
                  (QJsonObject{{str("cx"), 10},
@@ -548,7 +561,7 @@ private slots:
         Session session(registry(), sample());
         const Run run{session};
         QCOMPARE(
-            run("query.bounds", objects("v1 v2")).value(),
+            withWholeBounds(run("query.bounds", objects("v1 v2")).value()),
             (QJsonObject{{str("count"), 2}, {str("min"), xy(0, 0)}, {str("max"), xy(13, 13)}}));
         QCOMPARE(
             run("query.bounds", objects("v3")).value(),

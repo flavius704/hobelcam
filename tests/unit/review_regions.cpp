@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/boolean.h"
 #include "geom/tolerance.h"
+#include "support/rounding.h"
 #include <cmath>
 #include <cstdio>
 #include <random>
@@ -76,6 +77,8 @@ int grid() {
 }
 } // namespace
 int main() {
+    // The expected areas are compared to the last digit.
+    const hobel::test::RoundToNearest exact;
     int failed = grid();
     for (double gap : {0x1p-10, 0x1p-19, 0x1p-21}) {
         // Radius 1 + gap^2/16. The short closing chord is the only

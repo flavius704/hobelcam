@@ -3,6 +3,7 @@
 
 #include "geom/number.h"
 #include "io/imported.h"
+#include "support/rounding.h"
 
 #include <QString>
 #include <QStringList>
@@ -15,6 +16,7 @@ namespace hobel::test {
 using namespace io;
 
 inline QString number(double value) {
+    const RoundToNearest toNearest;
     const double rounded = std::round(value * 1e4) / 1e4;
     return QString::fromStdString(geom::formatNumber(rounded == 0.0 ? 0.0 : rounded));
 }

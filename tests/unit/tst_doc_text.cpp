@@ -2,8 +2,10 @@
 #include "doc/commands.h"
 #include "doc/session.h"
 #include "doc_samples.h"
+#include "geom/compare.h"
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
+#include "support/rounding.h"
 #include "support/test_main.h"
 
 #include <QJsonArray>
@@ -200,8 +202,8 @@ private slots:
         QCOMPARE(path.contours.size(), lowerLeft.size());
         for (std::size_t i = 0; i < lowerLeft.size(); ++i) {
             const geom::Bounds box = path.contours[i].bounds();
-            QCOMPARE(box.min, lowerLeft[i]);
-            QCOMPARE(box.max, (lowerLeft[i] + Vec2{5, 7}));
+            QVERIFY(geom::isSame(box.min, lowerLeft[i]));
+            QVERIFY(geom::isSame(box.max, lowerLeft[i] + Vec2{5, 7}));
         }
     }
 
@@ -326,6 +328,8 @@ private slots:
     // commands. A text of em 2^-26 is intact at the origin, but at 2^29, where
     // doubles are 2^-23 apart, its pieces end where they start.
     void collapsedOutlineIsRefused() {
+        if (!hobel::test::roundsToNearest())
+            QSKIP("About what is lost by rounding to the nearest number.");
         Session session(registry(), sample());
         const Run run{session};
         const double far = std::ldexp(1.0, 29);

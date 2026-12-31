@@ -5,6 +5,7 @@
 #include "geom/shapes.h"
 #include "io/hbl_format.h"
 #include "io/hbl_read.h"
+#include "support/rounding.h"
 #include "support/test_main.h"
 
 #include <QBuffer>
@@ -983,7 +984,9 @@ private slots:
         outline("negative radius", "M 0 0 A -1 -1 0 0 1 2 0");
         outline("flag 2", "M 0 0 A 1 1 0 0 2 2 0");
         outline("arc to its start", "M 0 0 A 1 1 0 0 1 0 0");
-        outline("huge arc", "M 0 0 A 1e300 1e300 0 1 1 1 0");
+        // Its square is endless, unless sums are rounded towards zero.
+        if (hobel::test::roundsToNearest())
+            outline("huge arc", "M 0 0 A 1e300 1e300 0 1 1 1 0");
 
         const auto params = [&](const char* name, const QByteArray& kind, const QByteArray& members,
                                 const char* code = "invalid_project") {

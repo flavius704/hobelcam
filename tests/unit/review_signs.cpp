@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/polynomial.h"
+#include "support/rounding.h"
 #include <cstdio>
 
 int main() {
+    // A double root stays one only while the sums are as exact as the numbers.
+    const hobel::test::RoundToNearest exact;
     // All coefficients are exact binary fractions. Count odd multiplicities
     // directly, including runs of repeated factors at either endpoint.
     int cases = 0, failed = 0;
