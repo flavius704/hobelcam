@@ -123,6 +123,19 @@ inline bool isMistakable([[maybe_unused]] const QString& path) {
     return false;
 }
 
+// Whether the path means the same in every program. Qt takes "/a" and "C:a" for absolute on Windows
+// too, but these depend on the drive, or the folder on it, that a program is working in.
+inline bool isWholePath(const QString& path) {
+#ifdef Q_OS_WIN
+    const QString plain = QDir::fromNativeSeparators(path);
+    return plain.startsWith(QLatin1StringView("//")) ||
+           (plain.size() >= 3 && plain.at(0).isLetter() && plain.at(1) == u':' &&
+            plain.at(2) == u'/');
+#else
+    return QDir::isAbsolutePath(path);
+#endif
+}
+
 // Nothing if the folder is gone or its name cannot be told.
 inline std::optional<QString> currentFolder() {
 #ifdef Q_OS_WIN

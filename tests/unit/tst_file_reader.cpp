@@ -319,6 +319,11 @@ private slots:
 
     void paths() {
         QCOMPARE(summary(import(u"sign.dxf"_s)), u"invalid_format file");
+#ifdef Q_OS_WIN
+        // The drive, or the folder on it, would be the one the host works in.
+        for (const QString& file : {u"/sign.dxf"_s, u"\\sign.dxf"_s, u"C:sign.dxf"_s})
+            QCOMPARE(summary(import(file)), u"invalid_format file");
+#endif
         QCOMPARE(summary(import(m_dir.filePath(u"none.dxf"_s))), u"not_found file");
         const auto folder = import(m_dir.path());
         QCOMPARE(summary(folder), u"not_a_file file");

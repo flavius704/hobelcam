@@ -27,7 +27,7 @@ Error aboutFile(const char* code, const QString& message, const QString& hint = 
 // Why the file must stay as it is, if it must.
 std::optional<Error> checkDestination(const doc::FileRequest& request) {
     // The host has a directory of its own, which the caller does not know.
-    if (!QDir::isAbsolutePath(request.file))
+    if (!doc::isWholePath(request.file))
         return aboutFile("invalid_format", QStringLiteral("The path must be absolute."));
     // Somebody may have that project open, and would lose it.
     if (request.file.endsWith(u".hbl", Qt::CaseInsensitive))

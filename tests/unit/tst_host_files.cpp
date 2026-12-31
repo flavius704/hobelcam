@@ -536,6 +536,14 @@ private slots:
 
         QCOMPARE(codeOf(gui->command("project.save-as", obj({{"path", "copy.hbl"}}))),
                  str("invalid_path"));
+#ifdef Q_OS_WIN
+        // What these name depends on the drive that the host works on, or on the folder there.
+        for (const char* path : {"/copy.hbl", R"(\copy.hbl)", "C:copy.hbl"})
+            QCOMPARE(codeOf(gui->command("project.save-as", obj(
+                                                                {{ "path",
+                                                                   path }}))),
+                     str("invalid_path"));
+#endif
         QCOMPARE(codeOf(saveAs(*gui, "nowhere/copy.hbl")), str("not_found"));
         QCOMPARE(codeOf(saveAs(*gui, "run")), str("not_a_file"));
         write(file("copy.hbl"), "of somebody else");
