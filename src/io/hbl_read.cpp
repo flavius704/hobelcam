@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/hbl_read.h"
 
+#include "geom/compare.h"
 #include "geom/contour.h"
 #include "geom/number.h"
 #include "geom/tolerance.h"
@@ -352,15 +353,16 @@ private:
         if (!number(rx) || !number(ry) || !number(rotation) || !flag(large) || !flag(positive) ||
             !point(end))
             return Outcome::Wrong;
-        if (rx != ry)
+        if (!geom::isExactly(rx, ry))
             return wrong("unsupported", "an arc is not circular");
-        if (rotation != 0.0)
+        if (!geom::isExactly(rotation, 0.0))
             return wrong("unsupported", "an arc is rotated");
         if (!(rx > 0.0))
             return wrong("invalid_project", "the radius of an arc is not above 0");
         if (bulge) {
             const StoredArc stored = storedArc(m_last, end, *bulge);
-            if (stored.radius != rx || !(stored.chord > 0.0) || large || positive != (*bulge > 0.0))
+            if (!geom::isExactly(stored.radius, rx) || !(stored.chord > 0.0) || large ||
+                positive != (*bulge > 0.0))
                 return Outcome::NoBulges;
             addArc(end, *bulge);
             return Outcome::Good;
@@ -389,7 +391,8 @@ private:
         return Outcome::Good;
     }
     void addArc(Vec2 end, double bulge) {
-        const bool flat = storedArc(m_last, end, bulge).rise < geom::tol::kFlatArc;
+        const bool flat =
+            geom::isExactlyLess(storedArc(m_last, end, bulge).rise, geom::tol::kFlatArc);
         add(flat ? geom::Segment::line(m_last, end) : geom::Segment::arc(m_last, end, bulge));
         flattened = flattened || m_pieces.back().kind() != geom::Segment::Kind::Arc;
     }
@@ -407,7 +410,7 @@ std::optional<std::vector<double>> readBulges(QByteArrayView text) {
     Words words(text);
     for (QByteArrayView word = words.next(); !word.isEmpty(); word = words.next()) {
         const auto bulge = word.size() <= kLongestNumber ? numberIn(word) : std::nullopt;
-        if (!bulge || *bulge == 0.0 || std::abs(*bulge) > 1.0)
+        if (!bulge || geom::isExactly(*bulge, 0.0) || std::abs(*bulge) > 1.0)
             return std::nullopt;
         bulges.push_back(*bulge);
     }
@@ -736,7 +739,7 @@ private:
         if (!stored || words.next() != "scale" || numberIn(words.next()) != 1.0 ||
             numberIn(words.next()) != -1.0 || !words.next().isEmpty())
             return false;
-        m_page = m_page || *stored != height;
+        m_page = m_page || !geom::isExactly(*stored, height);
         return true;
     }
 

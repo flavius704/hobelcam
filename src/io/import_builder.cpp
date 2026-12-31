@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/import_builder.h"
 
+#include "geom/compare.h"
 #include "geom/number.h"
 #include "geom/tolerance.h"
 
@@ -43,12 +44,11 @@ constexpr std::array kCommonTexts{
 
 bool isTiny(const Segment& segment) {
     if (segment.kind() != Segment::Kind::Cubic)
-        return segment.length() < geom::tol::kSamePoint;
+        return geom::isNothing(segment.length());
     // Never shorter than the curve, and quicker than its length.
-    return geom::distance(segment.start(), segment.control1()) +
-               geom::distance(segment.control1(), segment.control2()) +
-               geom::distance(segment.control2(), segment.end()) <
-           geom::tol::kSamePoint;
+    return geom::isNothing(geom::distance(segment.start(), segment.control1()) +
+                           geom::distance(segment.control1(), segment.control2()) +
+                           geom::distance(segment.control2(), segment.end()));
 }
 
 bool isInReach(geom::Vec2 p) {
@@ -76,8 +76,8 @@ bool addMoved(std::vector<Segment>& kept, const Segment& segment, geom::Vec2 sta
     // turn are close together, and a tiny shift would change its size. Its halves have ends that
     // are far apart.
     const bool isDrawnOut = segment.kind() == Segment::Kind::Arc &&
-                            std::abs(segment.bulge()) / 2.0 * shift > geom::tol::kSamePoint;
-    if (isDrawnOut && segment.length() > 4.0 * geom::tol::kSamePoint) {
+                            geom::isSomething(std::abs(segment.bulge()) / 2.0 * shift);
+    if (isDrawnOut && geom::isSomething(segment.length(), 4.0 * geom::tol::kSamePoint)) {
         const auto [first, second] = segment.split(0.5);
         const Segment before = first.withEnds(start, first.end());
         const Segment after = second.withEnds(second.start(), end);
@@ -204,8 +204,7 @@ ImportBuilder::Added ImportBuilder::add(ImportedLayer& layer, const QString& kin
         note("colours");
     note("tiny_pieces", {}, tinyPieces);
     for (const geom::Contour& contour : contours)
-        if (!contour.closed() &&
-            geom::distance(contour.start(), contour.end()) <= geom::tol::kSamePoint)
+        if (!contour.closed() && geom::isSame(contour.start(), contour.end()))
             note("open_ends");
     m_result.bounds.include(box);
     layer.objects.push_back({std::move(contours)});

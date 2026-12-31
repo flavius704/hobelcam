@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/commands_common.h"
 #include "doc/selector.h"
+#include "geom/compare.h"
 
 #include <QSet>
 
@@ -329,8 +330,12 @@ bool isLeftoverLine(const Object& object) {
     if (!isChopLine(object))
         return false;
     const auto& segments = std::get<Path>(object.content).contours.front().segments();
-    const auto isLevel = [](const geom::Segment& s) { return s.start().y == s.end().y; };
-    const auto isUpright = [](const geom::Segment& s) { return s.start().x == s.end().x; };
+    const auto isLevel = [](const geom::Segment& s) {
+        return geom::isSame(s.start().y, s.end().y);
+    };
+    const auto isUpright = [](const geom::Segment& s) {
+        return geom::isSame(s.start().x, s.end().x);
+    };
     return segments.size() <= 2 &&
            std::ranges::all_of(
                segments, [&](const geom::Segment& s) { return isLevel(s) != isUpright(s); }) &&

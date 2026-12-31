@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/camera.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 
 #include <algorithm>
@@ -58,7 +59,7 @@ double Camera::stepsPerMm() const {
 }
 
 double roundedTo(double value, double perMm) {
-    if (perMm == 0.0)
+    if (geom::isExactly(perMm, 0.0))
         return value;
     // Divided by a whole number either way, or 0.1 does not come out as 0.1.
     if (perMm >= 1.0)

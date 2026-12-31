@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "text/anchors.h"
 
+#include "geom/compare.h"
 #include "text/font_table.h"
 
 #include <algorithm>
@@ -152,13 +153,13 @@ QList<QPointF> Anchors::setRight(const QList<quint32>& glyphs, const QList<qsize
         const std::vector<Anchor> places = anchorsOf(table, glyphs[other], number(record));
         m_steps += 1 + std::ssize(places);
         for (const Anchor& at : places) {
-            if (std::abs(way.x() - (at.x - own.x)) > kNear)
+            if (!geom::isSame(way.x(), at.x - own.x, kNear))
                 continue;
             const double right = at.y - own.y;
-            if (std::abs(-way.y() - right) <= kNear)
+            if (geom::isSame(-way.y(), right, kNear))
                 return 0.0;
             const double qts = (at.namesPoint ? -at.y : at.y) - (own.namesPoint ? -own.y : own.y);
-            if (std::abs(-way.y() - qts) <= kNear)
+            if (geom::isSame(-way.y(), qts, kNear))
                 wrong = right - qts;
         }
         return wrong;
@@ -179,7 +180,7 @@ QList<QPointF> Anchors::setRight(const QList<quint32>& glyphs, const QList<qsize
             const std::vector<qsizetype>& others = table.on == On::Accent ? accents : letters;
             for (const qsizetype on : others | std::views::reverse | std::views::take(kFarthest)) {
                 const std::optional<double> up = lift(accent, on, table);
-                if (up && *up == 0.0)
+                if (up && geom::isExactly(*up, 0.0))
                     return std::optional(Move{on, 0.0});
                 if (up && !move)
                     move = {on, *up};

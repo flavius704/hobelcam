@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/commands_common.h"
 
+#include "geom/compare.h"
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
 
@@ -25,7 +26,8 @@ Field pointList(const char* summary, qsizetype least) {
 }
 
 bool storable(Vec2 p) {
-    return std::abs(p.x) <= kLargestCoordinate && std::abs(p.y) <= kLargestCoordinate;
+    return geom::isExactlyAtMost(std::abs(p.x), kLargestCoordinate) &&
+           geom::isExactlyAtMost(std::abs(p.y), kLargestCoordinate);
 }
 
 Error degenerate(QString message, const char* argument) {
@@ -81,8 +83,9 @@ Result<bool> storableOutline(const std::vector<Contour>& contours, const char* s
     // as it does under the transforms. A zero area alone is no sign of collapse: a
     // figure of eight has one.
     const auto collapsed = [](const Contour& contour) {
-        return std::ranges::any_of(contour.segments(),
-                                   [](const geom::Segment& s) { return s.length() == 0.0; });
+        return std::ranges::any_of(contour.segments(), [](const geom::Segment& s) {
+            return geom::isExactly(s.length(), 0.0);
+        });
     };
     if (std::ranges::any_of(contours, collapsed))
         return degenerate(QStringLiteral("These values do not make a shape."), shapeArgument);
@@ -153,7 +156,7 @@ Result<std::vector<Vec2>> points(const Arguments& arguments) {
 }
 
 bool samePoint(Vec2 a, Vec2 b) {
-    return geom::distance(a, b) <= geom::tol::kSamePoint;
+    return geom::isSame(a, b);
 }
 
 // For a closed path, a last point on the first one only repeats it.
@@ -233,7 +236,7 @@ Result<QJsonObject> rectangle(CommandContext& context, const Arguments& argument
     const Vec2 corner = cornerGiven.value();
     const Size size = sizeArgument(arguments, "size");
     const double radius = arguments.number("radius");
-    const RectangleShape shape{corner.x, corner.y, size.width, size.height, radius};
+    RectangleShape shape{corner.x, corner.y, size.width, size.height, radius};
     if (const auto fits = fitting(shape); !fits)
         return fits.error();
     return place(context, arguments, shape, "size");
@@ -260,7 +263,7 @@ Result<QJsonObject> ellipse(CommandContext& context, const Arguments& arguments)
 
 Result<QJsonObject> arc(CommandContext& context, const Arguments& arguments) {
     const double sweep = arguments.number("sweep");
-    if (sweep == 0.0 || !(std::abs(sweep) < 360.0))
+    if (geom::isExactly(sweep, 0.0) || !geom::isExactlyLess(std::abs(sweep), 360.0))
         return refusal("out_of_range",
                        QStringLiteral("The sweep must not be 0 and must be less than 360 "
                                       "degrees either way."),

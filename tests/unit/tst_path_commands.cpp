@@ -1001,7 +1001,8 @@ private slots:
 
         ACCEPTED(d.run("path.extend", atPoint("object", "v1", 0.4, 0)));
         QCOMPARE(d.shape("v1"), str("-10,0 5,0"));
-        QCOMPARE(d.value.value(str("to")), QJsonValue(QJsonArray{-10, 0}));
+        QCOMPARE(d.value.value(str("to"))[0].toDouble(), -10.0);
+        QCOMPARE(d.value.value(str("to"))[1].toDouble(), 0.0);
         ACCEPTED(
             d.run("path.extend", with(atPoint("object", "v1", 5, 0), "boundaries", str("v4"))));
         QCOMPARE(d.shape("v1"), str("-10,0 20,0"));

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
+#include "geom/compare.h"
 #include "geom/contour.h"
 #include "geom/tolerance.h"
 #include "geom/transform.h"
@@ -115,7 +116,7 @@ struct EllipseShape {
     friend bool operator==(const EllipseShape&, const EllipseShape&) = default;
     // Whether it is a circle. Radii that were worked out may differ in the last digit.
     bool isRound() const {
-        return std::abs(rx - ry) <= geom::tol::kCircleDistortion * std::max(rx, ry);
+        return geom::isSame(rx, ry, geom::tol::kCircleDistortion * std::max(rx, ry));
     }
 };
 struct PolygonShape {

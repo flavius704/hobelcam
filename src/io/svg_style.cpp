@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/svg_style.h"
 
+#include "geom/compare.h"
+
 #include <algorithm>
 #include <utility>
 
@@ -156,7 +158,8 @@ std::optional<geom::Vec2> originOf(QStringView value) {
     const std::optional<SvgLength> x = svgLength(across);
     const std::optional<SvgLength> y = svgLength(down);
     const auto isKnown = [](const std::optional<SvgLength>& length) {
-        return length && (length->unit != SvgLength::Unit::Percent || length->value == 0);
+        return length &&
+               (length->unit != SvgLength::Unit::Percent || geom::isExactly(length->value, 0.0));
     };
     if (!isKnown(x) || !isKnown(y))
         return {};
@@ -501,8 +504,8 @@ SvgLook SvgStyles::look(std::size_t index, const SvgLook& around) {
         // Measured from a corner of the element, then. Only a shift is the same from anywhere.
         const QStringView box = value(Property::TransformBox);
         if (!box.isEmpty() && box != u"view-box" && transform &&
-            !(transform->a == 1.0 && transform->b == 0.0 && transform->c == 0.0 &&
-              transform->d == 1.0))
+            !(geom::isExactly(transform->a, 1.0) && geom::isExactly(transform->b, 0.0) &&
+              geom::isExactly(transform->c, 0.0) && geom::isExactly(transform->d, 1.0)))
             origin.reset();
         look.transformWrong = !transform || !origin;
         if (!look.transformWrong)

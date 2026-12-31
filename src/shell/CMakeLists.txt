@@ -20,7 +20,7 @@ file(GLOB window_icons "${icons}/linux/hicolor/*/apps/hobelcam.png")
 qt_add_resources(hobel_shell window_icons PREFIX /icons BASE "${icons}/linux/hicolor" FILES ${window_icons})
 
 add_executable(hobelcam WIN32 main.cpp)
-target_link_libraries(hobelcam PRIVATE hobel_shell hobel_flags)
+target_link_libraries(hobelcam PRIVATE hobel_shell hobel_program_flags)
 target_compile_definitions(hobelcam PRIVATE HOBEL_VERSION="${PROJECT_VERSION}")
 # The window looks for hobel next to itself.
 set_target_properties(hobelcam PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")

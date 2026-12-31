@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/node_editor.h"
 
+#include "geom/compare.h"
 #include "geom/intersect.h"
 #include "geom/tolerance.h"
 
@@ -265,8 +266,8 @@ NodeEditor::Found NodeEditor::nearest(Vec2 point, double reach) const {
             const geom::Node& node = part.nodes[i];
             const double distance = geom::distance(node.at, point);
             // Of nodes on each other one that is chosen, or else the one in front.
-            const bool isNearer = distance < least - geom::tol::kSamePoint;
-            const bool isAsNear = distance <= least + geom::tol::kSamePoint;
+            const bool isNearer = geom::isLess(distance, least);
+            const bool isAsNear = geom::isAtMost(distance, least);
             if (isNearer || (isAsNear && (part.isNode[i] || !isBestChosen))) {
                 least = std::min(least, distance);
                 isBestChosen = part.isNode[i];
@@ -281,7 +282,7 @@ NodeEditor::Found NodeEditor::nearest(Vec2 point, double reach) const {
             const auto [isIn, isOut] = showsHandles(part, i);
             // A node that has its handle on it is taken first.
             const auto look = [&](const std::optional<Vec2>& handle, Kind kind) {
-                if (!handle || geom::distance(*handle, point) >= least - geom::tol::kSamePoint)
+                if (!handle || geom::isAtLeast(geom::distance(*handle, point), least))
                     return;
                 least = geom::distance(*handle, point);
                 best = {kind, first + i};
@@ -298,13 +299,13 @@ NodeEditor::Found NodeEditor::nearest(Vec2 point, double reach) const {
     first = 0;
     for (const Part& part : m_parts) {
         for (std::size_t i = 0; i < part.bounds.size(); ++i) {
-            const double most = least + geom::tol::kSamePoint; // so that the one in front is found
+            const double most = geom::upTo(least); // so that the one in front is found
             if (distanceTo(part.bounds[i], point) > most)
                 continue;
             const Segment& segment = part.contour.segments()[i];
             const double t = geom::nearestParameter(segment, point);
             if (const double distance = geom::distance(segment.pointAt(t), point);
-                distance <= most) {
+                geom::isExactlyAtMost(distance, most)) {
                 least = std::min(least, distance);
                 best = {Kind::Segment, first + i, t};
             }
@@ -321,7 +322,8 @@ std::optional<Vec2> NodeEditor::stillAt(Vec2 point, double reach) const {
             if (m_grabbed && !m_grabbed->nodes.empty() && m_grabbed->nodes[p][i])
                 continue;
             const Vec2 at = m_parts[p].nodes[i].at;
-            if (const double distance = geom::distance(at, point); distance <= reach) {
+            if (const double distance = geom::distance(at, point);
+                geom::isExactlyAtMost(distance, reach)) {
                 reach = distance;
                 found = at;
             }
@@ -350,7 +352,7 @@ void NodeEditor::chooseIn(const geom::Bounds& frame, bool isAdding) {
         chooseNone();
     for (Part& part : m_parts)
         for (std::size_t i = 0; i < part.nodes.size(); ++i)
-            if (distanceTo(frame, part.nodes[i].at) == 0.0)
+            if (geom::isExactly(distanceTo(frame, part.nodes[i].at), 0.0))
                 part.isNode[i] = true;
 }
 

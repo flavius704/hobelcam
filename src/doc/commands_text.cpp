@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/commands_common.h"
+#include "geom/compare.h"
 
 #include <algorithm>
 #include <cmath>
@@ -118,7 +119,8 @@ Result<std::vector<Contour>> lettersOf(const CommandContext& context, const Text
 Result<QJsonObject> drawText(CommandContext& context, const Arguments& arguments,
                              const TextOutliner& outliner) {
     const Vec2 at = arguments.pair("at");
-    if (!(std::abs(at.x) <= kLargestCoordinate && std::abs(at.y) <= kLargestCoordinate))
+    if (!(geom::isExactlyAtMost(std::abs(at.x), kLargestCoordinate) &&
+          geom::isExactlyAtMost(std::abs(at.y), kLargestCoordinate)))
         return refusal("out_of_range",
                        QStringLiteral("Coordinates can be at most %1 mm from the origin.")
                            .arg(kLargestCoordinate),
@@ -200,10 +202,11 @@ Result<Contour> keptCurve(const Contour& curve, const geom::Transform& toLocal) 
     const Contour local = curve.transformed(toLocal);
     for (const geom::Segment& segment : local.segments()) {
         // Letters pass over them, and an arc between two equal points cannot be stored.
-        if (segment.length() == 0.0)
+        if (geom::isExactly(segment.length(), 0.0))
             continue;
         // The format has no larger arcs than half circles.
-        if (segment.kind() == geom::Segment::Kind::Arc && std::abs(segment.bulge()) > 1.0) {
+        if (segment.kind() == geom::Segment::Kind::Arc &&
+            geom::isExactlyLess(1.0, std::abs(segment.bulge()))) {
             const auto [before, after] = segment.split(0.5);
             segments.push_back(before);
             segments.push_back(after);

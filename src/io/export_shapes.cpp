@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/export_shapes.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 
 #include <array>
@@ -56,7 +57,7 @@ std::optional<Circle> wholeCircle(const geom::Contour& contour) {
     for (const Segment& segment : contour.segments()) {
         // The middle of each arc too: with both ends it settles which circle it is on.
         for (const Vec2 p : {segment.start(), segment.pointAt(0.5)}) {
-            if (std::abs(geom::distance(p, circle.centre) - circle.radius) > geom::tol::kSamePoint)
+            if (!geom::isSame(geom::distance(p, circle.centre), circle.radius))
                 return {};
         }
         // Back and forth on the same circle.

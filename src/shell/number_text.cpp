@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/number_text.h"
 
+#include "geom/compare.h"
+
 #include <QLocale>
 
 #include <cmath>
@@ -26,7 +28,7 @@ QString numberText(double value) {
 }
 
 QString lengthText(double value) {
-    if (std::abs(value) >= 0.1)
+    if (geom::isExactlyAtMost(0.1, std::abs(value)))
         return numberText(std::round(value * 100.0) / 100.0);
     return numberText(QString::number(value, 'g', 2).toDouble() + 0.0);
 }

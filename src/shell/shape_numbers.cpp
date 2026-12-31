@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/shape_numbers.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 #include "shell/number_text.h"
 
@@ -87,7 +88,8 @@ std::optional<geom::Transform> transformOf(const QJsonValue& value) {
 
 // The commands take one turn to each side.
 double withinATurn(double degrees) {
-    return std::abs(degrees) > kFullTurn ? std::remainder(degrees, kFullTurn) : degrees;
+    return geom::isExactlyLess(kFullTurn, std::abs(degrees)) ? std::remainder(degrees, kFullTurn)
+                                                             : degrees;
 }
 
 } // namespace
@@ -137,7 +139,8 @@ void ShapeNumbers::work() {
         m_tool = &toolFor(isCircle ? Shape::Circle : Shape::Ellipse);
         // The two radii are the largest and the smallest one only at a right angle.
         const double across = m_matrix.a * m_matrix.c + m_matrix.b * m_matrix.d;
-        if (!isCircle && std::abs(across) > geom::tol::kSmooth * m_scaleX * m_scaleY)
+        if (!isCircle &&
+            geom::isSomething(std::abs(across), geom::tol::kSmooth * m_scaleX * m_scaleY))
             return;
     }
     // The first two are the place, which the tools that move are for. Along a line there is none.
@@ -240,8 +243,7 @@ ShapeNumbers::call(const std::vector<std::optional<double>>& typed,
     for (std::size_t i = 0; i < std::min(typed.size(), m_numbers.size()); ++i) {
         const Number& number = m_numbers[i];
         // What is there already is no change, and would be a step to undo.
-        if (!typed[i] || !number.value ||
-            std::abs(*typed[i] - *number.value) <= geom::tol::kSamePoint)
+        if (!typed[i] || !number.value || geom::isSame(*typed[i], *number.value))
             continue;
         if (!fits(*typed[i], *number.field)) {
             why = toolText(number.field->label) + u' ' + whatItNeeds(*number.field);
@@ -255,7 +257,7 @@ ShapeNumbers::call(const std::vector<std::optional<double>>& typed,
         };
         const double most = 0.5 * std::min(becomes("width"), becomes("height"));
         const double radius = becomes("radius");
-        if (radius > most + geom::tol::kSamePoint) {
+        if (geom::isMore(radius, most)) {
             why = call.args.contains(text("radius"))
                       ? Say::tr("The corner radius can be at most half of the shorter side.")
                       : Say::tr("That is too small for the corners. Their radius can be at most "
@@ -263,7 +265,7 @@ ShapeNumbers::call(const std::vector<std::optional<double>>& typed,
             return std::nullopt;
         }
         // Turning and scaling back leaves the last digits a little off.
-        if (radius > most)
+        if (geom::isExactlyLess(most, radius))
             call.args.insert(text("radius"), most);
     }
     if (m_lettering && rewritten) {

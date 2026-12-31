@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/selector.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 
 #include <QSet>
@@ -186,29 +187,25 @@ template <typename Visit> void eachTopLevel(const Project& project, Visit visit)
 // A size is a difference of coordinates, so one of 6.35 may be 6.3499999999999996 or a little more
 // depending on the place. Whatever is so near to the limit counts as exactly at it.
 bool holds(const Limit& limit, const geom::Bounds& bounds) {
-    constexpr double kSlack = geom::tol::kSamePoint;
     const double measured = limit.measure == Limit::Measure::Width ? bounds.width()
                             : limit.measure == Limit::Measure::Height
                                 ? bounds.height()
                                 : std::max(bounds.width(), bounds.height());
     switch (limit.compare) {
     case Limit::Compare::Less:
-        return measured < limit.value - kSlack;
+        return geom::isLess(measured, limit.value);
     case Limit::Compare::AtMost:
-        return measured <= limit.value + kSlack;
+        return geom::isAtMost(measured, limit.value);
     case Limit::Compare::More:
-        return measured > limit.value + kSlack;
+        return geom::isMore(measured, limit.value);
     case Limit::Compare::AtLeast:
         break;
     }
-    return measured >= limit.value - kSlack;
+    return geom::isAtLeast(measured, limit.value);
 }
 
 bool inside(const geom::Bounds& bounds, const geom::Bounds& box) {
-    const double slack = geom::tol::kSamePoint;
-    return !bounds.empty() && bounds.min.x >= box.min.x - slack &&
-           bounds.min.y >= box.min.y - slack && bounds.max.x <= box.max.x + slack &&
-           bounds.max.y <= box.max.y + slack;
+    return !bounds.empty() && geom::isInside(bounds, box);
 }
 
 } // namespace

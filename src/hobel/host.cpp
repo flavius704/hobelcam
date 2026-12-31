@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "hobel/host.h"
 
+#include "geom/compare.h"
 #include "proto/private_dir.h"
 
 #include <QJsonArray>
@@ -53,7 +54,7 @@ std::optional<RpcError> unknownField(const QJsonObject& params,
 std::optional<qint64> integer(const QJsonValue& value) {
     constexpr qint64 none = -1;
     const qint64 number = value.toInteger(none);
-    return value.isDouble() && (number != none || value.toDouble() == double(none))
+    return value.isDouble() && (number != none || geom::isExactly(value.toDouble(), double(none)))
                ? std::optional(number)
                : std::nullopt;
 }

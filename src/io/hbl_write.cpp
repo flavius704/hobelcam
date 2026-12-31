@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/hbl_write.h"
 
+#include "geom/compare.h"
 #include "geom/number.h"
 #include "geom/tolerance.h"
 #include "io/hbl_format.h"
@@ -201,7 +202,7 @@ private:
                 return;
             }
             const StoredArc arc = storedArc(segment.start(), end, bulge);
-            if (arc.rise >= geom::tol::kFlatArc && std::isfinite(arc.radius)) {
+            if (geom::isExactlyAtMost(geom::tol::kFlatArc, arc.rise) && std::isfinite(arc.radius)) {
                 ++segments;
                 const std::string radius = geom::formatNumber(arc.radius);
                 m_out += " A ";

@@ -2,6 +2,7 @@
 #include "shell/transformer.h"
 
 #include "doc/document.h"
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 
 #include <QJsonArray>
@@ -18,10 +19,6 @@ constexpr double kPercent = 100.0;
 
 QString text(const char* latin1) {
     return QString::fromLatin1(latin1);
-}
-
-bool isSame(geom::Vec2 a, geom::Vec2 b) {
-    return geom::distance(a, b) <= geom::tol::kSamePoint;
 }
 
 bool areSame(const std::vector<SheetIndex::Object>& a, const std::vector<SheetIndex::Object>& b) {
@@ -61,7 +58,7 @@ std::optional<geom::Vec2> wayOf(const std::vector<SheetIndex::Object>& before,
 
 // An outline that is made anew for its size can be so far from the one before that was enlarged.
 bool isNear(geom::Vec2 a, geom::Vec2 b) {
-    return geom::distance(a, b) <= 2.0 * geom::tol::kCurve;
+    return geom::isSame(a, b, 2.0 * geom::tol::kCurve);
 }
 
 bool isSizedBy(const geom::Transform& size, const SheetIndex::Object& before,
@@ -93,7 +90,7 @@ std::optional<geom::Transform> sizeOf(const std::vector<SheetIndex::Object>& bef
     if (before.empty())
         return std::nullopt;
     const auto factor = [](double was, double is) {
-        return was > geom::tol::kSamePoint && is > geom::tol::kSamePoint ? is / was : 1.0;
+        return geom::isSomething(was) && geom::isSomething(is) ? is / was : 1.0;
     };
     const double x = factor(from.width(), to.width());
     const double y = factor(from.height(), to.height());
@@ -169,11 +166,11 @@ void Transformer::put(geom::Vec2 point) {
 }
 
 bool Transformer::hasWidth() const {
-    return m_box.width() > geom::tol::kSamePoint;
+    return geom::isSomething(m_box.width());
 }
 
 bool Transformer::hasHeight() const {
-    return m_box.height() > geom::tol::kSamePoint;
+    return geom::isSomething(m_box.height());
 }
 
 std::optional<Anchor> Transformer::anchor() const {
@@ -251,7 +248,7 @@ std::optional<Transformer::Call> Transformer::call(const TransformOrder& order) 
     }
     case Kind::Turn:
         // A whole turn is none.
-        if (std::fmod(order.x.value_or(0.0), 360.0) != 0.0)
+        if (!geom::isExactly(std::fmod(order.x.value_or(0.0), 360.0), 0.0))
             call = Call{text("transform.rotate"), {{text("angle"), *order.x}}, {}};
         break;
     case Kind::Size:
@@ -259,7 +256,8 @@ std::optional<Transformer::Call> Transformer::call(const TransformOrder& order) 
             call = Call{text("transform.scale"), {{text("x"), by->x}, {text("y"), by->y}}, {}};
         break;
     case Kind::Slant:
-        if (order.x.value_or(0.0) != 0.0 || order.y.value_or(0.0) != 0.0)
+        if (!geom::isExactly(order.x.value_or(0.0), 0.0) ||
+            !geom::isExactly(order.y.value_or(0.0), 0.0))
             call = Call{text("transform.skew"),
                         {{text("x"), order.x.value_or(0.0)}, {text("y"), order.y.value_or(0.0)}},
                         {}};

@@ -3,6 +3,7 @@
 
 #include "doc/session.h"
 #include "doc/system_path.h"
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 #include "hobel/cdr.h"
 #include "hobel/dwg.h"
@@ -178,7 +179,7 @@ void tellPoorResult(doc::ImportedDrawing& drawing, double step, qint64 missing) 
                                  {},
                                  1,
                                  QStringLiteral("Ghostscript found nothing drawn in the file.")});
-    if (!drawing.bounds.empty() && step > kCoarse) {
+    if (!drawing.bounds.empty() && geom::isExactlyLess(kCoarse, step)) {
         const QString most = QString::number(step / 2.0, 'g', 2);
         drawing.notes.push_back(
             {QStringLiteral("coarse"), most, 1,

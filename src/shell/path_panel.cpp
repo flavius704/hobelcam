@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/path_panel.h"
 
+#include "geom/compare.h"
 #include "shell/number_text.h"
 #include "shell/working_copy.h"
 
@@ -118,7 +119,7 @@ void PathPanel::add(const PathField& field, QBoxLayout& row) {
     QWidget* widget = nullptr;
     if (field.kind == PathField::Kind::Flag) {
         auto* box = new QCheckBox(toolText(field.label));
-        box->setChecked(last.isValid() ? last.toBool() : field.usual != 0.0);
+        box->setChecked(last.isValid() ? last.toBool() : !geom::isExactly(field.usual, 0.0));
         connect(box, &QCheckBox::toggled, this, &PathPanel::look);
         widget = box;
     } else {

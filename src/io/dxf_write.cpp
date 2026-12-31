@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/dxf_write.h"
 
+#include "geom/compare.h"
 #include "geom/fit.h"
 #include "geom/tolerance.h"
 #include "io/dxf_colours.h"
@@ -112,12 +113,12 @@ struct Vertex {
 bool isStraight(const Segment& cubic) {
     const Vec2 whole = cubic.end() - cubic.start();
     const double size = geom::length(whole);
-    if (size <= geom::tol::kSamePoint)
+    if (geom::isNothing(size))
         return false;
     for (const Vec2 control : {cubic.control1(), cubic.control2()}) {
         const Vec2 from = control - cubic.start();
         const double along = geom::dot(from, whole) / size;
-        if (std::abs(geom::cross(whole, from)) / size > geom::tol::kSamePoint || along < 0.0 ||
+        if (geom::isSomething(std::abs(geom::cross(whole, from)) / size) || along < 0.0 ||
             along > size)
             return false;
     }
@@ -493,7 +494,7 @@ void Writer::add(const geom::Contour& contour, const QByteArray& layer) {
     number(43, 0);
     for (const Vertex& vertex : kept) {
         point(10, vertex.at);
-        if (vertex.bulge != 0.0)
+        if (!geom::isExactly(vertex.bulge, 0.0))
             number(42, vertex.bulge, kBulgeDecimals);
     }
 }
@@ -509,12 +510,12 @@ void Writer::addVertices(const Segment& segment, std::vector<Vertex>& vertices) 
         const double bulge = segment.bulge();
         // The nearer an arc is to a full turn, the further its centre moves with the last
         // digit of its ends.
-        if ((std::abs(bulge) - 1.0) * half > geom::tol::kSamePoint) {
+        if (geom::isSomething((std::abs(bulge) - 1.0) * half)) {
             const auto [first, second] = segment.split(0.5);
             vertices.push_back({first.start(), first.bulge()});
             vertices.push_back({second.start(), second.bulge()});
         } else {
-            const bool flat = std::abs(bulge) * half < geom::tol::kSamePoint;
+            const bool flat = geom::isNothing(std::abs(bulge) * half);
             vertices.push_back({segment.start(), flat ? 0.0 : bulge});
         }
         break;

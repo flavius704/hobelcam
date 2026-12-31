@@ -3,6 +3,7 @@
 
 #include "doc/document.h"
 #include "geom/bounds.h"
+#include "geom/compare.h"
 #include "geom/vec2.h"
 
 #include <QPointF>
@@ -34,8 +35,9 @@ public:
 
     friend bool operator==(const Camera& a, const Camera& b) {
         // Not that of QPointF, which takes points that are close for equal.
-        return a.m_scale == b.m_scale && a.m_origin.x() == b.m_origin.x() &&
-               a.m_origin.y() == b.m_origin.y();
+        return geom::isExactly(a.m_scale, b.m_scale) &&
+               geom::isExactly(a.m_origin.x(), b.m_origin.x()) &&
+               geom::isExactly(a.m_origin.y(), b.m_origin.y());
     }
 
 private:

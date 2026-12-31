@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/sheet_painter.h"
 
+#include "geom/compare.h"
+
 #include <QPainter>
 #include <QPolygonF>
 
@@ -33,7 +35,7 @@ std::size_t pieces(double wanted) {
 std::size_t piecesOf(const geom::Segment& segment, double deviation) {
     if (segment.kind() == geom::Segment::Kind::Arc) {
         const double radius = segment.radius();
-        if (radius <= deviation)
+        if (geom::isExactlyAtMost(radius, deviation))
             return pieces(std::abs(segment.sweep()) / (0.5 * std::numbers::pi));
         // The height of an arc over its chord is r (1 - cos(angle / 2)).
         const double angle = 2.0 * std::acos(1.0 - deviation / radius);
@@ -184,14 +186,15 @@ void LinePainter::draw(QPainter& painter, const Brushwork& work,
     Lines& lines = m_lines.at(drawable.get());
     if (!overlaps(lines.bounds, work.shown))
         return;
-    if (std::max(lines.bounds.width(), lines.bounds.height()) < kDot * work.pixel) {
+    if (geom::isExactlyLess(std::max(lines.bounds.width(), lines.bounds.height()),
+                            kDot * work.pixel)) {
         painter.drawPoint(QPointF(lines.bounds.min.x, lines.bounds.min.y));
         return;
     }
     for (Run& run : lines.runs) {
         if (!overlaps(run.bounds, work.shown))
             continue;
-        if (run.deviation != work.deviation)
+        if (!geom::isExactly(run.deviation, work.deviation))
             makePoints(run, work.deviation);
         painter.drawPolyline(run.points);
     }
@@ -275,7 +278,7 @@ void paintOutlines(QPainter& painter, const Camera& camera, std::span<const geom
         if (box.right() < area.left() || box.left() > area.right() || box.bottom() < area.top() ||
             box.top() > area.bottom())
             continue;
-        if (box.width() < kDot && box.height() < kDot)
+        if (geom::isExactlyLess(box.width(), kDot) && geom::isExactlyLess(box.height(), kDot))
             painter.drawPoint(box.center());
         else
             painter.drawPolyline(

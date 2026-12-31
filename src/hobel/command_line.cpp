@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "hobel/command_line.h"
 
+#include "geom/compare.h"
 #include "geom/number.h"
 
 #include <QJsonArray>
@@ -62,7 +63,7 @@ QString shown(const QJsonValue& value) {
         // A count is easier to read as 800000 than as 8e+05, which is shorter.
         constexpr double kReadable = 1e15;
         const double number = value.toDouble();
-        if (std::abs(number) < kReadable && number == std::trunc(number))
+        if (std::abs(number) < kReadable && geom::isExactly(number, std::trunc(number)))
             return QString::number(qint64(number));
         return QString::fromStdString(geom::formatNumber(number));
     }

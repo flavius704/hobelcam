@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/draw_tool.h"
 
+#include "geom/compare.h"
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
 #include "shell/camera.h"
@@ -231,7 +232,7 @@ constexpr PathField kPoints[] = {
      .isRemembered = false},
     degrees(0.0, false)};
 // Where they are in kPoints.
-constexpr std::size_t kLength = 2;
+constexpr std::size_t kLengthField = 2;
 constexpr std::size_t kAngle = 3;
 
 constexpr DrawTool kTools[] = {
@@ -288,10 +289,6 @@ geom::Vec2 placeOf(const Drawing::Pointer& pointer) {
     return {roundedTo(pointer.at.x, pointer.perMm), roundedTo(pointer.at.y, pointer.perMm)};
 }
 
-bool isSame(geom::Vec2 a, geom::Vec2 b) {
-    return geom::distance(a, b) <= geom::tol::kSamePoint;
-}
-
 bool isBent(geom::Vec2 handle) {
     return handle != geom::Vec2{};
 }
@@ -346,7 +343,7 @@ Drawing::Drawing(const DrawTool& tool, std::vector<double> numbers)
 // ---- Numbers
 
 bool Drawing::isOfUse(std::size_t field) const {
-    return !m_tool->hasPoints() || field < kLength || !m_nodes.empty();
+    return !m_tool->hasPoints() || field < kLengthField || !m_nodes.empty();
 }
 
 std::size_t Drawing::nextNumber() const {
@@ -363,7 +360,7 @@ void Drawing::type(std::size_t field, std::optional<double> number) {
         m_numbers[field] = *number;
     if (m_tool->hasPoints()) {
         // A point is said in one way or in the other.
-        const std::size_t other = field < kLength ? kLength : 0;
+        const std::size_t other = field < kLengthField ? kLengthField : 0;
         m_held[other] = m_held[other + 1] = Held::No;
     } else if (m_anchor && m_held[field] == Held::Typed && field < 2) {
         (field == 0 ? m_anchor->x : m_anchor->y) = *number;
@@ -518,12 +515,12 @@ void Drawing::followArc() {
     const double radius = 0.5 * chord / std::abs(std::sin(half));
     // On the line through both ends, or so near that there is no arc. One with a typed radius does
     // not jump to another side for that.
-    if (!(radius <= kLargestArc)) {
+    if (!geom::isExactlyAtMost(radius, kLargestArc)) {
         if (m_held[kArcRadius] != Held::Typed)
             m_bend.reset();
         return;
     }
-    m_bend = Bend{half > 0.0, std::abs(half) > 0.5 * std::numbers::pi};
+    m_bend = Bend{half > 0.0, geom::isExactlyLess(0.5 * std::numbers::pi, std::abs(half))};
     roundRadius(std::max(radius, 0.5 * chord));
 }
 
@@ -546,7 +543,7 @@ void Drawing::roundRadius(double radius) {
 }
 
 void Drawing::followPoint() {
-    const bool isByLength = m_held[kLength] != Held::No || m_held[kAngle] != Held::No;
+    const bool isByLength = m_held[kLengthField] != Held::No || m_held[kAngle] != Held::No;
     const geom::Vec2 to = m_pointer ? m_pointer->at : place();
     const double perMm = m_pointer ? m_pointer->perMm : 0.0;
     const auto turnOf = [](geom::Vec2 way) {
@@ -561,18 +558,18 @@ void Drawing::followPoint() {
     if (isByLength) {
         // Without the mouse the one that is not typed stays as it is shown.
         if (m_pointer) {
-            number(kLength, roundedTo(geom::distance(from, to), perMm));
+            number(kLengthField, roundedTo(geom::distance(from, to), perMm));
             number(kAngle, turnOf(to - from));
         }
         const geom::Vec2 end =
-            from + m_numbers[kLength] * geom::directionDegrees(m_numbers[kAngle]);
+            from + m_numbers[kLengthField] * geom::directionDegrees(m_numbers[kAngle]);
         m_numbers[0] = end.x;
         m_numbers[1] = end.y;
         return;
     }
     number(0, roundedTo(to.x, perMm));
     number(1, roundedTo(to.y, perMm));
-    m_numbers[kLength] = geom::distance(from, place());
+    m_numbers[kLengthField] = geom::distance(from, place());
     m_numbers[kAngle] = turnOf(place() - from);
 }
 
@@ -863,8 +860,7 @@ std::optional<Drawing::Arc> Drawing::arc() const {
     const double half = 0.5 * geom::length(way);
     // Half a circle that was typed with fewer digits than it has is still one.
     const double radius = std::max(m_numbers[kArcRadius], half);
-    if (2.0 * half <= geom::tol::kSamePoint ||
-        radius > m_numbers[kArcRadius] + geom::tol::kSamePoint)
+    if (geom::isNothing(2.0 * half) || geom::isMore(radius, m_numbers[kArcRadius]))
         return std::nullopt;
     const double side = bent->isLeft ? 1.0 : -1.0;
     // From the middle between the ends to the centre, which is on the other side of the long way.
@@ -962,7 +958,7 @@ QString Drawing::sizeText() const {
     }
     return m_nodes.empty()
                ? QString()
-               : Say::tr("%1 mm, %2\u00b0").arg(lengthText(n[kLength]), lengthText(n[kAngle]));
+               : Say::tr("%1 mm, %2\u00b0").arg(lengthText(n[kLengthField]), lengthText(n[kAngle]));
 }
 
 QString Drawing::why() const {
@@ -970,7 +966,7 @@ QString Drawing::why() const {
         if (m_held[i] == Held::Wrong)
             return toolText(m_tool->fields[i].label) + u' ' + whatItNeeds(m_tool->fields[i]);
     if (m_tool->shape == Shape::Rectangle &&
-        m_numbers[4] > 0.5 * std::min(m_numbers[2], m_numbers[3]) + geom::tol::kSamePoint)
+        geom::isMore(m_numbers[4], 0.5 * std::min(m_numbers[2], m_numbers[3])))
         return Say::tr("The corner radius can be at most half of the shorter side.");
     // Also one that was given up and still stands there, once something else is typed.
     if (m_tool->shape == Shape::Arc && has(Held::Typed) && bend() &&

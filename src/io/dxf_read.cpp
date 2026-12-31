@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/dxf_read.h"
 
+#include "geom/compare.h"
 #include "io/code_pages.h"
 #include "io/dxf_colours.h"
 #include "io/dxf_groups.h"
@@ -554,7 +555,8 @@ Imported Reader::read() {
     const bool known = m_options.millimetresPerUnit || unit != kUnits.end();
     if (!m_options.millimetresPerUnit && unit != kUnits.end())
         m_options.millimetresPerUnit = unit->millimetres;
-    else if (unit != kUnits.end() && *m_options.millimetresPerUnit != unit->millimetres)
+    else if (unit != kUnits.end() &&
+             !geom::isExactly(*m_options.millimetresPerUnit, unit->millimetres))
         m_builder.note("other_units", QString::fromLatin1(unit->name));
     each("TABLES", [&](qint64 start) { readLayers(start); });
     each("BLOCKS", [&](qint64 start) { readBlocks(start); });

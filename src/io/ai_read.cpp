@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/ai_read.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 #include "io/code_pages.h"
 #include "io/import_builder.h"
@@ -416,10 +417,10 @@ bool Player::carryOut(const QByteArray& word) {
         m_state.fill = *std::exchange(m_fillBefore, std::nullopt);
         // 1 and 2 paint the line of the path too, and 2 closes it.
         const auto line = numbers(1);
-        if (m_hasObject && line && line->front() != 0.0) {
+        if (m_hasObject && line && !geom::isExactly(line->front(), 0.0)) {
             m_object.stroke = m_state.stroke;
             m_object.isDashed = m_state.isDashed;
-            if (line->front() == 2.0)
+            if (geom::isExactly(line->front(), 2.0))
                 closeLast(m_object.subpaths);
         }
         return m_compounds > 0 || endObject();
@@ -556,10 +557,10 @@ bool Player::endObject() {
         for (const pdf::Subpath& subpath : object.subpaths)
             for (const Segment& segment : subpath.segments)
                 box.include(segment.bounds());
-        object.isClipped = !box.empty() && (box.min.x < m_clip->min.x - geom::tol::kSamePoint ||
-                                            box.min.y < m_clip->min.y - geom::tol::kSamePoint ||
-                                            box.max.x > m_clip->max.x + geom::tol::kSamePoint ||
-                                            box.max.y > m_clip->max.y + geom::tol::kSamePoint);
+        object.isClipped =
+            !box.empty() &&
+            (geom::isLess(box.min.x, m_clip->min.x) || geom::isLess(box.min.y, m_clip->min.y) ||
+             geom::isMore(box.max.x, m_clip->max.x) || geom::isMore(box.max.y, m_clip->max.y));
     }
     return m_sorter.add(std::move(object));
 }
@@ -573,8 +574,8 @@ void Player::beginLayer() {
     // Whether it shows, whether as outlines, whether it can be changed, and more.
     const std::vector<double> flags = firstNumbers();
     m_unnamed = pdf::Group{};
-    m_unnamed->visible = flags.empty() || flags[0] != 0.0;
-    m_unnamed->locked = flags.size() > 2 && flags[2] == 0.0;
+    m_unnamed->visible = flags.empty() || !geom::isExactly(flags[0], 0.0);
+    m_unnamed->locked = flags.size() > 2 && geom::isExactly(flags[2], 0.0);
 }
 
 void Player::setColour(pdf::Paint& paint, const QByteArray& word) {
@@ -633,7 +634,7 @@ Imported failure(const char* code, const QString& message) {
 
 Imported readOnce(QByteArrayView text, const AiOptions& options, bool byColour, bool& hasLayers) {
     ImportBuilder builder(kTexts, options.mostObjects, options.mostSegments);
-    if (options.millimetresPerUnit && *options.millimetresPerUnit != kPoint)
+    if (options.millimetresPerUnit && !geom::isExactly(*options.millimetresPerUnit, kPoint))
         builder.note("other_units", QStringLiteral("points (1/72 in)"));
     const Drawing drawing = drawingIn(text, builder);
     Player player(options, byColour, builder);

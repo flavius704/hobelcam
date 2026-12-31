@@ -2,6 +2,7 @@
 #include "shell/handles.h"
 
 #include "doc/document.h"
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 
 #include <QJsonArray>
@@ -55,7 +56,8 @@ geom::Transform Pull::transform() const {
 }
 
 bool Pull::isNothing() const {
-    return kind == Kind::Turn ? angle == 0.0 : factors == geom::Vec2{1.0, 1.0};
+    return kind == Kind::Turn ? geom::isExactly(angle, 0.0)
+                              : geom::isExactly(factors, geom::Vec2{1.0, 1.0});
 }
 
 QString Pull::command() const {
@@ -74,11 +76,11 @@ QJsonObject Pull::args() const {
 }
 
 bool Handles::hasWidth() const {
-    return m_box.width() > geom::tol::kSamePoint;
+    return geom::isSomething(m_box.width());
 }
 
 bool Handles::hasHeight() const {
-    return m_box.height() > geom::tol::kSamePoint;
+    return geom::isSomething(m_box.height());
 }
 
 std::vector<Handles::Place> Handles::places(const Camera& camera) const {
@@ -112,7 +114,7 @@ std::optional<Handle> Handles::at(QPointF pointer, const Camera& camera) const {
     for (const Place& place : places(camera)) {
         const QPointF way = pointer - place.at;
         const double distance = std::hypot(way.x(), way.y());
-        if (distance > kReach || distance >= nearest)
+        if (geom::isExactlyLess(kReach, distance) || geom::isExactlyAtMost(nearest, distance))
             continue;
         nearest = distance;
         found = place.handle;
@@ -141,7 +143,8 @@ std::optional<Pull> Handles::pull(const Handle& handle, geom::Vec2 from, geom::V
     const geom::Transform transform = pull.transform();
     const auto isBeyond = [&](geom::Vec2 corner) {
         const geom::Vec2 at = transform(corner);
-        return !(std::max(std::abs(at.x), std::abs(at.y)) <= doc::kLargestCoordinate);
+        return !geom::isExactlyAtMost(std::max(std::abs(at.x), std::abs(at.y)),
+                                      doc::kLargestCoordinate);
     };
     if (isBeyond(m_box.min) || isBeyond(m_box.max))
         return std::nullopt;
@@ -153,9 +156,9 @@ Pull Handles::turn(geom::Vec2 from, geom::Vec2 to, bool isStepped) const {
     const double raw = degrees(to - m_point) - degrees(from - m_point);
     double angle = isStepped ? kStep * std::round(raw / kStep) : roundedTo(raw, kPerDegree);
     // The shorter way round.
-    if (angle > kHalfTurn)
+    if (geom::isExactlyLess(kHalfTurn, angle))
         angle -= 2.0 * kHalfTurn;
-    else if (angle <= -kHalfTurn)
+    else if (geom::isExactlyAtMost(angle, -kHalfTurn))
         angle += 2.0 * kHalfTurn;
     return {
         .kind = Pull::Kind::Turn, .about = m_point, .angle = roundedTo(angle, kPerDegree) + 0.0};
@@ -167,13 +170,13 @@ Pull Handles::size(Anchor place, geom::Vec2 to, Keys keys, std::optional<double>
               .about = keys.isAboutPoint ? m_point : placeOf(opposite(place), m_box)};
     // Nothing along an axis on which this place says nothing.
     const auto wanted = [](int side, double was, double about, double is) -> std::optional<double> {
-        if (side == 0 || std::abs(was - about) <= geom::tol::kSamePoint)
+        if (side == 0 || geom::isSame(was, about))
             return std::nullopt;
         return (is - about) / (was - about);
     };
     // Never through the opposite place, as that would mirror.
     const auto fitted = [&](double factor, double size) {
-        if (factor == 1.0)
+        if (geom::isExactly(factor, 1.0))
             return 1.0; // back where it was, and that need not be a round number
         const double step = perMm ? 1.0 / *perMm : kLeast;
         const double made = perMm ? roundedTo(factor * size, *perMm) : factor * size;

@@ -4,6 +4,7 @@
 #include "doc/command_words.h"
 #include "doc/references.h"
 
+#include "geom/compare.h"
 #include "geom/number.h"
 
 #include <QJsonArray>
@@ -127,7 +128,8 @@ std::optional<Error> checkNumber(const Field& field, const QJsonValue& value) {
         return wrongType(field);
     const double number = value.toDouble();
     if (field.type == ValueType::Integer &&
-        (number != std::trunc(number) || std::abs(number) > kLargestInteger))
+        (!geom::isExactly(number, std::trunc(number)) ||
+         geom::isExactlyLess(kLargestInteger, std::abs(number))))
         return wrongType(field);
     const bool low =
         field.minimum && (field.aboveMinimum ? number <= *field.minimum : number < *field.minimum);
@@ -612,16 +614,18 @@ QStringList declarationProblems(const Command& command) {
             if ((field.minimum || field.maximum) && !isNumeric(field.type))
                 problem(QStringLiteral("only numbers can have a range"));
             const auto bad = [&field](const std::optional<double>& bound) {
-                return bound && (!std::isfinite(*bound) || (field.type == ValueType::Integer &&
-                                                            (*bound != std::trunc(*bound) ||
-                                                             std::abs(*bound) > kLargestInteger)));
+                return bound && (!std::isfinite(*bound) ||
+                                 (field.type == ValueType::Integer &&
+                                  (!geom::isExactly(*bound, std::trunc(*bound)) ||
+                                   geom::isExactlyLess(kLargestInteger, std::abs(*bound)))));
             };
             if (bad(field.minimum) || bad(field.maximum))
                 problem(QStringLiteral("a range needs finite limits, whole ones for integers"));
             else if (rangeIsEmpty(field))
                 problem(QStringLiteral("the range is empty"));
             if (field.type == ValueType::Size && field.minimum &&
-                (*field.minimum < 0.0 || (*field.minimum == 0.0 && !field.aboveMinimum)))
+                (*field.minimum < 0.0 ||
+                 (geom::isExactly(*field.minimum, 0.0) && !field.aboveMinimum)))
                 problem(QStringLiteral("a size must stay above zero"));
             if (field.leastItems < 0 || (field.mostItems && *field.mostItems < field.leastItems) ||
                 (!field.list && (field.leastItems > 0 || field.mostItems)))
@@ -877,6 +881,9 @@ QString referencePage(const Registry& registry) {
         "Generated from the command registry. Do not edit.\n\n"
         "Names are those of the protocol. On the command line, `corner_radius` becomes "
         "`--corner-radius`.\n\n"
+        "\"At most\", \"at least\" and \"up to\" include the number, \"below\", \"above\", "
+        "\"shorter\" "
+        "and the like do not: see [limits.md](limits.md).\n\n"
         "Every command that changes the document returns `revision`, `created`, `changed` and "
         "`deleted`, and also takes these arguments. In a batch they go with the whole batch. "
         "Lists of ids that are too long for one answer are cut short, and `ids_total` says how "

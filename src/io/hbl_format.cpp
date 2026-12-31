@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/hbl_format.h"
 
+#include "geom/compare.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -248,7 +250,7 @@ QString kindName(const doc::Live& live) {
 
 bool isInvertible(const geom::Transform& matrix) {
     const double determinant = matrix.determinant();
-    return std::isfinite(determinant) && determinant != 0.0;
+    return std::isfinite(determinant) && !geom::isExactly(determinant, 0.0);
 }
 
 std::optional<QString> parameterProblem(const doc::Path& path) {

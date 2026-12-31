@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/node_hand.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 #include "shell/sheet_painter.h"
 
@@ -207,7 +208,7 @@ std::optional<NodeHand::Press::Seen> NodeHand::seenAt(const NodeEditors::Spot& s
 bool NodeHand::isStillThere(const Press& press) const {
     const auto now = seenAt(m_nodes.spotAt(press.from, press.reach));
     return now && now->object == press.seen->object && now->kind == press.seen->kind &&
-           geom::distance(now->place, press.seen->place) <= geom::tol::kSamePoint;
+           geom::isSame(now->place, press.seen->place);
 }
 
 void NodeHand::choosePressed(Press& press) {
@@ -340,7 +341,7 @@ void NodeHand::dragLate(QPointF at) {
 
 bool NodeHand::isFarFromPress(QPointF at) const {
     const QPointF way = at - m_press->at;
-    return std::hypot(way.x(), way.y()) >= Canvas::kDragFrom;
+    return geom::isExactlyAtMost(Canvas::kDragFrom, std::hypot(way.x(), way.y()));
 }
 
 // By the outline that is shown, before the nodes themselves are known.

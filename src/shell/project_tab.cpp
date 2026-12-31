@@ -2,6 +2,7 @@
 #include "shell/project_tab.h"
 
 #include "doc/system_path.h"
+#include "geom/compare.h"
 #include "geom/path.h"
 #include "geom/tolerance.h"
 #include "shell/canvas.h"
@@ -111,13 +112,11 @@ QString cutHint(Scissors::Cut::Kind kind) {
 
 // Worked out from two views, so not to the last bit.
 bool isSameBox(const geom::Bounds& a, const geom::Bounds& b) {
-    return geom::distance(a.min, b.min) <= geom::tol::kSamePoint &&
-           geom::distance(a.max, b.max) <= geom::tol::kSamePoint;
+    return geom::isSame(a.min, b.min) && geom::isSame(a.max, b.max);
 }
 
 bool isSamePiece(const geom::Contour& a, const geom::Contour& b) {
-    if (!isSameBox(a.bounds(), b.bounds()) ||
-        std::abs(a.length() - b.length()) > geom::tol::kSamePoint)
+    if (!isSameBox(a.bounds(), b.bounds()) || !geom::isSame(a.length(), b.length()))
         return false;
     // The two sides of a petal have both in common. A few places are enough to tell such pieces
     // apart, and an outline can have very many segments.
@@ -129,8 +128,7 @@ bool isSamePiece(const geom::Contour& a, const geom::Contour& b) {
         for (const double t : {0.0, 0.5, 1.0}) {
             const geom::Vec2 place = segments[i].pointAt(t);
             const geom::ContourPlace there = geom::nearestPlace(b, place);
-            if (geom::distance(b.segments()[there.segment].pointAt(there.t), place) >
-                geom::tol::kSamePoint)
+            if (!geom::isSame(b.segments()[there.segment].pointAt(there.t), place))
                 return false;
         }
     }

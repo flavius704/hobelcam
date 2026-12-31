@@ -2,6 +2,7 @@
 #include "doc/commands_common.h"
 #include "doc/selector.h"
 #include "geom/check.h"
+#include "geom/compare.h"
 
 #include <algorithm>
 #include <array>
@@ -147,15 +148,16 @@ void lookOutside(const ObjectPlace& place, Findings& findings) {
          {-box.min.y, {middle.x, box.min.y}},
          {box.max.y - size.height, {middle.x, box.max.y}}}};
     const auto& furthest = *std::ranges::max_element(edges, {}, &std::pair<double, Vec2>::first);
-    if (furthest.first <= geom::tol::kSamePoint)
+    if (geom::isNothing(furthest.first))
         return;
     findings.add(kOutside, [&] {
         QJsonObject json = findingJson(kOutside, furthest.second);
         json.insert(QStringLiteral("objects"), QJsonArray{place.object->id});
         json.insert(QStringLiteral("distance"), furthest.first);
-        json.insert(QStringLiteral("entirely"), box.max.x <= 0.0 || box.max.y <= 0.0 ||
-                                                    box.min.x >= size.width ||
-                                                    box.min.y >= size.height);
+        json.insert(QStringLiteral("entirely"), geom::isAtMost(box.max.x, 0.0) ||
+                                                    geom::isAtMost(box.max.y, 0.0) ||
+                                                    geom::isAtLeast(box.min.x, size.width) ||
+                                                    geom::isAtLeast(box.min.y, size.height));
         return json;
     });
 }
