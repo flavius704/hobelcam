@@ -165,6 +165,71 @@ private slots:
                      str("out_of_range"));
     }
 
+    // From one end of what can be stored to the other and back.
+    void longestMove() {
+        Drawing d;
+        const auto move = [&](double by) {
+            return d.run("node.move",
+                         {{"object", "v1"}, {"nodes", QJsonArray{0}}, {"by", at(by, 0)}});
+        };
+        ACCEPTED(move(-1e9 - 5));
+        ACCEPTED(move(2e9));
+        QCOMPARE(d.path("v1").contours.at(0).start(), (geom::Vec2{1e9, 0}));
+        QCOMPARE(move(-2e9 - 1), str("out_of_range"));
+        ACCEPTED(move(-2e9));
+        QCOMPARE(d.path("v1").contours.at(0).start(), (geom::Vec2{-1e9, 0}));
+        QCOMPARE(d.path("v1").contours.size(), std::size_t(2));
+    }
+
+    // Numbers no place can have: refused with nothing changed, or done with no contour lost.
+    void farPlacesLoseNothing() {
+        for (const double much :
+             {3e9, 1e154, 1e200, 1e300, 1.797e308, std::numeric_limits<double>::max()}) {
+            for (const auto& to : {at(much, 0), at(0, -much), at(-much, much), at(much, much)}) {
+                std::vector<std::pair<const char*, QJsonObject>> calls;
+                for (int i = 0; i < 4; ++i)
+                    calls.push_back({"node.move", {{"nodes", QJsonArray{i}}, {"by", to}}});
+                calls.push_back({"node.move", {{"nodes", QJsonArray{0, 1, 2, 3}}, {"by", to}}});
+                for (const bool alone : {false, true}) {
+                    for (int i = 0; i < 3; ++i)
+                        calls.push_back(
+                            {"node.bend",
+                             {{"segment", i}, {"t", 0.3}, {"to", to}, {"alone", alone}}});
+                    calls.push_back({"node.move-handle",
+                                     {{"node", 2}, {"side", "out"}, {"to", to}, {"alone", alone}}});
+                    calls.push_back({"node.move-handle",
+                                     {{"node", 3}, {"side", "in"}, {"to", to}, {"alone", alone}}});
+                }
+                calls.push_back({"node.add", {{"at", to}, {"radius", 1e9}}});
+                for (auto& [name, args] : calls) {
+                    Drawing d;
+                    const Project before = d.session.project();
+                    args["object"] = "v1";
+                    if (d.run(name, args) != str("accepted")) {
+                        QVERIFY2(sameContent(d.session.project(), before), name);
+                        continue;
+                    }
+                    QVERIFY2(d.path("v1").contours.size() == 2, name);
+                }
+                for (const char* name : {"transform.move", "transform.rotate", "transform.scale"}) {
+                    Drawing d;
+                    const Project before = d.session.project();
+                    QJsonObject args{{"objects", "v1 v3 v4 v5"}};
+                    args[str(name) == str("transform.move") ? "by" : "about"] = to;
+                    if (str(name) == str("transform.rotate"))
+                        args["angle"] = 30;
+                    if (str(name) == str("transform.scale"))
+                        args["x"] = 2;
+                    QCOMPARE_NE(d.run(name, args), str("missing_argument"));
+                    if (!sameContent(d.session.project(), before))
+                        for (const char* id : {"v1", "v3", "v4", "v5"})
+                            QVERIFY2(d.path(id).contours.size() == (str(id) == str("v1") ? 2 : 1),
+                                     name);
+                }
+            }
+        }
+    }
+
     void badNumbers() {
         Drawing d;
         const Project before = d.session.project();
