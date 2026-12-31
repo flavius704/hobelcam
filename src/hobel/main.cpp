@@ -107,7 +107,7 @@ int main(int argc, char** argv) {
     doc::Registry registry;
     if (const auto added = doc::addProgramCommands(
             registry, {text::outlineOf, text::outlineAlong, host::readDrawing, host::writeDrawing,
-                       render::drawSheet, host::writeWholeFile});
+                       render::drawSheet, host::writeWholeFile, host::writeClip, host::readClip});
         !added) {
         write(stderr, added.error().message.toUtf8() + '\n');
         return int(cli::Exit::Internal);

@@ -18,7 +18,7 @@
 // prefixes nobody declared, and files that end too early.
 namespace hobel::io {
 
-enum class SvgNamespace { Svg, XLink, Inkscape, Sodipodi, Illustrator, Serif, Other };
+enum class SvgNamespace { Svg, XLink, Inkscape, Sodipodi, Illustrator, Serif, Hobel, Other };
 
 struct SvgAttribute {
     SvgNamespace space; // Svg for a name without a prefix

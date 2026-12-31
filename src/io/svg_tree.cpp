@@ -40,6 +40,8 @@ SvgNamespace spaceOf(QStringView uri) {
         return SvgNamespace::Illustrator;
     if (uri == u"http://www.serif.com/")
         return SvgNamespace::Serif;
+    if (uri == u"urn:hobelcam:1")
+        return SvgNamespace::Hobel;
     return SvgNamespace::Other;
 }
 
@@ -56,6 +58,8 @@ SvgNamespace usualMeaning(QStringView prefix) {
         return SvgNamespace::Sodipodi;
     if (prefix == u"serif")
         return SvgNamespace::Serif;
+    if (prefix == u"h")
+        return SvgNamespace::Hobel;
     return SvgNamespace::Other;
 }
 

@@ -73,4 +73,18 @@ HblEntries hblEntries(const doc::Project& project, const WriterInfo& writer,
 HblEntries hblEntries(const doc::Project& project, const WriterInfo& writer,
                       const QByteArray& preview, HblSizes& sizes);
 
+// The vectors.svg of a sheet by itself, for the clipboard. What it lacks there is added, so that
+// it can be pasted anywhere:
+//   h:layer                             on a layer, its entry in sheet.json
+//   inkscape:groupmode, inkscape:label  there too, so that Inkscape shows the layer by its name
+//   h:group="1"                         on a group, to know it again when another program put
+//                                       groups of its own around it
+//   h:check                             on what is live, whether another program changed it
+// readSheetSvg() takes them off again. No .hbl file has them.
+struct ClipSvg {
+    std::optional<FileError> error;
+    QByteArray bytes;
+};
+ClipSvg clipSvg(const doc::Sheet& sheet);
+
 } // namespace hobel::io

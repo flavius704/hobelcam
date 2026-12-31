@@ -248,6 +248,40 @@ Result<bool> withinLimits(Totals were, Totals all, const char* argument) {
     return true;
 }
 
+QString storableName(const QString& name) {
+    QString clean;
+    clean.reserve(name.size());
+    for (qsizetype i = 0; i < name.size(); ++i) {
+        const QChar c = name[i];
+        if (c.isHighSurrogate() && i + 1 < name.size() && name[i + 1].isLowSurrogate()) {
+            clean += c;
+            clean += name[++i];
+        } else {
+            clean += c.isSurrogate() || c.isNull() ? QChar(QChar::ReplacementCharacter) : c;
+        }
+    }
+    return clean;
+}
+
+QHash<QString, std::size_t> layersByName(const Sheet& sheet) {
+    QHash<QString, std::size_t> all;
+    for (std::size_t i = 0; i < sheet.layers.size(); ++i)
+        all.insert(sheet.layers[i]->name, i);
+    return all;
+}
+Result<bool> roomForLayers(const Project& project, std::int64_t added, const char* argument) {
+    std::int64_t all = added;
+    for (const auto& sheet : project.sheets)
+        all += std::int64_t(sheet->layers.size());
+    if (added > 0 && all > kMostLayers)
+        return refusal("out_of_range",
+                       QStringLiteral("This would make %1 layers in the project, more than %2.")
+                           .arg(all)
+                           .arg(kMostLayers),
+                       QStringLiteral("Put what is in the file on fewer layers first."), argument);
+    return true;
+}
+
 Result<bool> roomFor(const Project& project, Totals made, const char* argument) {
     const Totals now = totals(project);
     return withinLimits(now, {now.objects + made.objects, now.segments + made.segments}, argument);

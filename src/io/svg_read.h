@@ -16,6 +16,10 @@ struct SvgOptions {
     // Take elements with neither a line nor a filling too, for files of converters that lose
     // some of these.
     bool takesUnpainted = false;
+    // Take the attributes that clipSvg() adds, and what is live as it was, where no transform but
+    // that of our own SVG has moved it. And a pixel as 1/96 inch where the size is in pixels, as
+    // everything copied in Inkscape comes.
+    bool isClipboard = false;
     qint64 mostBytes = qint64(256) << 20;
     qint64 mostNodes = 2'000'000;
     qint64 mostObjects = doc::kMostObjects;
@@ -64,6 +68,7 @@ struct SvgOptions {
 //   path_errors      paths with a mistake, read up to there
 //   transforms       elements with a transform that is not understood and has no effect
 //   styles           parts of style sheets that are not understood and have no effect
+//   pixels           the size is in pixels, taken as 1/96 inch, if the options say so
 //   colours, tiny_pieces, open_ends, other_units, cut_short    as for DXF files
 Imported readSvg(QByteArrayView file, const SvgOptions& options = {});
 

@@ -207,7 +207,7 @@ ImportBuilder::Added ImportBuilder::add(ImportedLayer& layer, const QString& kin
         if (!contour.closed() && geom::isSame(contour.start(), contour.end()))
             note("open_ends");
     m_result.bounds.include(box);
-    layer.objects.push_back({std::move(contours)});
+    layer.objects.emplace_back().contours = std::move(contours);
     return Added::Yes;
 }
 

@@ -116,6 +116,20 @@ Result<std::vector<Contour>> lettersOf(const CommandContext& context, const Text
                    geom::compose(matrix, geom::Transform::translation({shape.x, shape.y})));
 }
 
+} // namespace
+
+Result<std::vector<Contour>> textOutline(const CommandContext& context, const Path& path,
+                                         const TextOutliner& outliner,
+                                         const CurveTextOutliner& curveOutliner) {
+    if (const auto* text = std::get_if<TextShape>(&path.live))
+        return lettersOf(context, *text, path.matrix, outliner);
+    if (const auto* text = std::get_if<CurveTextShape>(&path.live))
+        return onSheet(made(context, curveOutliner, *text), path.matrix);
+    return refusal("not_a_text", QStringLiteral("The object is no text."));
+}
+
+namespace {
+
 Result<QJsonObject> drawText(CommandContext& context, const Arguments& arguments,
                              const TextOutliner& outliner) {
     const Vec2 at = arguments.pair("at");

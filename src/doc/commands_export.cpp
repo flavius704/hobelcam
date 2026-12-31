@@ -11,41 +11,6 @@ namespace {
 
 const char* const kFormats[]{"svg", "dxf"};
 
-// The sheet with only the chosen objects, and only the layers that have any of them.
-Result<Sheet> chosenPart(const CommandContext& context, const Arguments& arguments,
-                         const Sheet& whole) {
-    const auto places = chosenObjects(context, arguments);
-    if (!places)
-        return places.error();
-    if (places.value().empty())
-        return refusal("not_found", QStringLiteral("The selector names no objects."), {},
-                       "objects");
-    std::set<Id> chosen;
-    for (const ObjectPlace& place : places.value()) {
-        const Id& on = place.sheet->id;
-        if (on != whole.id)
-            return refusal("wrong_sheet",
-                           QStringLiteral("Object %1 is on sheet %2, not on %3.")
-                               .arg(place.object->id, on, whole.id),
-                           QStringLiteral("Add sheet=%1 to the filters, or export the sheets one "
-                                          "by one.")
-                               .arg(whole.id),
-                           "objects");
-        chosen.insert(place.object->id);
-    }
-    Sheet part = whole;
-    part.layers.clear();
-    for (const LayerPtr& layer : whole.layers) {
-        LayerPtr rest = edited(*layer, [&](Layer& l) {
-            std::erase_if(l.objects,
-                          [&](const ObjectPtr& object) { return !chosen.contains(object->id); });
-        });
-        if (!rest->objects.empty())
-            part.layers.push_back(std::move(rest));
-    }
-    return part;
-}
-
 Result<QJsonObject> exportFile(CommandContext& context, const Arguments& arguments,
                                const DrawingWriter& writer) {
     const auto named = sheetArgument(context.project(), arguments, "sheet");

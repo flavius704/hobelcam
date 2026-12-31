@@ -19,6 +19,7 @@ hobel_module(geom SOURCES
   overlap.cpp overlap.h
   path.cpp path.h
   polynomial.h
+  same_outline.cpp same_outline.h
   segment.cpp segment.h
   shapes.cpp shapes.h
   tolerance.h
