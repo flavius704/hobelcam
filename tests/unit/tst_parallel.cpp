@@ -782,6 +782,32 @@ private slots:
         QVERIFY(!outlineOf({line, closed}, 1.0));
     }
 
+    // The two ways cross a hair behind their tip. What is parallel goes round the tip on the side
+    // that is outside there, and the tiny loop leaves nothing on the other.
+    void tinyLoopAtTheTip() {
+        const Vec2 tip{69.562, 59.485};
+        const Contour line = *ContourBuilder({22.207, 90.9})
+                                  .cubicTo({36.878, 95.241}, {17.536, 0.57}, tip)
+                                  .cubicTo({66.235, 55.941}, {98.418, 46.244}, {63.616, 28.798})
+                                  .open();
+        const double by = 6.65;
+        for (const Contour& drawn : {line, line.reversed()}) {
+            const bool isForward = drawn.start() == line.start();
+            const auto around = parallel(drawn, by, isForward ? kLeft : kRight);
+            const auto inside = parallel(drawn, by, isForward ? kRight : kLeft);
+            QVERIFY(around && inside);
+            const Vec2 beyond = tip + Vec2{1.0, 1.0} * (by / std::numbers::sqrt2);
+            QVERIFY2(nearest(*around, beyond) < 0.1, qPrintable(text(around)));
+            QVERIFY2(nearest(*inside, beyond) > by, qPrintable(text(inside)));
+            for (const auto& made : {*around, *inside})
+                for (const Contour& part : made)
+                    for (const Segment& segment : part.segments())
+                        for (const double t : {0.0, 0.25, 0.5, 0.75, 1.0})
+                            QVERIFY(std::abs(nearest(line, segment.pointAt(t)).distance - by) <
+                                    kSlack);
+        }
+    }
+
     void matchesDistances_data() {
         QTest::addColumn<int>("first");
         for (int first = 0; first < 200; first += 50)
