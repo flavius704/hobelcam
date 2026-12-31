@@ -239,7 +239,11 @@ class UnsavedWork : public QObject {
     }
     static bool saveAs(const ProjectTab* tab, const QString& path) {
         order(tab, "project.save-as", obj({{"path", path}}));
-        return until([&] { return tab->client().shownPath() == path; });
+        // The host tells where the file is behind any links.
+        return until([&] {
+            const QString shown = QFileInfo(tab->client().shownPath()).canonicalFilePath();
+            return !shown.isEmpty() && shown == QFileInfo(path).canonicalFilePath();
+        });
     }
     static bool killed(const ProjectTab* tab) {
         return killHostOf(tab->client().path()) &&
