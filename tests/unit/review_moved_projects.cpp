@@ -56,7 +56,8 @@ class MovedProjectsReview : public QObject {
 
     QString file(const QString& name) const { return m_dir->path() + u'/' + name; }
     static Hosts hosts(const char* program) {
-        return {proto::Registry::open().value(), str(program), {}};
+        return {
+            proto::Registry::open().value(), str(program), {.find = hobel::test::patientTimes()}};
     }
     static bool isShown(const ProjectTab* tab) {
         return tab->client().state() == State::Ready && tab->client().view() != nullptr;

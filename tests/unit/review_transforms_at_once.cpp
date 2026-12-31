@@ -41,7 +41,9 @@ template <typename Condition> bool until(Condition condition) {
 
 // A window with rectangles of 50 x 30 mm, v1 from (10, 10), v2 from (110, 10) and so on.
 struct Shop {
-    MainWindow window{Hosts{proto::Registry::open().value(), str(HOBEL_PROGRAM), {}}};
+    MainWindow window{Hosts{proto::Registry::open().value(),
+                            str(HOBEL_PROGRAM),
+                            {.find = hobel::test::patientTimes()}}};
     QStringList messages;
 
     explicit Shop(int rectangles) {

@@ -210,7 +210,11 @@ class UnsavedWork : public QObject {
     // The one that is made for quitting. Not by the whole path: a client has it folded where the
     // system ignores case.
     static bool isSecond(const QString& path) { return QFileInfo(path).fileName() == u"c.hbl"; }
-    static Hosts hosts() { return {proto::Registry::open().value(), str(HOBEL_PROGRAM), {}}; }
+    static Hosts hosts() {
+        return {proto::Registry::open().value(),
+                str(HOBEL_PROGRAM),
+                {.find = hobel::test::patientTimes()}};
+    }
 
     static bool draw(const ProjectTab* tab, int count) {
         for (int i = 0; i < count; ++i) {
@@ -503,7 +507,7 @@ class UnsavedWork : public QObject {
             if (!path || (path->isUntitled() && mode == Mode::Open))
                 continue;
             ProjectClient client(proto::Registry::open().value(), *path, mode, str(HOBEL_PROGRAM),
-                                 {});
+                                 {.find = hobel::test::patientTimes()});
             client.start();
             (void)until([&] { return client.view() || client.state() == State::Ended; });
             if (client.view() && objectsIn(client) >= most) {

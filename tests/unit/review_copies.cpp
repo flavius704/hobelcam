@@ -53,7 +53,9 @@ struct Shop {
     QStringList messages;
 
     explicit Shop(int rectangles, const char* program = HOBEL_PROGRAM)
-        : window(Hosts{proto::Registry::open().value(), str(program), {}}) {
+        : window(Hosts{proto::Registry::open().value(),
+                       str(program),
+                       {.find = hobel::test::patientTimes()}}) {
         window.resize(1200, 800);
         window.show();
         window.newProject({600, 400});

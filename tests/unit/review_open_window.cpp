@@ -5,6 +5,7 @@
 #include "shell/file_inbox.h"
 #include "shell/main_window.h"
 #include "shell/project_tab.h"
+#include "support/peer.h"
 #include "support/widget_test_main.h"
 
 #include <QDir>
@@ -64,7 +65,9 @@ class OpenWindowReview : public QObject {
     // Windows nothing can move it, and other tests may use it at the same time, so that only the
     // hosts are there.
     static shell::Hosts hosts() {
-        return {proto::Registry::open().value(), QStringLiteral(HOBEL_PROGRAM), {}};
+        return {proto::Registry::open().value(),
+                QStringLiteral(HOBEL_PROGRAM),
+                {.find = hobel::test::patientTimes()}};
     }
     QString windowAddress() const {
         const auto record = registry().find(proto::ProjectPath::ofTheWindow()).value();

@@ -150,18 +150,20 @@ class WindowTest : public QObject {
     std::unique_ptr<QTemporaryDir> m_dir;
 
     QString file(const char* name) const { return m_dir->path() + u'/' + str(name); }
-    static Hosts hosts(ClientTimes times = {}) {
+    static Hosts hosts(ClientTimes times = {.find = hobel::test::patientTimes()}) {
         return {proto::Registry::open().value(), str(HOBEL_PROGRAM), times};
     }
     static std::unique_ptr<ProjectClient> client(const ProjectPath& path, Mode mode,
-                                                 ClientTimes times = {}) {
+                                                 ClientTimes times = {
+                                                     .find = hobel::test::patientTimes()}) {
         const Hosts h = hosts(times);
         auto made = std::make_unique<ProjectClient>(h.registry, path, mode, h.program, h.times);
         made->start();
         return made;
     }
     static std::unique_ptr<ProjectClient> ready(const ProjectPath& path, Mode mode,
-                                                ClientTimes times = {}) {
+                                                ClientTimes times = {
+                                                    .find = hobel::test::patientTimes()}) {
         auto made = client(path, mode, times);
         if (!until([&] { return made->view() || made->state() == State::Ended; }) || !made->view())
             qFatal("No project: %ls", qUtf16Printable(made->error().message));

@@ -8,6 +8,7 @@
 #include "proto/registry.h"
 #include "shell/import_dialog.h"
 #include "shell/project_client.h"
+#include "support/peer.h"
 #include "support/small_pdf.h"
 #include "support/widget_test_main.h"
 
@@ -151,7 +152,8 @@ class ReviewLayersBy : public QObject {
             const auto registry = proto::Registry::open();
             client = std::make_unique<ProjectClient>(
                 registry.value(), proto::ProjectPath::untitled(), proto::Mode::New,
-                QStringLiteral(HOBEL_PROGRAM), shell::ClientTimes{});
+                QStringLiteral(HOBEL_PROGRAM),
+                shell::ClientTimes{.find = hobel::test::patientTimes()});
             client->start();
             if (!until([&] { return client->view() != nullptr; }))
                 qFatal("No project");
