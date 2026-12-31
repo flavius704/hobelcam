@@ -42,7 +42,8 @@ std::optional<Error> checkDestination(const doc::FileRequest& request) {
 #ifdef Q_OS_WIN
     // Separators alone are an absolute path without a name. The system says of "//" that nothing is
     // there.
-    if (QDir::fromNativeSeparators(request.file).count(u'/') == request.file.size())
+    if (QFileInfo(request.file).isRoot() ||
+        QDir::fromNativeSeparators(request.file).count(u'/') == request.file.size())
         return isNoFile();
     if (!doc::namesOneFile(request.file))
         return aboutFile("invalid_path",
