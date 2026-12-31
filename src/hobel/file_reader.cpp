@@ -53,7 +53,7 @@ Error tooLarge(qint64 measured, qint64 allowed) {
 Result<QByteArray> contentOf(const doc::CommandContext& context, const QString& path,
                              qint64 allowed) {
     // The host has a directory of its own, which the caller does not know.
-    if (!QDir::isAbsolutePath(path))
+    if (!doc::isWholePath(path))
         return aboutFile("invalid_format", QStringLiteral("The path must be absolute."));
     const QFileInfo info(path);
 #ifdef Q_OS_WIN

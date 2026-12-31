@@ -100,8 +100,8 @@ QJsonObject withShorterLists(QJsonObject value, qint64 excess) {
 // Where project.save-as shall write. The file may exist or not.
 doc::Result<proto::ProjectPath> destination(const QString& path) {
     using proto::ProjectPath;
-    // The folder a host runs in means nothing to anybody.
-    if (!QDir::isAbsolutePath(path))
+    // The folder and the drive a host runs in mean nothing to anybody.
+    if (!doc::isWholePath(path))
         return doc::Error{QStringLiteral("invalid_path"),
                           QStringLiteral("The path must be absolute."),
                           {},

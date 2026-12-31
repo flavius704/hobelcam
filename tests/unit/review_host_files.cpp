@@ -1478,7 +1478,8 @@ private slots:
         row("drive, not shortened", "//?/%1/", true);
         row("drive, not shortened, backslashes", R"(\\?\%1\)", true);
         row("drive, as it is", "%1/", true);
-        row("current drive", "/", true);
+        // Which drive is current is known only to the host, so this names no place.
+        row("current drive", "/", false);
     }
     void rootsOfWindows() {
 #ifndef Q_OS_WIN

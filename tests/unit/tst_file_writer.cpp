@@ -145,6 +145,11 @@ private slots:
         QCOMPARE(draw(old, true), QString());
         QCOMPARE(content(old), "picture");
         QCOMPARE(draw(u"a.png"_s, false), u"invalid_format file");
+#ifdef Q_OS_WIN
+        // The drive, or the folder on it, would be the one the host works in.
+        for (const QString& file : {u"/a.png"_s, u"\\a.png"_s, u"C:a.png"_s})
+            QCOMPARE(draw(file, false), u"invalid_format file");
+#endif
         QCOMPARE(draw(path(u"none/a.png"_s), false), u"write_failed file");
         QCOMPARE(names(), (QStringList{u"new.png"_s, u"old.png"_s}));
     }
@@ -162,12 +167,18 @@ private slots:
     void places() {
         const QJsonObject overwrite{{u"overwrite"_s, true}};
         QCOMPARE(refusal(run(u"sign.svg"_s)), u"invalid_format file");
+#ifdef Q_OS_WIN
+        // The drive, or the folder on it, would be the one the host works in.
+        for (const QString& file :
+             {u"/"_s, u"/sign.svg"_s, u"\\sign.svg"_s, u"C:sign.svg"_s})
+            QCOMPARE(refusal(run(file, {{u"format"_s, u"svg"_s}})), u"invalid_format file");
+#endif
         QVERIFY(!QFileInfo::exists(u"sign.svg"_s));
         QCOMPARE(refusal(run(path(u"none/sign.svg"_s))), u"write_failed file");
         QVERIFY(QDir(m_dir->path()).mkdir(u"folder.svg"_s));
         QCOMPARE(refusal(run(path(u"folder.svg"_s), overwrite)), u"not_a_file file");
         // No name at all.
-        for (const QString& root : {u"/"_s, u"//"_s}) {
+        for (const QString& root : {QDir::rootPath(), u"//"_s}) {
             const QJsonObject svg{{u"overwrite"_s, true}, {u"format"_s, u"svg"_s}};
             QCOMPARE(refusal(run(root, svg)), u"not_a_file file");
         }
