@@ -282,6 +282,24 @@ private slots:
     }
 
     // Of two nodes at one place the chosen one is taken, or the one in front.
+    // The ends of two lines are on each other also if the last digit differs.
+    void nodesNearlyOnEachOther() {
+        const double x = 0.1 + 0.2;
+        const Contour first = *ContourBuilder({x, 0}).lineTo({5, 5}).open();
+        const Contour second = *ContourBuilder({std::nextafter(x, 1.0), 0}).lineTo({5, -5}).open();
+        for (const auto& [contours, chosen] :
+             {std::pair(std::vector{first, second}, 0), std::pair(std::vector{first, second}, 2),
+              std::pair(std::vector{second, first}, 0), std::pair(std::vector{second, first}, 2)}) {
+            Editing editing(contours);
+            for (const Vec2 at : {Vec2{0, 0}, Vec2{1, 0}}) {
+                QCOMPARE(editing.spotAt(at, 3).number, std::size_t(2)); // the one in front
+            }
+            editing.node(std::size_t(chosen));
+            for (const Vec2 at : {Vec2{0, 0}, Vec2{1, 0}})
+                QCOMPARE(editing.spotAt(at, 3).number, std::size_t(chosen));
+        }
+    }
+
     void nodesOnEachOther() {
         Editing e({square(), square({10, 0})});
         QCOMPARE(e.spotAt({10, 0}, 1).number, 4u);

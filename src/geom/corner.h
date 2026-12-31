@@ -32,7 +32,8 @@ struct CornerOptions {
     Side cutter = Side::Left;
     // Cutter radius with any clearance added. Must be above tol::kSamePoint.
     double radius = 0.0;
-    // Only corners whose angle on the cutter's side is at most this many radians.
+    // Only corners whose angle on the cutter's side is at most this many radians, or above it by
+    // no more than tol::kSameAngle.
     // Must be below pi.
     double largestAngle = 0.0;
     // Vertex i is where segment i starts. Empty: every corner the cutter cannot reach.

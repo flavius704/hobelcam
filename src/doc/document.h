@@ -2,6 +2,7 @@
 #pragma once
 
 #include "geom/contour.h"
+#include "geom/tolerance.h"
 #include "geom/transform.h"
 
 #include <QByteArray>
@@ -9,6 +10,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -110,6 +113,10 @@ struct RectangleShape {
 struct EllipseShape {
     double cx = 0.0, cy = 0.0, rx = 0.0, ry = 0.0;
     friend bool operator==(const EllipseShape&, const EllipseShape&) = default;
+    // Whether it is a circle. Radii that were worked out may differ in the last digit.
+    bool isRound() const {
+        return std::abs(rx - ry) <= geom::tol::kCircleDistortion * std::max(rx, ry);
+    }
 };
 struct PolygonShape {
     double cx = 0.0, cy = 0.0, radius = 0.0;

@@ -15,6 +15,7 @@ hobel_module(geom SOURCES
   nodes.cpp nodes.h
   number.cpp number.h
   offset.cpp offset.h
+  order.cpp order.h
   overlap.cpp overlap.h
   path.cpp path.h
   polynomial.h

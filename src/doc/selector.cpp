@@ -183,22 +183,25 @@ template <typename Visit> void eachTopLevel(const Project& project, Visit visit)
                 visit(ObjectPlace{sheet.get(), layer.get(), nullptr, layer->objects[i], i});
 }
 
+// A size is a difference of coordinates, so one of 6.35 may be 6.3499999999999996 or a little more
+// depending on the place. Whatever is so near to the limit counts as exactly at it.
 bool holds(const Limit& limit, const geom::Bounds& bounds) {
+    constexpr double kSlack = geom::tol::kSamePoint;
     const double measured = limit.measure == Limit::Measure::Width ? bounds.width()
                             : limit.measure == Limit::Measure::Height
                                 ? bounds.height()
                                 : std::max(bounds.width(), bounds.height());
     switch (limit.compare) {
     case Limit::Compare::Less:
-        return measured < limit.value;
+        return measured < limit.value - kSlack;
     case Limit::Compare::AtMost:
-        return measured <= limit.value;
+        return measured <= limit.value + kSlack;
     case Limit::Compare::More:
-        return measured > limit.value;
+        return measured > limit.value + kSlack;
     case Limit::Compare::AtLeast:
         break;
     }
-    return measured >= limit.value;
+    return measured >= limit.value - kSlack;
 }
 
 bool inside(const geom::Bounds& bounds, const geom::Bounds& box) {
@@ -416,7 +419,7 @@ bool isKind(const Object& object, ObjectKind kind) {
         return std::holds_alternative<EllipseShape>(live);
     case ObjectKind::Circle: {
         const auto* ellipse = std::get_if<EllipseShape>(&live);
-        return ellipse && ellipse->rx == ellipse->ry;
+        return ellipse && ellipse->isRound();
     }
     case ObjectKind::Polygon:
         return std::holds_alternative<PolygonShape>(live);

@@ -53,6 +53,11 @@ inline constexpr double kFullTurn = 1e-5;
 // with four digits are this far off with handles of 0.1 mm.
 inline constexpr double kSmooth = 1e-3;
 
+// Radians, 0.006 degrees. A corner is at the limit of a tool if its angle is no farther than this
+// from it: which side the last digit is on must not decide it. Files that give points with three
+// digits are this far off with edges of 10 mm.
+inline constexpr double kSameAngle = 1e-4;
+
 // Error allowed when measuring the length of a cubic. Lengths are shown with at
 // most three decimals.
 inline constexpr double kLength = 1e-7;

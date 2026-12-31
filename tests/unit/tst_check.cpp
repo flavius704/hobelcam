@@ -531,6 +531,26 @@ private slots:
                  lines({"tiny 0 0 at 0.0000,0.0000 size 4.9204"}));
     }
 
+    // Wherever it lies: the last digit must not decide.
+    void exactlyAtTheLimits() {
+        CheckOptions options;
+        options.smallest = 0.1;
+        options.gap = 0.1;
+        int tiny = 0;
+        int gaps = 0;
+        for (int i = 0; i < 100; ++i) {
+            const Vec2 at{10.3 + 0.7 * i, 5.1 + 1.3 * i};
+            const Contour one = through({at - Vec2{9, 0}, at - Vec2{0.1, 0}, at});
+            const Contour next = through({at + Vec2{0.1, 0}, at + Vec2{9, 0}});
+            for (const QString& line : told(look({one, next}, options))) {
+                tiny += line.startsWith(QLatin1String("tiny")) ? 1 : 0;
+                gaps += line.startsWith(QLatin1String("gap")) ? 1 : 0;
+            }
+        }
+        QCOMPARE(tiny, 0);
+        QCOMPARE(gaps, 100);
+    }
+
     void loopOfACopy() {
         const Contour loop = one(Segment::cubic({0, 0}, {30, 20}, {-20, 20}, {10, 0}));
         const QStringList both = told(look({loop, loop}), kNoEnds);

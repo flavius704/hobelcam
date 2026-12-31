@@ -1023,6 +1023,18 @@ private slots:
         QCOMPARE(join({a, polyline({{1 + 1e-7, 0}, {2, 0}})}, 0.0).contours.size(), std::size_t{1});
     }
 
+    // Ends exactly as far apart as allowed, wherever they lie: the last digit must not decide.
+    void joinAtTheLimit() {
+        int joined = 0;
+        for (int i = 0; i < 100; ++i) {
+            const Vec2 at{10.3 + 0.7 * i, 5.1 + 1.3 * i};
+            const Contour one = polyline({at - Vec2{9, 0}, at});
+            const Contour next = polyline({at + Vec2{0.1, 0}, at + Vec2{9, 0}});
+            joined += join({one, next}, 0.1).contours.size() == 1 ? 1 : 0;
+        }
+        QCOMPARE(joined, 100);
+    }
+
     void joinClosesChains() {
         // Two half circles with a gap of 0.004 at (-5, 0).
         const Contour upper = *ContourBuilder({5, 0}).arcTo({-5, 0}, 1.0).open();

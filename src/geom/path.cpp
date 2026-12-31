@@ -423,7 +423,7 @@ double effectiveGap(double gap) {
 }
 
 bool withinGap(Vec2 a, Vec2 b, double gap) {
-    return samePlace(a, b) || distance(a, b) <= gap;
+    return distance(a, b) <= gap + tol::kSamePoint;
 }
 
 } // namespace
@@ -880,7 +880,7 @@ public:
                 if (found == m_cells.end())
                     continue;
                 for (const auto& [q, value] : found->second)
-                    if (withinGap(p, q, m_reach) && !visit(value))
+                    if (distance(p, q) <= m_reach && !visit(value))
                         return;
             }
     }
@@ -914,7 +914,7 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
         none.isStopped = true;
         return none;
     };
-    const double reach = std::max(gap, tol::kSamePoint);
+    const double reach = gap + tol::kSamePoint; // as withinGap()
     // End e is the start of contour e / 2 if e is even, its end if odd.
     const auto endPoint = [&](std::size_t e) {
         const Contour& c = contours[e / 2];

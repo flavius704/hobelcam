@@ -2,6 +2,7 @@
 #include "geom/corner.h"
 
 #include "geom/intersect.h"
+#include "geom/order.h"
 #include "geom/overlap.h"
 #include "geom/tolerance.h"
 
@@ -925,7 +926,7 @@ void Corners::look(std::size_t vertex, bool chosen) {
         return;
     }
     const double angle = std::numbers::pi - turn;
-    if (!(turn > 0.0 && angle <= m_options.largestAngle)) {
+    if (!(turn > 0.0 && angle <= m_options.largestAngle + tol::kSameAngle)) {
         if (chosen)
             reports.push_back({vertex, CornerResult::Reachable});
         return;
@@ -950,18 +951,22 @@ CornerResult Corners::treat(std::size_t vertex, double angle) {
     Vec2 centre;
     Swept swept;
     if (m_method.kind == Method::Kind::Tbone) {
-        if (std::abs(angle - std::numbers::pi / 2.0) > m_method.largestDeviation)
+        if (std::abs(angle - std::numbers::pi / 2.0) > m_method.largestDeviation + tol::kSameAngle)
             return CornerResult::NotRightAngle;
         const double keyIn = fitness(in, dIn, m_method, true, n == 1);
         const double keyOut = fitness(out, dOut, m_method, false, n == 1);
         const auto onIn = atDistance(in, corner, r, true);
         const auto onOut = atDistance(out, corner, r, false);
-        if (keyIn > keyOut || keyOut > keyIn)
+        // Directions are compared by their parts along an axis, all else by lengths.
+        const bool isByDirection = !m_method.near && (m_method.edge == TboneEdge::Horizontal ||
+                                                      m_method.edge == TboneEdge::Vertical);
+        const double same = isByDirection ? tol::kSameAngle : tol::kSamePoint;
+        if (std::abs(keyIn - keyOut) > same)
             centreOnIn = keyIn > keyOut;
         else if (onIn && onOut)
             // Decided by the place, not by the direction of travel, so that a
             // reversed contour gets the same cut.
-            centreOnIn = onIn->x < onOut->x || (!(onOut->x < onIn->x) && onIn->y < onOut->y);
+            centreOnIn = isFurtherLeft(*onIn, *onOut);
         else
             centreOnIn = onIn.has_value();
         const auto found = *centreOnIn ? onIn : onOut;
@@ -1440,11 +1445,16 @@ CornerOutcome process(const Contour& contour, const CornerOptions& options, Meth
     // When two cuts compete the corner further left wins, then the lower one. The
     // order of travel would do as well, but then a contour drawn the other way round
     // would get different cuts.
-    const auto& order = working.segments();
-    std::stable_sort(inWorking.begin(), inWorking.end(), [&](std::size_t a, std::size_t b) {
-        const Vec2 p = order[a].start();
-        const Vec2 q = order[b].start();
-        return p.x < q.x || (!(q.x < p.x) && p.y < q.y);
+    std::vector<double> lefts;
+    std::vector<double> lows;
+    for (const Segment& segment : working.segments()) {
+        lefts.push_back(segment.start().x);
+        lows.push_back(segment.start().y);
+    }
+    const std::vector<std::size_t> columns = ranksOf(lefts);
+    const std::vector<std::size_t> rows = ranksOf(lows);
+    std::ranges::stable_sort(inWorking, {}, [&](std::size_t vertex) {
+        return std::pair(columns[vertex], rows[vertex]);
     });
     if (!corners.look(inWorking, chosen))
         return {contour, {}};

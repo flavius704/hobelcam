@@ -7,6 +7,7 @@
 #include <QRegularExpression>
 #include <QTest>
 
+#include <cmath>
 #include <functional>
 
 #include <random>
@@ -363,6 +364,41 @@ private slots:
         QCOMPARE(pick("size>=5.5 size<9.8"), str("v2 v7 v9"));
         QCOMPARE(pick("size>=10"), str("v3 v6"));
         QCOMPARE(pick("size>1e9"), str(""));
+    }
+
+    // A width is a difference of coordinates, so its last digit depends on the place.
+    void exactlyTheMeasure() {
+        std::vector<ObjectPtr> squares;
+        for (int i = 0; i < 100; ++i) {
+            squares.push_back(
+                square(str("v") + QString::number(i + 1), 7.3 + 21.7 * i, 50.1 + 0.7 * i, 6.35));
+        }
+        Project project;
+        project.sheets.push_back(sheet(str("s1"), str("S"), {layer(str("l1"), str("L"), squares)}));
+        const auto found = [&](const QString& limit) {
+            const auto parsed = parseSelector(limit, str("select"));
+            const auto chosen = parsed ? resolve(project, parsed.value(), nullptr, str("select"))
+                                       : Result<std::vector<ObjectPlace>>(parsed.error());
+            return chosen ? int(chosen.value().size()) : -1;
+        };
+        for (const char* measure : {"width", "height", "size"}) {
+            const QString name = str(measure);
+            QCOMPARE(found(name + str("<=6.35")), 100);
+            QCOMPARE(found(name + str(">=6.35")), 100);
+            QCOMPARE(found(name + str("<6.35")), 0);
+            QCOMPARE(found(name + str(">6.35")), 0);
+            QCOMPARE(found(name + str("<6.351")), 100);
+            QCOMPARE(found(name + str(">6.349")), 100);
+        }
+    }
+
+    // Radii that were worked out are not always equal to the last digit.
+    void nearlyRoundIsACircle() {
+        const double next = std::nextafter(25.0, 26.0);
+        QVERIFY((EllipseShape{0, 0, 25.0, next}.isRound()));
+        QVERIFY((EllipseShape{0, 0, next, 25.0}.isRound()));
+        QVERIFY((!EllipseShape{0, 0, 25.0, 25.000001}.isRound()));
+        QVERIFY((!EllipseShape{0, 0, 30.0, 10.0}.isRound()));
     }
 
     void byBox() {

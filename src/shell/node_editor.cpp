@@ -265,8 +265,10 @@ NodeEditor::Found NodeEditor::nearest(Vec2 point, double reach) const {
             const geom::Node& node = part.nodes[i];
             const double distance = geom::distance(node.at, point);
             // Of nodes on each other one that is chosen, or else the one in front.
-            if (distance < least || (distance == least && (part.isNode[i] || !isBestChosen))) {
-                least = distance;
+            const bool isNearer = distance < least - geom::tol::kSamePoint;
+            const bool isAsNear = distance <= least + geom::tol::kSamePoint;
+            if (isNearer || (isAsNear && (part.isNode[i] || !isBestChosen))) {
+                least = std::min(least, distance);
                 isBestChosen = part.isNode[i];
                 best = {Kind::Node, first + i};
             }
@@ -296,13 +298,14 @@ NodeEditor::Found NodeEditor::nearest(Vec2 point, double reach) const {
     first = 0;
     for (const Part& part : m_parts) {
         for (std::size_t i = 0; i < part.bounds.size(); ++i) {
-            if (distanceTo(part.bounds[i], point) > least)
+            const double most = least + geom::tol::kSamePoint; // so that the one in front is found
+            if (distanceTo(part.bounds[i], point) > most)
                 continue;
             const Segment& segment = part.contour.segments()[i];
             const double t = geom::nearestParameter(segment, point);
             if (const double distance = geom::distance(segment.pointAt(t), point);
-                distance <= least) {
-                least = distance;
+                distance <= most) {
+                least = std::min(least, distance);
                 best = {Kind::Segment, first + i, t};
             }
         }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/corner.h"
 #include "geom/intersect.h"
+#include "geom/shapes.h"
 #include "geom/tolerance.h"
 #include "support/test_main.h"
 
@@ -236,6 +237,9 @@ private slots:
     void tboneEdgeChoice();
     void tboneEdgeByPlace();
     void tboneNearRightAngle();
+    void exactlyAtTheLimit();
+    void edgesAsLong();
+    void cornersAsFarLeft();
     void tboneTouchAndEntry();
     void randomStars();
 };
@@ -735,6 +739,40 @@ void TestCorner::tboneNearRightAngle() {
     }
 }
 
+// A regular shape with nine corners has 140 degrees at each, as many as the usual limit. Rounding
+// decides on which side of it they come out, so without a tolerance about half of them stayed.
+void TestCorner::exactlyAtTheLimit() {
+    int cut = 0;
+    int cutBelow = 0;
+    int tBones = 0;
+    int tBonesBelow = 0;
+    constexpr int kPlaces = 60;
+    for (int i = 0; i < kPlaces; ++i) {
+        const Vec2 centre{100.3 + 7.7 * i, 200.7 - 3.1 * i};
+        const Contour nine = *polygonOutline(centre, 50.0, 9, 1.7 * i);
+        const auto treated = [](const CornerOutcome& result) {
+            return int(
+                std::ranges::count(result.corners, CornerResult::Treated, &CornerReport::result));
+        };
+        cut += treated(dogbone(nine, options(2.0, {}, Side::Left, degrees(140.0))));
+        cutBelow += treated(dogbone(nine, options(2.0, {}, Side::Left, degrees(139.9))));
+
+        // The same for how far from a right angle the corner of a T-bone may be.
+        const double turn = degrees(2.3 * i);
+        const double wide = degrees(i % 2 == 0 ? 95.0 : 85.0);
+        const Contour corner = *ContourBuilder(centre + rotated({20, 0}, turn + wide))
+                                    .lineTo(centre)
+                                    .lineTo(centre + rotated({20, 0}, turn))
+                                    .open();
+        tBones += treated(tbone(corner, options(1.0), TboneEdge::Longer, degrees(5.0)));
+        tBonesBelow += treated(tbone(corner, options(1.0), TboneEdge::Longer, degrees(4.9)));
+    }
+    QCOMPARE(cut, 9 * kPlaces);
+    QCOMPARE(cutBelow, 0);
+    QCOMPARE(tBones, kPlaces);
+    QCOMPARE(tBonesBelow, 0);
+}
+
 // Codex's review of 66851ae. The cubic (-4t², 3t - 4t³), 0 <= t <= 3/4, leaves the
 // corner along the circle about (-1, 0) and touches it again at t = 1/2: its squared
 // distance to the centre less 1 is t²(1 - 4t²)². The touch is not an exit, and the
@@ -761,6 +799,45 @@ void TestCorner::tboneTouchAndEntry() {
         tbone(entering, options(1.0, {1}), TboneEdge::Horizontal, degrees(12.0));
     QCOMPARE(result.corners, reports({{1, CornerResult::EdgeTooShort}}));
     QVERIFY(result.contour == entering);
+}
+
+// The sides of a square are equally long wherever it lies, although the last digit of their lengths
+// differs. So the place decides, and all squares get the same cuts.
+void TestCorner::edgesAsLong() {
+    constexpr double side = 6.35;
+    constexpr double r = 0.5;
+    int others = 0;
+    for (int i = 0; i < 200; ++i) {
+        const Vec2 at{7.3 + 21.7 * i, 50.1 + 3.7 * i};
+        const Contour square = *rectangleOutline(at, side, side, 0);
+        const std::array expected{at + Vec2{0, r}, at + Vec2{side - r, 0},
+                                  at + Vec2{side - r, side}, at + Vec2{0, side - r}};
+        for (const TboneEdge edge : {TboneEdge::Longer, TboneEdge::Shorter}) {
+            std::vector<Vec2> centres;
+            const CornerOutcome cut = tbone(square, options(r), edge, degrees(1.0));
+            for (const Segment& s : cut.contour.segments())
+                if (s.kind() == Segment::Kind::Arc)
+                    centres.push_back(s.centre());
+            const bool areAsExpected = std::ranges::all_of(expected, [&](Vec2 wanted) {
+                return std::ranges::any_of(centres,
+                                           [&](Vec2 c) { return distance(c, wanted) < 1e-6; });
+            });
+            others += areAsExpected ? 0 : 1;
+        }
+    }
+    QCOMPARE(others, 0);
+}
+
+// Too round for two corners on one side: the lower one of the left side wins, also where the ends
+// of that side are a last digit apart, as sums in another order leave them.
+void TestCorner::cornersAsFarLeft() {
+    for (const double x : {0.3, std::nextafter(0.3, 1.0), std::nextafter(0.3, 0.0)}) {
+        const Contour square =
+            *ContourBuilder({0.3, 0}).lineTo({6.3, 0}).lineTo({6.3, 6}).lineTo({x, 6}).close();
+        const CornerOutcome cut = fillet(square, 5.0, {});
+        QCOMPARE(cut.corners.at(0).result, CornerResult::Treated);
+        QCOMPARE(cut.corners.at(3).result, CornerResult::EdgeTooShort);
+    }
 }
 
 // Star-shaped polygons: every treated corner keeps its point, the area changes by
