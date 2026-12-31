@@ -54,6 +54,9 @@ Some questions are about shapes and not about a limit. They allow more:
 The range of an argument in [commands.md](commands.md), such as "at least 0 and at most 100", is
 compared exactly as typed, because nothing was worked out.
 
+What is narrower than 0.000001 mm encloses nothing. When shapes are merged, or offset, the end of a
+very thin drop is left out up to where its two sides are that far apart.
+
 ## In the source
 
 `src/geom/tolerance.h` has every tolerance once, with the reason for its size. `src/geom/compare.h`

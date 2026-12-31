@@ -189,6 +189,8 @@ constexpr double kPlainlyLonger = 10.0;
 constexpr double kTakesGap = 100.0;
 // Shorter steps of an open line are taken together.
 constexpr double kStep = 10.0 * tol::kSamePoint;
+// Narrower pieces at a corner have to lie over what is beside them.
+constexpr double kThin = 10.0 * tol::kSamePoint;
 constexpr double kFullCircle = 2.0 * std::numbers::pi;
 constexpr double kNearlyBack = 0.75 * std::numbers::pi;
 // How many times farther apart two ways along a line are, at twice the distance from where they
@@ -740,8 +742,17 @@ private:
     void addArcAround(Vec2 at, Vec2 from, Vec2 to, double angle) {
         const Vec2 a = at + outwards(from) * m_distance;
         const Vec2 b = at + outwards(to) * m_distance;
-        if (!isSame(a, b))
-            addPiece(ContourBuilder(at).lineTo(a).arcTo(b, std::tan(angle / 4.0) * m_side));
+        if (isSame(a, b))
+            return;
+        if (isAtMost(distance(a, b), kThin, 0.0))
+            return addThin(at, from, to, a, b);
+        addPiece(ContourBuilder(at).lineTo(a).arcTo(b, std::tan(angle / 4.0) * m_side));
+    }
+
+    // Merging takes the two sides of so thin a piece for one and leaves it out. What it should have
+    // closed stays open then, down to the corner. So the piece also covers some of both edges.
+    void addThin(Vec2 at, Vec2 from, Vec2 to, Vec2 a, Vec2 b) {
+        addPiece(ContourBuilder(at - from * kThin).lineTo(a).lineTo(b).lineTo(at + to * kThin));
     }
 
     // A way along the line from a place of it, on or back.
@@ -889,6 +900,8 @@ private:
         const Vec2 b = at + outwards(to) * m_distance;
         if (angle <= 0.0 || isSame(a, b))
             return;
+        if (isAtMost(distance(a, b), kThin, 0.0))
+            return addThin(at, from, to, a, b);
         const double cosHalf = std::cos(angle / 2.0);
         const double sinHalf = std::sin(angle / 2.0);
         if (m_corners == OffsetCorners::Bevel) {
