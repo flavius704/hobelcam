@@ -140,6 +140,36 @@ QString tidied(const QString& path) {
     return before.isEmpty() ? QString() : QDir::cleanPath(before + path.sliced(up + 3));
 }
 
+// Where the first folder of a path ends at the earliest. On Windows "//server/share/" is the root:
+// the server alone would be a folder of the current drive.
+qsizetype behindRoot(const QString& path) {
+    if (!path.startsWith(u"//"))
+        return 1;
+    for (qsizetype at = 2, parts = 0; (at = path.indexOf(u'/', at)) > 0; ++at)
+        if (++parts == 2)
+            return at + 1;
+    return path.size();
+}
+
+// Whether the text of the project's path comes up while the links of the path are followed, one
+// folder after the other. What the project's own folder leads to by now does not matter then, nor
+// does a link further up in the path.
+bool passes(const proto::ProjectPath& project, const QString& path) {
+    const QString name = tidied(path);
+    if (name == project.file())
+        return true;
+    for (qsizetype end = name.indexOf(u'/', behindRoot(name)); end > 0;
+         end = name.indexOf(u'/', end + 1)) {
+        const QString folder = name.first(end);
+        if (folder.endsWith(u':'))
+            continue; // on Windows that is the current folder of the drive
+        const QString before = proto::withoutLinks(folder).value_or(QString());
+        if (!before.isEmpty() && QDir::cleanPath(before + name.sliced(end)) == project.file())
+            return true;
+    }
+    return false;
+}
+
 // Whether the path leads to the project's own place, and not only to the same file. It is still
 // that place if something else has got there: a link, or nothing.
 bool isAt(const proto::ProjectPath& project, const QString& path) {
@@ -150,7 +180,7 @@ bool isAt(const proto::ProjectPath& project, const QString& path) {
     while (name.endsWith(u'/'))
         name.chop(1);
     const QFileInfo asked(name);
-    if (tidied(name) == project.file() || proto::withoutLinks(name) == project.file())
+    if (passes(project, name) || proto::withoutLinks(name) == project.file())
         return true;
     // If the project's folder has been moved and a link leads there, the file's new path is not the
     // project's: another host can have it open under that.
