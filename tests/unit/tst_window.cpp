@@ -205,12 +205,15 @@ class WindowTest : public QObject {
     }
 
     static bool shows(const MainWindow& window, int index) {
-        const ProjectClient& client = window.project(index)->client();
-        const bool isThere = until([&] { return client.view() != nullptr; });
+        // The tab takes another client when it starts again.
+        const auto client = [&]() -> const ProjectClient& {
+            return window.project(index)->client();
+        };
+        const bool isThere = until([&] { return client().view() != nullptr; });
         if (!isThere)
-            qWarning("Nothing to show: state %d, end %d, %ls %ls", int(client.state()),
-                     int(client.end()), qUtf16Printable(client.error().code),
-                     qUtf16Printable(client.error().message));
+            qWarning("Nothing to show: state %d, end %d, %ls %ls", int(client().state()),
+                     int(client().end()), qUtf16Printable(client().error().code),
+                     qUtf16Printable(client().error().message));
         return isThere;
     }
     // As the window writes numbers, with the comma of the person's language.
@@ -2536,8 +2539,11 @@ private slots:
         QVERIFY(import.isDone());
 
         const std::size_t made = name.endsWith(u"dxf") ? 2 : 1; // which nobody joined
-        QVERIFY(until([&] { return shop.selected().size() == qsizetype(made); }));
-        QVERIFY(!shop.selected().contains(str("v1")));
+        // One was selected before as well.
+        QVERIFY(until([&] {
+            const QStringList selected = shop.selected();
+            return selected.size() == qsizetype(made) && !selected.contains(str("v1"));
+        }));
         QCOMPARE(objectsIn(shop.project()), 1 + made);
         QCOMPARE(shop.messages,
                  QStringList{str(made == 1 ? "1 object(s) imported." : "2 object(s) imported.")});
