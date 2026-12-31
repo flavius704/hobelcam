@@ -203,7 +203,13 @@ class WindowTest : public QObject {
     }
 
     static bool shows(const MainWindow& window, int index) {
-        return until([&] { return window.project(index)->client().view() != nullptr; });
+        const ProjectClient& client = window.project(index)->client();
+        const bool isThere = until([&] { return client.view() != nullptr; });
+        if (!isThere)
+            qWarning("Nothing to show: state %d, end %d, %ls %ls", int(client.state()),
+                     int(client.end()), qUtf16Printable(client.error().code),
+                     qUtf16Printable(client.error().message));
+        return isThere;
     }
     // As the window writes numbers, with the comma of the person's language.
     static QString typed(const char* text) {
