@@ -40,6 +40,12 @@ QString behindLinksToNothing(std::filesystem::path at) {
             at = folder / at.filename();
         if (!doc::isText(at.c_str()))
             return {};
+#ifdef Q_OS_MACOS
+        // A slash at the end asks for a folder, and Linux refuses to make a file there. macOS goes
+        // through a link in front of the slash and drops the slash with it.
+        if (at.filename().empty() && std::filesystem::is_symlink(at.parent_path(), failed))
+            at = at.parent_path();
+#endif
         const std::filesystem::path next = std::filesystem::read_symlink(at, failed);
         if (failed) // no link any more
             return doc::shownPath(at);

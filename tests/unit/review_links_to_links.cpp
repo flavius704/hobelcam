@@ -100,7 +100,7 @@ private slots:
         // Before a name on the way: folders, links to folders, and what is not there.
         const std::vector<std::string> ways{"",   "./",    "../",   "a/",      "a/b/", "c/",
                                             "d/", "../a/", "../c/", "d/../c/", "x/",   "x/../"};
-        int written = 0, throughMany = 0;
+        int written = 0, throughMany = 0, differing = 0;
         for (int round = 0; round < 800; ++round) {
             const fs::path one = top / ("one" + std::to_string(round));
             const fs::path two = top / ("two" + std::to_string(round));
@@ -157,7 +157,14 @@ private slots:
                     (isExpected ? ", the system writes\n" : ", the system does not write\n")) +
                 shown(before);
             const Tree after = treeOf(one);
-            QVERIFY2(isWritten == isExpected, qPrintable(what));
+            if (isWritten != isExpected) {
+                // Told together: another system may differ in more than one way.
+                if (++differing <= 5)
+                    qInfo().noquote() << what;
+                fs::remove_all(one);
+                fs::remove_all(two);
+                continue;
+            }
             QVERIFY2(after == treeOf(two),
                      qPrintable(what + QStringLiteral("---\n") + shown(after)));
             if (!isWritten)
@@ -168,6 +175,7 @@ private slots:
             fs::remove_all(two);
         }
         qInfo() << written << "written," << throughMany << "of them through several links";
+        QCOMPARE(differing, 0);
         QVERIFY(throughMany > 100);
     }
 
