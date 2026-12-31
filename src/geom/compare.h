@@ -23,7 +23,7 @@
 namespace hobel::geom {
 
 // ---- Lengths and coordinates, in millimetres. Another tolerance is one of tolerance.h.
-// On the sheet: sizes that a matrix still enlarges are compared as a share of each other.
+// On the sheet: for sizes that a matrix still enlarges, it is divided by the scale.
 
 inline bool isSame(double a, double b, double tolerance = tol::kSamePoint) {
     return std::abs(a - b) <= tolerance;

@@ -232,7 +232,7 @@ Result<QJsonObject> rectangle(CommandContext& context, const Arguments& argument
     const Size size = sizeArgument(arguments, "size");
     const double radius = arguments.number("radius");
     RectangleShape shape{corner.x, corner.y, size.width, size.height, radius};
-    if (const auto fits = fitting(shape); !fits)
+    if (const auto fits = fitting(shape, {}); !fits)
         return fits.error();
     return place(context, arguments, shape, "size");
 }
@@ -294,7 +294,7 @@ Result<QJsonObject> star(CommandContext& context, const Arguments& arguments) {
     const int tips = static_cast<int>(arguments.integer("tips"));
     const double angle = arguments.number("angle");
     const StarShape shape{centre.x, centre.y, outer, inner, tips, angle};
-    if (const auto fits = fitting(shape); !fits)
+    if (const auto fits = fitting(shape, {}); !fits)
         return fits.error();
     return place(context, arguments, shape, "outer");
 }
