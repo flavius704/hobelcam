@@ -5171,9 +5171,10 @@ private slots:
         shop.go({300, 300});
         QVERIFY(shop.canvas().piece());
         const std::size_t old = segmentsOf(shop, 0);
-        QVERIFY(shop.isDoneUnseen(
-            "corner.chamfer",
-            obj({{"objects", "v7"}, {"distance", 7}, {"at", QJsonArray{QJsonArray{200, 100}}}})));
+        QVERIFY(shop.isDoneUnseen("corner.chamfer",
+                                  obj({{"objects", "v7"},
+                                       {"distance", 7},
+                                       {"at", QJsonArray{QJsonValue(QJsonArray{200, 100})}}})));
         shop.click({300, 300});
         QVERIFY(shop.settles());
         QVERIFY(shop.settles());

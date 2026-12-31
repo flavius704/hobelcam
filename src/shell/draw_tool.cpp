@@ -1015,7 +1015,9 @@ std::optional<DrawCall> Drawing::call() const {
                 text("draw.line"),
                 {{text("from"), point(m_nodes[0].at)}, {text("to"), point(m_nodes[1].at)}},
                 *made};
-        QJsonArray points{point(made->start())};
+        // Not in braces: some compilers take a list of one list for a copy of that list.
+        QJsonArray points;
+        points.append(point(made->start()));
         const bool isCurve = m_tool->shape == Shape::Curve;
         for (const geom::Segment& segment : made->segments()) {
             if (isCurve) {
