@@ -32,6 +32,9 @@ struct Meeting {
 // A cubic that crosses itself is a matter for selfMeeting().
 std::vector<Meeting> meetings(const Segment& a, const Segment& b);
 
+// Whether the whole cubic lies on a line, on which it can run back over itself.
+bool isOnALine(const Segment& cubic);
+
 // Where a cubic crosses or touches itself, with ta < tb. That can be its own two ends.
 // It has one such place at most, and lines and arcs have none. Not reported if the
 // curve between the two is no longer than tol::kSamePoint, or if the whole cubic lies

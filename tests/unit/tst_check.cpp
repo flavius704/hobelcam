@@ -331,6 +331,26 @@ private slots:
             QCOMPARE(told(look({one(cubic)}), kNoEnds), QStringList());
     }
 
+    // A cubic that goes back on its own line crosses itself nowhere. Rounding makes up a place.
+    void foldedCubic() {
+        std::mt19937 random(5);
+        std::uniform_real_distribution<double> along(-50.0, 50.0);
+        int crossings = 0;
+        for (int i = 0; i < 500; ++i) {
+            const Vec2 start{1000.0 + 0.37 * i, 0.21 * i - 1000.0};
+            const Vec2 way{0.3 + 0.0013 * i, 0.7 - 0.0011 * i};
+            const auto next = [&] { // as a file with six digits has it
+                const Vec2 at = start + along(random) * way;
+                return Vec2{std::round(at.x * 1e6) / 1e6, std::round(at.y * 1e6) / 1e6};
+            };
+            const Vec2 first = next();
+            const Vec2 second = next();
+            const CheckReport report = look({one(Segment::cubic(start, first, second, next()))});
+            crossings += told(report).filter(QStringLiteral("crossing")).isEmpty() ? 0 : 1;
+        }
+        QCOMPARE(crossings, 0);
+    }
+
     // Lines and arcs that go over into each other smoothly come very close to each other
     // around the common point, the closer the larger they are.
     void smoothJoins() {

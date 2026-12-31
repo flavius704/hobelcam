@@ -299,7 +299,6 @@ private slots:
         QCOMPARE(bare.spotAt({0, 0}, 1), (Spot{Kind::Node, 0}));
     }
 
-    // Of two nodes at one place the chosen one is taken, or the one in front.
     // The ends of two lines are on each other also if the last digit differs.
     void nodesNearlyOnEachOther() {
         const double x = 0.1 + 0.2;
@@ -318,6 +317,7 @@ private slots:
         }
     }
 
+    // Of two nodes at one place the chosen one is taken, or the one in front.
     void nodesOnEachOther() {
         Editing e({square(), square({10, 0})});
         QCOMPARE(e.spotAt({10, 0}, 1).number, 4u);

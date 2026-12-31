@@ -763,6 +763,34 @@ private slots:
             }
     }
 
+    // One curve can be both edges of its corner. A node in it changes nothing.
+    void sharpCornerOfOneCurve() {
+        for (const double opening : {1e-2, 9e-4, 5e-4, 1e-4}) {
+            int tooNear = 0;
+            for (int i = 0; i < 40; ++i) {
+                const Vec2 corner{0.37 * i, 5.0 - 0.21 * i};
+                const double way = 0.15 * i;
+                const Segment drop = Segment::cubic(
+                    corner, corner + 30.0 * Vec2{std::cos(way), std::sin(way)},
+                    corner + 40.0 * Vec2{std::cos(way + opening), std::sin(way + opening)}, corner);
+                const auto [first, second] = drop.split(0.5);
+                for (const std::vector<Segment>& edges :
+                     {std::vector{drop}, std::vector{first, second}}) {
+                    const Region region{{*Contour::fromSegments(edges, true)}, FillRule::NonZero};
+                    const auto grown = offset(region, 1.0, OffsetCorners::Sharp);
+                    QVERIFY(grown);
+                    double least = 1e9;
+                    for (const Contour& contour : *grown)
+                        for (const Segment& s : contour.segments())
+                            least = std::min(
+                                least, distance(s.pointAt(nearestParameter(s, corner)), corner));
+                    tooNear += least < 1.0 - tol::kCurve ? 1 : 0;
+                }
+            }
+            QCOMPARE(tooNear, 0);
+        }
+    }
+
     // The points of the notch, moved, lie on the line that the sides beside it move to.
     void sharpBesideANotch() {
         const Contour notched =

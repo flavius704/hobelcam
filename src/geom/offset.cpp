@@ -915,7 +915,9 @@ private:
 
     // Of two edges that run back beside each other: whether what is between them is on the other
     // side than the one that they move to.
-    bool opens(const Segment& before, Vec2 from, const Segment& after) const {
+    bool opens(const Segment& before, Vec2 from, const Segment& whole) const {
+        // One curve can be both edges. Its last part is beside its first, not beside itself.
+        const Segment after = &before == &whole ? whole.split(0.5).first : whole;
         // So near that the second edge is still beside the first. What that does farther away has
         // nothing to do with the corner.
         const Vec2 corner = after.start();

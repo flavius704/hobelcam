@@ -1040,9 +1040,6 @@ std::vector<Meeting> meetings(const Segment& a, const Segment& b) {
     return Search(a, b).run();
 }
 
-namespace {
-
-// Whether the whole cubic lies on a line, which may run back over itself.
 bool isOnALine(const Segment& cubic) {
     const std::array<Vec2, 3> ways{cubic.control1() - cubic.start(),
                                    cubic.control2() - cubic.start(), cubic.end() - cubic.start()};
@@ -1050,8 +1047,6 @@ bool isOnALine(const Segment& cubic) {
     const double reach = tol::kSamePoint * length(longest);
     return std::ranges::all_of(ways, [&](Vec2 v) { return std::abs(cross(longest, v)) <= reach; });
 }
-
-} // namespace
 
 std::optional<Meeting> selfMeeting(const Segment& segment) {
     // On a line rounding would make up a crossing somewhere.
@@ -1071,6 +1066,7 @@ std::optional<Meeting> selfMeeting(const Segment& segment) {
         return std::nullopt;
     double first = std::clamp(0.5 * (sum - root), 0.0, 1.0);
     double second = std::clamp(0.5 * (sum + root), 0.0, 1.0);
+    const double worked[]{first, second};
     // Rounding can put the curve's own end just inside it.
     if (first > 0.0 && distance(segment.pointAt(first), segment.start()) <= tol::kSamePoint &&
         segment.split(first).first.length() <= tol::kSamePoint)
@@ -1094,9 +1090,17 @@ std::optional<Meeting> selfMeeting(const Segment& segment) {
         second = nearest(second, first);
     else if (second == 1.0 && first > 0.0)
         first = nearest(first, second);
-    if (!(first < second) ||
-        distance(segment.pointAt(first), segment.pointAt(second)) > tol::kSamePoint)
-        return std::nullopt;
+    const auto areOne = [&] {
+        return first < second &&
+               distance(segment.pointAt(first), segment.pointAt(second)) <= tol::kSamePoint;
+    };
+    if (!areOne()) {
+        // It was no end, only near one.
+        first = worked[0];
+        second = worked[1];
+        if (!areOne())
+            return std::nullopt;
+    }
     Segment loop = segment;
     if (second < 1.0)
         loop = loop.split(second).first;

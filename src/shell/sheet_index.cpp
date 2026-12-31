@@ -243,9 +243,9 @@ SheetIndex::nearestOf(const std::vector<std::shared_ptr<const Shape>>& shapes, g
     double least = reach;
     eachNear(shapes, point, reach, [&](Outline outline, double distance) {
         // Of equally near ones the last, which is the one in front.
-        if (distance > least)
+        if (distance > least + geom::tol::kSamePoint)
             return;
-        least = distance;
+        least = std::min(least, distance);
         best = std::move(outline);
     });
     return best;
@@ -297,9 +297,10 @@ std::optional<SheetIndex::Corner> SheetIndex::cornerAt(geom::Vec2 point, double 
                 for (std::size_t vertex = first; vertex < last; ++vertex) {
                     const double distance = geom::distance(segments[vertex].start(), point);
                     // Of equally near ones the last, which is the one in front.
-                    if (distance > least || std::abs(geom::turnAt(contours[i], vertex)) < leastTurn)
+                    if (distance > least + geom::tol::kSamePoint ||
+                        std::abs(geom::turnAt(contours[i], vertex)) < leastTurn)
                         continue;
-                    least = distance;
+                    least = std::min(least, distance);
                     best = Corner{{shape->drawable, i}, vertex};
                 }
             }
