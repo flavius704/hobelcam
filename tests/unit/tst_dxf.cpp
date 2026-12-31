@@ -2,6 +2,7 @@
 #include "io/code_pages.h"
 #include "io/dxf_read.h"
 #include "support/imported_text.h"
+#include "support/rounding.h"
 #include "support/test_main.h"
 
 #include <QStringDecoder>
@@ -461,8 +462,10 @@ private slots:
         const Imported result = readDxf(
             drawing("0=LINE 8=0 10=0.1 20=0 11=0.4 21=12345.678901", {}, {}, "9=$INSUNITS 70=0"));
         QVERIFY(result.error);
-        QVERIFY2(result.error->message.contains(u"is 0.3 by 12345.7 of"),
-                 qPrintable(result.error->message));
+        // Rounded another way the short numbers become their neighbours, with more digits.
+        if (hobel::test::roundsToNearest())
+            QVERIFY2(result.error->message.contains(u"is 0.3 by 12345.7 of"),
+                     qPrintable(result.error->message));
     }
 
     void emptyNeedsNoUnits() {

@@ -4,6 +4,8 @@ Generated from the command registry. Do not edit.
 
 Names are those of the protocol. On the command line, `corner_radius` becomes `--corner-radius`.
 
+"At most", "at least" and "up to" include the number, "below", "above", "shorter" and the like do not: see [limits.md](limits.md).
+
 Every command that changes the document returns `revision`, `created`, `changed` and `deleted`, and also takes these arguments. In a batch they go with the whole batch. Lists of ids that are too long for one answer are cut short, and `ids_total` says how many there are, `vanished_total` and `gone_total` for those lists. `result.ids` gives all that were created, changed and deleted. An object that stayed as it was is in none of those, and the rest of `vanished` cannot be asked for.
 
 | Argument | Meaning |
@@ -303,7 +305,7 @@ Only corners the cutter cannot reach are cut: seen from its side, those that poi
 | `side` | inside\|outside\|nesting | required | Where the cutter runs: inside each contour, outside it, or outside parts and inside the holes in them, by how the contours are nested. |
 | `edge` | longer\|shorter\|horizontal\|vertical | default longer | The edge the cutter's centre lies on. |
 | `edge_near` | x,y | mm | Instead of edge, which then means nothing: of the two edges of a corner, the centre lies on the one nearer to this point. If both are equally near, on the one that reaches further left at the corner, or else further down. A single closed curve counts as two edges, one from each end to its middle. |
-| `largest_deviation` | number | degrees, at least 0 and at most 45, default 5 | How far from 90 degrees a corner may be to be cut. |
+| `largest_deviation` | number | degrees, at least 0 and at most 45, default 5 | Up to how far from 90 degrees a corner may be to be cut. |
 | `at` | x,y | mm, at least 1 and at most 1024 items | Only the corners at these points, instead of every corner. |
 | `segments` | integer | at least 0, at least 1 and at most 1024 items | Instead of at: only the corners where these segments of the one object start, counted from 0 as query.segments lists them. |
 
@@ -773,7 +775,7 @@ The shape stays the same. Where several segments are at one place, a point does 
 |---|---|---|---|
 | `object` | id | required | A path. One in a group can be named too. |
 | `at` | x,y | mm | Add it where the path is nearest to this point. |
-| `radius` | number | mm, at least 0 | How far from the point to look, 1 if not given. |
+| `radius` | number | mm, at least 0 | Up to how far from the point to look, 1 if not given. |
 | `segment` | integer | at least 0 | In place of a point, the number of a segment, as query.segments gives it. |
 | `t` | number | at least 0 and at most 1 | The place on this segment, from 0 at its start to 1 at its end, 0.5 if not given. |
 
@@ -1062,7 +1064,7 @@ Each by itself: by moving both ends to the middle between them, with a line from
 | Argument | Type | Notes | |
 |---|---|---|---|
 | `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
-| `gap` | number | mm, at least 0, default 0.01 | Ends this far apart are moved together in any case. |
+| `gap` | number | mm, at least 0, default 0.01 | Ends up to this far apart are moved together in any case. |
 | `with` | move\|line\|curve\|none | default line | What closes a larger gap. |
 
 | Result | Type | Notes | |
@@ -1120,7 +1122,7 @@ A line goes on straight and an arc along its circle. If something is met right a
 | `object` | id |  | A path. One in a group can be named too. |
 | `sheet` | id |  | Instead of an object: take the nearest one on this sheet. |
 | `at` | x,y | required, mm | A point near the end to lengthen. |
-| `radius` | number | mm, at least 0, default 1 | How far from the point to look. |
+| `radius` | number | mm, at least 0, default 1 | Up to how far from the point to look. |
 | `boundaries` | selector |  | Stop only at these and at the contour itself. Without it, everything visible on the sheet counts. |
 
 | Result | Type | Notes | |
@@ -1166,7 +1168,7 @@ Two ends are joined only if no third one is near either of them, so that nothing
 | Argument | Type | Notes | |
 |---|---|---|---|
 | `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
-| `gap` | number | mm, at least 0, default 0.01 | Ends this far apart are joined. |
+| `gap` | number | mm, at least 0, default 0.01 | Ends up to this far apart are joined. |
 | `with` | move\|line\|curve | default move | What closes the gap. |
 | `nearest` | true\|false | default false | Join exactly two open contours at the two ends that are nearest to each other, whatever gap is. |
 
@@ -1272,7 +1274,7 @@ Every piece after the first becomes a path of its own. A closed contour cut at o
 |---|---|---|---|
 | `object` | id | required | A path. One in a group can be named too. |
 | `at` | x,y | mm, at least 1 and at most 1024 items | Cut where the path is nearest to these points. |
-| `radius` | number | mm, at least 0, default 1 | How far from the point to look. |
+| `radius` | number | mm, at least 0, default 1 | Up to how far from the point to look. |
 | `nodes` | integer | at least 0, at least 1 and at most 1024 items | Cut at these nodes, by their numbers from query.nodes. |
 
 | Result | Type | Notes | |
@@ -1296,7 +1298,7 @@ The piece reaches to the nearest places on both sides where the contour meets so
 | `object` | id |  | A path. One in a group can be named too. |
 | `sheet` | id |  | Instead of an object: take the nearest one on this sheet. |
 | `at` | x,y | required, mm | A point on the piece to remove. |
-| `radius` | number | mm, at least 0, default 1 | How far from the point to look. |
+| `radius` | number | mm, at least 0, default 1 | Up to how far from the point to look. |
 | `cutters` | selector |  | Only what meets these counts. Without it, everything visible on the sheet does. |
 
 | Result | Type | Notes | |

@@ -8,6 +8,7 @@
 #include "io/hbl_format.h"
 #include "io/hbl_write.h"
 #include "io/json.h"
+#include "support/rounding.h"
 #include "support/test_main.h"
 
 #include <QBuffer>
@@ -590,7 +591,8 @@ private slots:
                 with({leaf("v1", *geom::ContourBuilder({0, 0}).arcTo({0, 10}, bulge).open())}));
             return svg;
         };
-        QVERIFY(d(-1).contains("d=\"M 0 0 A 5 5 0 0 0 0 10\" h:bulges=\"-1\"/>"));
+        if (hobel::test::roundsToNearest()) // 5 exactly
+            QVERIFY(d(-1).contains("d=\"M 0 0 A 5 5 0 0 0 0 10\" h:bulges=\"-1\"/>"));
         const QByteArray more = d(-std::nextafter(1.0, 2.0));
         QCOMPARE(more.count(" A "), 2);
         QVERIFY(!more.contains(" 0 0 1 "));
@@ -623,8 +625,9 @@ private slots:
         const QByteArray flat =
             svgOf(with({leaf("v1", *geom::ContourBuilder({0, 0}).arcTo({2, 0}, 1e-9).open())}));
         QVERIFY2(flat.contains(" h:bulges=\"1e-09\"/>"), flat.constData());
-        QVERIFY2(flat.contains("d=\"M 0 0 A 499999999.99999994 499999999.99999994 0 0 1 2 0\""),
-                 flat.constData());
+        if (hobel::test::roundsToNearest())
+            QVERIFY2(flat.contains("d=\"M 0 0 A 499999999.99999994 499999999.99999994 0 0 1 2 0\""),
+                     flat.constData());
         const QByteArray line =
             svgOf(with({leaf("v1", *geom::ContourBuilder({0, 0}).arcTo({2, 0}, 9.9e-10).open())}));
         QVERIFY2(line.contains("d=\"M 0 0 L 2 0\"/>"), line.constData());
@@ -832,6 +835,9 @@ private slots:
 
     // The border is where a determinant in binary64 is still a finite number other than zero.
     void matrixBorders() {
+        // They lie where a product becomes zero or infinite.
+        if (!hobel::test::roundsToNearest())
+            QSKIP("only for sums rounded to the nearest number");
         const auto live = [](const geom::Transform& matrix) {
             doc::Path path;
             path.contours = {*geom::ContourBuilder({0, 0}).lineTo({1, 0}).lineTo({1, 1}).close()};

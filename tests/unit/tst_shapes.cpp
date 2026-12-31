@@ -242,6 +242,28 @@ private slots:
         QVERIFY(ellipseOutline({1, 2}, 3, 3, Transform::scaling(-1, 1))->signedArea() < 0);
     }
 
+    // The radii are compared where the ellipse is drawn, not before the matrix enlarges them.
+    void almostRoundAndEnlarged_data() {
+        QTest::addColumn<double>("rx");
+        QTest::addColumn<double>("ry");
+        QTest::addColumn<double>("scale");
+        QTest::newRow("a tenth of a micrometre") << 1e-4 << 1.009e-4 << 1e5;
+        QTest::newRow("smaller than a micrometre") << 1e-7 << 9e-7 << 1e6;
+        QTest::newRow("a millimetre") << 1.0 << 1.0000009 << 1e4;
+    }
+    void almostRoundAndEnlarged() {
+        QFETCH(const double, rx);
+        QFETCH(const double, ry);
+        QFETCH(const double, scale);
+        const auto e = ellipseOutline({}, rx, ry, Transform::scaling(scale, scale));
+        QVERIFY(e);
+        double worst = 0.0;
+        sample(*e, 64, [&](Vec2 p) {
+            worst = std::max(worst, offEllipse(p, {}, scale * rx, scale * ry));
+        });
+        QVERIFY2(worst <= 1.001 * tol::kCurve, QByteArray::number(worst));
+    }
+
     void ellipseRefusals() {
         QVERIFY(!ellipseOutline({0, 0}, 0, 1));
         QVERIFY(!ellipseOutline({0, 0}, 1, -1));
@@ -332,6 +354,81 @@ private slots:
         if (segments == 2)
             QVERIFY(
                 near(a->segments()[0].endDirection(), a->segments()[1].startDirection(), 1e-12));
+    }
+
+    // Half a turn that was worked out from two angles can be more than 180 degrees by its last
+    // digit. It stays one arc, with a bulge that every file may hold.
+    void halfTurnsStayOne() {
+        for (int i = 0; i < 2000; ++i) {
+            const double start = -180.0 + 0.18 * i;
+            for (const double sweep : {180.0, std::nextafter(180.0, 200.0), 180.0 + 1e-13,
+                                       180.0 - 1e-13, (start + 180.0) - start}) {
+                for (const double turn : {sweep, -sweep}) {
+                    const auto a = arcPath({500, 300}, 6.35, start, turn);
+                    QVERIFY(a);
+                    QCOMPARE(a->segments().size(), std::size_t{1});
+                    QVERIFY(std::abs(a->segments()[0].bulge()) <= 1.0);
+                    QVERIFY(near(a->segments()[0].centre(), {500, 300}, 1e-9));
+                }
+            }
+        }
+        // What can be measured is more than half a turn, on a large circle too.
+        QCOMPARE(arcPath({0, 0}, 6.35, 0, 180.001)->segments().size(), std::size_t{2});
+        QCOMPARE(arcPath({0, 0}, 1e6, 0, 180.0 + 1e-9)->segments().size(), std::size_t{2});
+    }
+
+    // Held as one arc, half a turn and a little stays where it was asked for: its ends exactly, its
+    // middle and its centre within kSamePoint, on the same side, whatever the radius.
+    void halfTurnsStayInPlace() {
+        for (const double radius : {1e-3, 0.1, 6.35, 1e3, 1e6}) {
+            for (const double over : {0.0, 1e-13, 1e-11, 1e-9, 5e-8, 5.7e-8, 5.8e-8, 1e-6, 1e-3}) {
+                for (int i = 0; i < 360; ++i) {
+                    for (const double sweep : {180.0 + over, -180.0 - over}) {
+                        const double start = i + 0.013;
+                        const Vec2 centre{500, 300};
+                        const auto on = [&](double angle) {
+                            return centre + directionDegrees(angle) * radius;
+                        };
+                        const auto a = arcPath(centre, radius, start, sweep);
+                        QVERIFY(a);
+                        const Segment& first = a->segments().front();
+                        const Vec2 middle =
+                            a->segments().size() == 1 ? first.pointAt(0.5) : first.end();
+                        QVERIFY(a->start() == on(start) && a->end() == on(start + sweep));
+                        QVERIFY(near(middle, on(start + 0.5 * sweep), 1e-6));
+                        QVERIFY(std::abs(first.bulge()) <= 1.0 && first.bulge() * sweep > 0.0);
+                    }
+                }
+            }
+        }
+    }
+
+    // One branch makes circles and the other ellipses; between them nothing may jump.
+    void ellipsesFromTheUnitCircle() {
+        for (const double radius : {2e-9, 1e-7, 1e-3, 1.0, 1e6, 1e9}) {
+            for (const double ratio : {1.0, 1 + 1e-13, 1 + 0.99e-12, 1 + 1.01e-12, 1 + 1e-9,
+                                       1 + 1e-7, 1.0009, 3.0, 1e3, 1e6}) {
+                for (const bool tall : {false, true}) {
+                    const double rx = tall ? radius : radius * ratio;
+                    const double ry = tall ? radius * ratio : radius;
+                    const double size = 300.0 / std::max(rx, ry);
+                    const Vec2 centre{radius, -3 * radius};
+                    const Transform matrix{size, 0.2 * size, 0.4 * size, 0.9 * size, 7, 8};
+                    const auto outline = ellipseOutline(centre, rx, ry, matrix);
+                    QVERIFY(outline && matrix.inverse());
+                    for (const Segment& s : outline->segments()) {
+                        for (int i = 0; i <= 8; ++i) {
+                            // Back on the unit circle, and what is missing there on the sheet.
+                            const Vec2 p = (*matrix.inverse())(s.pointAt(i / 8.0)) - centre;
+                            const Vec2 q{p.x / rx, p.y / ry};
+                            const Vec2 off = q - q * (1 / length(q));
+                            QVERIFY(length(matrix.applyToVector({off.x * rx, off.y * ry})) <
+                                    0.00105);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     void flatArc() {

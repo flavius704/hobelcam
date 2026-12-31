@@ -68,9 +68,14 @@ std::optional<Contour> outlineOf(const Live& live, const Transform& matrix) {
     return outline ? std::optional(outline->transformed(matrix)) : std::nullopt;
 }
 
-Result<bool> fitting(RectangleShape& rectangle) {
+// Two sizes from before the matrix are equal where they are equal on the sheet.
+static double asOnTheSheet(const Transform& matrix) {
+    return geom::tol::kSamePoint / matrix.largestScale();
+}
+
+Result<bool> fitting(RectangleShape& rectangle, const Transform& matrix) {
     const double most = 0.5 * std::min(rectangle.width, rectangle.height);
-    if (geom::isMore(rectangle.radius, most))
+    if (geom::isMore(rectangle.radius, most, asOnTheSheet(matrix)))
         return refusal(
             "out_of_range",
             QStringLiteral("The radius can be at most half the shorter side, %1 mm.").arg(most), {},
@@ -79,8 +84,8 @@ Result<bool> fitting(RectangleShape& rectangle) {
     return true;
 }
 
-Result<bool> fitting(const StarShape& star) {
-    if (!geom::isLess(star.inner, star.outer))
+Result<bool> fitting(const StarShape& star, const Transform& matrix) {
+    if (!geom::isLess(star.inner, star.outer, asOnTheSheet(matrix)))
         return refusal("out_of_range", QStringLiteral("The inner radius must be below the outer."),
                        {}, "inner");
     return true;
@@ -183,7 +188,7 @@ CommandHandler changing(std::vector<Number<T>> numbers, const char* shapeArgumen
                     static_cast<int>(arguments.integer(number.name));
         }
         if constexpr (std::is_same_v<T, RectangleShape> || std::is_same_v<T, StarShape>)
-            if (const auto fits = fitting(shape); !fits)
+            if (const auto fits = fitting(shape, path.matrix); !fits)
                 return fits.error();
         auto outline = outlineOf(shape, path.matrix);
         if (!outline)

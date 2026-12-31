@@ -125,15 +125,19 @@ void TestGeom::quarterArc() {
 }
 
 void TestGeom::quarterArcIsOneCubic() {
-    for (int i = 0; i < 400; ++i) {
-        const double from = 0.1 * i;
-        const Vec2 centre{0.3 * i, -0.7 * i};
-        const auto at = [&](double angle) {
-            return centre + 6.35 * Vec2{std::cos(angle), std::sin(angle)};
-        };
-        const Segment arc = Segment::arc(at(from), at(from + 0.5 * std::numbers::pi),
-                                         std::tan(std::numbers::pi / 8.0));
-        QCOMPARE(arc.asCubics().size(), std::size_t(1));
+    // With a radius of which one cubic is good enough for a quarter.
+    const double quarter = std::tan(std::numbers::pi / 8.0);
+    for (const double bulge : {std::nextafter(quarter, 0.0), quarter, std::nextafter(quarter, 1.0),
+                               quarter * (1.0 + 1e-15), quarter * (1.0 + 1e-12)}) {
+        for (int i = 0; i < 400; ++i) {
+            const double from = 0.1 * i;
+            const Vec2 centre{0.3 * i, -0.7 * i};
+            const auto at = [&](double angle) {
+                return centre + 3.175 * Vec2{std::cos(angle), std::sin(angle)};
+            };
+            const Segment arc = Segment::arc(at(from), at(from + 0.5 * std::numbers::pi), bulge);
+            QCOMPARE(arc.asCubics().size(), std::size_t(1));
+        }
     }
 }
 

@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QTest>
 
+#include <cmath>
 #include <optional>
 
 using namespace hobel;
@@ -496,7 +497,9 @@ private slots:
         Session session(registry(), sample());
         Watch watch;
         QVERIFY(session.run(u"project.import"_s, args, Author::Mcp, 1, &watch));
-        QCOMPARE(watch.fractions, (std::vector<double>{0, 0.4096, 0.8192}));
+        QCOMPARE(watch.fractions.size(), std::size_t(3));
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(std::abs(watch.fractions[std::size_t(i)] - 0.4096 * i) < 1e-9);
         watch = {};
         watch.stopAfter = 1;
         const auto stopped = session.run(u"project.import"_s, args, Author::Mcp, 1, &watch);

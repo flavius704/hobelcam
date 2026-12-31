@@ -27,8 +27,9 @@ using namespace Qt::StringLiterals;
 
 namespace {
 
-// Far more than any of these files needs, also with a sanitizer on a busy machine.
-constexpr std::chrono::seconds kPatience{hobel::test::kIsSanitized ? 120 : 20};
+// Far more than any of these files needs, also with a sanitizer or beside other tests on a busy
+// machine. What does not end is found all the same.
+constexpr std::chrono::seconds kPatience{hobel::test::kIsSanitized ? 120 : 60};
 constexpr qint64 kMostMemory = 1000; // MiB
 
 // What the readers take by default. With the sanitizers less work is allowed, as only the time

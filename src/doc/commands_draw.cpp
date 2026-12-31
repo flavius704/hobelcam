@@ -28,7 +28,7 @@ Field pointList(const char* summary, qsizetype least) {
 Error degenerate(QString message, const char* argument) {
     return refusal(
         "degenerate", std::move(message),
-        QStringLiteral("Points closer than %1 mm count as one.").arg(geom::tol::kSamePoint),
+        QStringLiteral("Points %1 mm apart or closer count as one.").arg(geom::tol::kSamePoint),
         argument);
 }
 
@@ -232,7 +232,7 @@ Result<QJsonObject> rectangle(CommandContext& context, const Arguments& argument
     const Size size = sizeArgument(arguments, "size");
     const double radius = arguments.number("radius");
     RectangleShape shape{corner.x, corner.y, size.width, size.height, radius};
-    if (const auto fits = fitting(shape); !fits)
+    if (const auto fits = fitting(shape, {}); !fits)
         return fits.error();
     return place(context, arguments, shape, "size");
 }
@@ -294,7 +294,7 @@ Result<QJsonObject> star(CommandContext& context, const Arguments& arguments) {
     const int tips = static_cast<int>(arguments.integer("tips"));
     const double angle = arguments.number("angle");
     const StarShape shape{centre.x, centre.y, outer, inner, tips, angle};
-    if (const auto fits = fitting(shape); !fits)
+    if (const auto fits = fitting(shape, {}); !fits)
         return fits.error();
     return place(context, arguments, shape, "outer");
 }

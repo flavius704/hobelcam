@@ -257,7 +257,8 @@ ShapeNumbers::call(const std::vector<std::optional<double>>& typed,
         };
         const double most = 0.5 * std::min(becomes("width"), becomes("height"));
         const double radius = becomes("radius");
-        if (geom::isMore(radius, most)) {
+        // These are from before the matrix, and the tolerance is one on the sheet.
+        if (geom::isMore(radius, most, geom::tol::kSamePoint / m_matrix.largestScale())) {
             why = call.args.contains(text("radius"))
                       ? Say::tr("The corner radius can be at most half of the shorter side.")
                       : Say::tr("That is too small for the corners. Their radius can be at most "

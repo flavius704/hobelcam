@@ -10,7 +10,7 @@ namespace hobel::geom {
 
 // "Within `tolerance`" below means both ways: every point of the result lies
 // within `tolerance` of the input and every point of the input within `tolerance`
-// of the result. A `tolerance` that is not finite or is below tol::kSamePoint
+// of the result. A `tolerance` that is not finite or is at most tol::kSamePoint
 // counts as tol::kSamePoint. The start of a contour, open or closed, stays a
 // vertex, and segments are never merged across it.
 

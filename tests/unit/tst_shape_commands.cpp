@@ -2,6 +2,7 @@
 #include "doc/commands.h"
 #include "doc/session.h"
 #include "doc_samples.h"
+#include "geom/shapes.h"
 #include "geom/tolerance.h"
 #include "support/test_main.h"
 
@@ -772,6 +773,126 @@ private slots:
         QCOMPARE(star(0.1 + 0.2, 0.3), str("out_of_range@inner"));
         QCOMPARE(star(0.3, 0.1 + 0.2), str("out_of_range@inner"));
         ACCEPTED(star(0.3, 0.299));
+    }
+
+    // Drawn a thousandth of a millimetre large and enlarged after that. The sizes are still those
+    // from before, and a difference of 0.05 mm on the sheet is one in the tenth digit there.
+    void sizesBeforeTheMatrix() {
+        Drawing d;
+        ACCEPTED(d.run("draw.star", {{str("on"), str("l1")},
+                                     {str("centre"), QJsonArray{0, 0}},
+                                     {str("outer"), 0.001},
+                                     {str("inner"), 0.0005},
+                                     {str("tips"), 5}}));
+        d.rectangle(0, 0, 0.002, 0.002);
+        ACCEPTED(d.on("transform.scale", "all",
+                      {{str("x"), 100000}, {str("about"), QJsonArray{0, 0}}}));
+        ACCEPTED(d.run("shape.star", {{str("object"), str("v1")}, {str("inner"), 0.0009995}}));
+        QCOMPARE(d.run("shape.star", {{str("object"), str("v1")}, {str("inner"), 0.001}}),
+                 str("out_of_range@inner"));
+        ACCEPTED(d.run("shape.rectangle", {{str("object"), str("v2")}, {str("radius"), 0.001}}));
+        QCOMPARE(d.run("shape.rectangle", {{str("object"), str("v2")}, {str("radius"), 0.0010005}}),
+                 str("out_of_range@radius"));
+    }
+
+    // docs/limits.md: lengths count as the same up to 0.000001 mm. That is a length on the sheet,
+    // whatever a matrix did to the sizes before.
+    void theSameLengthOnTheSheet_data() {
+        QTest::addColumn<double>("scale");
+        QTest::newRow("as drawn") << 1.0;
+        QTest::newRow("made smaller") << 1e-3;
+        QTest::newRow("made larger") << 1e5;
+    }
+    void theSameLengthOnTheSheet() {
+        QFETCH(double, scale);
+        const auto said = [&](double side, double radius, double outer, double inner) {
+            Drawing d;
+            d.rectangle(0, 0, side / scale, side / scale);
+            const QString made = d.run("draw.star", {{str("on"), str("l1")},
+                                                     {str("centre"), QJsonArray{0, 0}},
+                                                     {str("outer"), outer / scale},
+                                                     {str("inner"), 0.5 * inner / scale},
+                                                     {str("tips"), 5}});
+            const QString scaled = d.on("transform.scale", "all",
+                                        {{str("x"), scale}, {str("about"), QJsonArray{0, 0}}});
+            if (made != u"accepted" || scaled != u"accepted")
+                return made + u' ' + scaled;
+            return d.run("shape.rectangle",
+                         {{str("object"), str("v1")}, {str("radius"), radius / scale}}) +
+                   u' ' +
+                   d.run("shape.star", {{str("object"), str("v2")}, {str("inner"), inner / scale}});
+        };
+        // A side and its half, both written with six digits.
+        QCOMPARE(said(2.116667, 1.058334, 10, 9.9999995), str("accepted out_of_range@inner"));
+        QCOMPARE(said(10, 5.000002, 10, 9.999998), str("out_of_range@radius accepted"));
+    }
+    void theSameLengthWhereItIsDrawn() {
+        Drawing d;
+        const auto round = [&](double radius) {
+            return d.run("draw.rectangle", {{str("on"), str("l1")},
+                                            {str("corner"), QJsonArray{0, 0}},
+                                            {str("size"), QJsonArray{2.116667, 9}},
+                                            {str("radius"), radius}});
+        };
+        ACCEPTED(round(1.058334));
+        QCOMPARE(round(1.058336), str("out_of_range@radius"));
+        const auto star = [&](double inner) {
+            return d.run("draw.star", {{str("on"), str("l1")},
+                                       {str("centre"), QJsonArray{0, 0}},
+                                       {str("outer"), 10},
+                                       {str("inner"), inner},
+                                       {str("tips"), 5}});
+        };
+        QCOMPARE(star(9.9999995), str("out_of_range@inner"));
+        ACCEPTED(star(9.999998));
+    }
+
+    // Stretched to one side or slanted, a size grows by more in one direction than in another. What
+    // is taken as the same moves nothing by more than 0.000001 mm in any of them.
+    void theSameLengthInEveryDirection_data() {
+        QTest::addColumn<double>("x");
+        QTest::addColumn<double>("y");
+        QTest::addColumn<double>("slant");
+        QTest::newRow("larger along x") << 1e4 << 1.0 << 0.0;
+        QTest::newRow("larger along y") << 1.0 << 1e4 << 0.0;
+        QTest::newRow("smaller along y") << 1.0 << 1e-3 << 0.0;
+        QTest::newRow("one larger, one smaller") << 1e-3 << 1e3 << 0.0;
+        QTest::newRow("slanted") << 1.0 << 1.0 << 80.0;
+        QTest::newRow("slanted and larger") << 30.0 << 2e3 << -60.0;
+        QTest::newRow("slanted and smaller") << 0.01 << 0.002 << 45.0;
+    }
+    void theSameLengthInEveryDirection() {
+        QFETCH(double, x);
+        QFETCH(double, y);
+        QFETCH(double, slant);
+        Drawing d;
+        d.rectangle(0, 0, 10, 16);
+        ACCEPTED(d.run("draw.star", {{str("on"), str("l1")},
+                                     {str("centre"), QJsonArray{0, 0}},
+                                     {str("outer"), 10},
+                                     {str("inner"), 5},
+                                     {str("tips"), 5}}));
+        const QJsonArray about{0, 0};
+        ACCEPTED(
+            d.on("transform.scale", "all", {{str("x"), x}, {str("y"), y}, {str("about"), about}}));
+        ACCEPTED(d.on("transform.rotate", "all", {{str("angle"), 27}, {str("about"), about}}));
+        if (slant < 0.0 || slant > 0.0)
+            ACCEPTED(d.on("transform.skew", "all", {{str("x"), slant}, {str("about"), about}}));
+        // The most that a length grows, looked for in all directions.
+        double grows = 0.0;
+        for (int i = 0; i < 36000; ++i)
+            grows = std::max(grows, geom::length(d.path("v1").matrix.applyToVector(
+                                        geom::directionDegrees(i / 200.0))));
+        for (const double off : {0.0, 0.5, 0.99, 1.01, 2.0, 1000.0}) {
+            const double here = off * 1e-6 / grows;
+            const bool same = off < 1.0;
+            QCOMPARE(
+                d.run("shape.rectangle", {{str("object"), str("v1")}, {str("radius"), 5.0 + here}}),
+                same ? str("accepted") : str("out_of_range@radius"));
+            QCOMPARE(std::get<RectangleShape>(d.path("v1").live).radius, 5.0);
+            QCOMPARE(d.run("shape.star", {{str("object"), str("v2")}, {str("inner"), 10.0 - here}}),
+                     same ? str("out_of_range@inner") : str("accepted"));
+        }
     }
 
     // The nesting is read from every contour chosen, whatever objects they are in.

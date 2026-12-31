@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/svg_read.h"
 #include "support/imported_text.h"
+#include "support/rounding.h"
 #include "support/test_main.h"
 
 #include <QStringConverter>
@@ -364,6 +365,37 @@ private slots:
         QCOMPARE(notes(result), report);
     }
 
+    // A drawing in tiny units, 10 by 10.09 mm on the sheet.
+    void ellipseInTinyUnits() {
+        const Imported result =
+            readSvg(drawing("<ellipse cx='0.0005' cy='0.0005' rx='0.00005' ry='0.00005045'/>",
+                            "width='100mm' height='100mm' viewBox='0 0 0.001 0.001'"));
+        QCOMPARE(result.layers.size(), std::size_t(1));
+        const geom::Bounds box = result.layers.front().objects.at(0).contours.at(0).bounds();
+        QVERIFY2(std::abs(box.width() - 10.0) < 0.002, QByteArray::number(box.width()));
+        QVERIFY2(std::abs(box.height() - 10.09) < 0.002, QByteArray::number(box.height()));
+    }
+
+    // Half a circle is one arc wherever it lies. One more node would be right too, but nobody
+    // drew it.
+    void halfCirclesAreOneArc() {
+        const Imported one =
+            readSvg(drawing("<path d='M0 0A39.05124837953327 39.05124837953327 0 0 0 -60 -50'/>"));
+        QCOMPARE(one.layers.at(0).objects.at(0).contours.at(0).segments().size(), std::size_t(1));
+        QByteArray all;
+        for (int x = 1; x <= 40; ++x) {
+            for (int y = 0; y < 25; ++y) {
+                const QByteArray to = QByteArray::number(x) + ' ' + QByteArray::number(y);
+                const QByteArray r = QByteArray::number(0.5 * std::hypot(x, y), 'g', 17);
+                all += "<path d='M0 0A" + r + ' ' + r + " 0 0 1 " + to + "'/>";
+            }
+        }
+        const Imported many = readSvg(drawing(all));
+        QCOMPARE(many.layers.at(0).objects.size(), std::size_t(1000));
+        for (const auto& object : many.layers.at(0).objects)
+            QCOMPARE(object.contours.at(0).segments().size(), std::size_t(1));
+    }
+
     // Against the formulas, for ellipses that are no circles on the sheet.
     // The ends are so close that rounding decides whether they are the same angle.
     void arcsBetweenAlmostTheSamePoints() {
@@ -694,8 +726,10 @@ private slots:
         const Imported result =
             readSvg(drawing("<rect width='20.1' height='10'/><text/>", "width='100' height='100'"));
         QVERIFY(result.error);
-        QCOMPARE(result.error->message, u"The file does not say how large it is. The drawing is "
-                                        "20.1 by 10 of its units large.");
+        // Read as its neighbour, 20.1 has more digits.
+        if (hobel::test::roundsToNearest())
+            QCOMPARE(result.error->message, u"The file does not say how large it is. The drawing "
+                                            "is 20.1 by 10 of its units large.");
         QCOMPARE(number(result.bounds.width()), u"20.1");
         QCOMPARE(notes(result), u"unsupported(text)x1");
         QVERIFY(result.layers.empty());
@@ -715,8 +749,9 @@ private slots:
         SvgOptions options;
         const QByteArray file = drawing("", "width='72pt' height='72pt' viewBox='0 0 72 72'");
         options.millimetresPerUnit = 1;
-        QCOMPARE(messagesOf(readSvg(file, options)),
-                 u"The file says its units are 0.352778 mm. Those you gave were used.");
+        if (hobel::test::roundsToNearest())
+            QCOMPARE(messagesOf(readSvg(file, options)),
+                     u"The file says its units are 0.352778 mm. Those you gave were used.");
         options.millimetresPerUnit = 25.4 / 72;
         QCOMPARE(notes(readSvg(file, options)), u"");
     }

@@ -2,6 +2,7 @@
 #include "doc/selector.h"
 #include "doc_samples.h"
 #include "geom/shapes.h"
+#include "support/rounding.h"
 #include "support/test_main.h"
 
 #include <QRegularExpression>
@@ -131,7 +132,8 @@ private slots:
         row("layer=v1 layer=l01 layer=l0", "layer=v1 layer=l01 layer=l0");
         row("kind=circle kind=path kind=circle", "kind=circle kind=path");
         row("width<10 height>=2.5 size<=1e3 size>-1", "width<10 height>=2.5 size<=1000 size>-1");
-        row("width<0.1", "width<0.10000000000000001");
+        if (hobel::test::roundsToNearest())
+            row("width<0.1", "width<0.10000000000000001");
         row("inside=10,20,-5,0", "inside=-5,0,10,20");
         row("all closed", "closed");
     }

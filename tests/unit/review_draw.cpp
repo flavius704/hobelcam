@@ -3,6 +3,7 @@
 #include "doc/session.h"
 #include "doc_samples.h"
 #include "geom/shapes.h"
+#include "support/rounding.h"
 #include <QJsonArray>
 #include <cstdio>
 
@@ -36,9 +37,12 @@ int main() {
     for (auto points : {QJsonArray{a, b, a, a}, QJsonArray{a, b, a, b}})
         reject("draw.polyline", {{"closed", true}, {"points", points}});
     const QJsonArray far{0x1p29, 0x1p29};
-    reject("draw.circle", {{"centre", far}, {"radius", 0x1p-26}});
-    reject("draw.rectangle", {{"corner", far}, {"size", QJsonArray{0x1p-26, 1}}});
-    reject("draw.arc", {{"centre", far}, {"radius", 1}, {"sweep", 0x1p-26}});
+    // So far out these vanish in the rounding, but only if it goes to the nearest number.
+    if (hobel::test::roundsToNearest()) {
+        reject("draw.circle", {{"centre", far}, {"radius", 0x1p-26}});
+        reject("draw.rectangle", {{"corner", far}, {"size", QJsonArray{0x1p-26, 1}}});
+        reject("draw.arc", {{"centre", far}, {"radius", 1}, {"sweep", 0x1p-26}});
+    }
     auto project = hobel::test::emptyProject();
     auto locked = std::make_shared<Layer>(*project.sheets.front()->layers.front());
     locked->locked = true;

@@ -159,6 +159,15 @@ Result<QJsonObject> move(CommandContext& context, const Arguments& arguments) {
         return path.error();
     const Object& object = *path.value().object;
     const Vec2 by = arguments.pair("by");
+    // Farther than from one end of what can be stored to the other. The sum with a place could be
+    // too large for a number, and such a contour must not be taken for one that is gone.
+    if (!storable(by * 0.5))
+        return refusal("out_of_range",
+                       QStringLiteral("Object %1 would reach beyond %2 mm from the origin, the "
+                                      "largest coordinate a project can store.")
+                           .arg(object.id)
+                           .arg(kLargestCoordinate),
+                       {}, "by");
     const auto contours = changed(object, nodesIn(object), arguments, "nodes",
                                   [&](std::size_t, const Contour& contour, const Chosen& chosen) {
                                       return geom::moveNodes(contour, chosen, by);

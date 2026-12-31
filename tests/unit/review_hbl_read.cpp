@@ -4,6 +4,7 @@
 #include "doc/session.h"
 #include "io/hbl_format.h"
 #include "io/hbl_read.h"
+#include "support/rounding.h"
 #include "support/test_main.h"
 
 #include <QBuffer>
@@ -1060,6 +1061,8 @@ private slots:
 
     // The radii fit the bulge of the quarter, the flag asks for the other three.
     void largeFlagAgainstTheBulge() {
+        if (!hobel::test::roundsToNearest())
+            QSKIP("the radius worked out here is compared to the last digit");
         const double b = std::tan(std::numbers::pi / 8);
         const double c = std::sqrt(2.0);
         const QByteArray r = QByteArray::number((c * (1 + b * b)) / (4 * b), 'g', 17);

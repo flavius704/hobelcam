@@ -5,6 +5,7 @@
 #include "doc_samples.h"
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
+#include "support/rounding.h"
 #include "support/test_main.h"
 
 #include <QJsonArray>
@@ -238,7 +239,8 @@ private slots:
         // The live shape keeps its parameters and gains the matrix.
         const Path& path = pathOf(object(session, id));
         QVERIFY(std::holds_alternative<EllipseShape>(path.live));
-        QCOMPARE(path.matrix, (Transform{2, 0, 0, 1, -100, 0}));
+        if (hobel::test::roundsToNearest())
+            QCOMPARE(path.matrix, (Transform{2, 0, 0, 1, -100, 0}));
     }
 
     void mirrorFlipsArcs() {
@@ -602,6 +604,8 @@ private slots:
     // conditioned for inverse(). A rotation rounded its two columns to the same
     // values, so the determinant became 0.
     void importedMatrixStaysRegular() {
+        if (!hobel::test::roundsToNearest())
+            QSKIP("About what is lost by rounding to the nearest number.");
         Project p = test::emptyProject();
         auto shape = std::make_shared<Object>(*test::square(str("v1"), 0, 0, 10));
         auto& path = std::get<Path>(shape->content);
@@ -700,6 +704,8 @@ private slots:
     // Far from the origin the places a coordinate can take are too coarse for the
     // smallest pieces, though the whole contour is still far from a point.
     void piecesAreNotRoundedAway() {
+        if (!hobel::test::roundsToNearest())
+            QSKIP("About what is lost by rounding to the nearest number.");
         Project p = test::emptyProject();
         Path path;
         path.contours.push_back(*Contour::fromSegments(

@@ -96,7 +96,8 @@ std::optional<Contour> rectangleOutline(Vec2 corner, double width, double height
 std::optional<Contour> ellipseOutline(Vec2 centre, double rx, double ry, const Transform& matrix) {
     if (!finite({centre.x, centre.y, rx, ry}) || !(rx > 0.0) || !(ry > 0.0))
         return std::nullopt;
-    if (isSame(rx, ry)) {
+    // As a share, not as a length: `matrix` may enlarge the difference as much as it likes.
+    if (isSame(rx, ry, tol::kCircleDistortion * std::max(rx, ry))) {
         const auto circle = ContourBuilder({centre.x + rx, centre.y})
                                 .arcTo({centre.x - rx, centre.y}, 1.0)
                                 .arcTo({centre.x + rx, centre.y}, 1.0)
@@ -135,12 +136,14 @@ std::optional<Contour> arcPath(Vec2 centre, double radius, double start, double 
         return centre + directionDegrees(degrees) * radius;
     };
     ContourBuilder builder(pointAt(start));
-    // A bulge grows without limit towards a full turn; two halves keep it at most 1.
-    if (isExactlyLess(180.0, std::abs(sweep)))
+    // A bulge grows without limit towards a full turn; two halves keep it at most 1. Half a turn
+    // whose angle was worked out can be more by its last digit, and stays one arc.
+    const double over = (std::abs(sweep) - 180.0) * std::numbers::pi / 180.0;
+    if (isSomething(over, tol::kSameWay) || isSomething(over * radius))
         builder.arcTo(pointAt(start + 0.5 * sweep), bulgeOf(0.5 * sweep))
             .arcTo(pointAt(start + sweep), bulgeOf(0.5 * sweep));
     else
-        builder.arcTo(pointAt(start + sweep), bulgeOf(sweep));
+        builder.arcTo(pointAt(start + sweep), std::clamp(bulgeOf(sweep), -1.0, 1.0));
     return builder.open();
 }
 

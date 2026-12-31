@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/json.h"
+#include "support/rounding.h"
 #include "support/test_main.h"
 
 #include <QJsonArray>
@@ -513,6 +514,8 @@ private slots:
                 if (text.isEmpty())
                     text = "0";
             }
+            // Qt's way to read a number depends on the rounding.
+            const hobel::test::RoundToNearest toNearest;
             const ParsedJson result = parseJson(text);
             // Qt wants an array or object outside.
             QJsonParseError error;
