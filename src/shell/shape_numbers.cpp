@@ -132,7 +132,8 @@ void ShapeNumbers::work() {
     m_numbers.clear();
     const Shape shape = m_tool->shape;
     if (shape == Shape::Ellipse || shape == Shape::Circle) {
-        const bool isCircle = stored("rx") == stored("ry") && m_matrix.keepsCircles();
+        const doc::EllipseShape radii{.rx = stored("rx"), .ry = stored("ry")};
+        const bool isCircle = radii.isRound() && m_matrix.keepsCircles();
         m_tool = &toolFor(isCircle ? Shape::Circle : Shape::Ellipse);
         // The two radii are the largest and the smallest one only at a right angle.
         const double across = m_matrix.a * m_matrix.c + m_matrix.b * m_matrix.d;

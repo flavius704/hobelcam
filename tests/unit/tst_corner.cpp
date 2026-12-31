@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/corner.h"
 #include "geom/intersect.h"
+#include "geom/shapes.h"
 #include "geom/tolerance.h"
 #include "support/test_main.h"
 
@@ -236,6 +237,7 @@ private slots:
     void tboneEdgeChoice();
     void tboneEdgeByPlace();
     void tboneNearRightAngle();
+    void exactlyAtTheLimit();
     void tboneTouchAndEntry();
     void randomStars();
 };
@@ -733,6 +735,40 @@ void TestCorner::tboneNearRightAngle() {
             tbone(corner, options(r), TboneEdge::Horizontal, degrees(15.0)).corners,
             reports({{1, leg < 0.35 * r ? CornerResult::EdgeTooShort : CornerResult::Treated}}));
     }
+}
+
+// A regular shape with nine corners has 140 degrees at each, as many as the usual limit. Rounding
+// decides on which side of it they come out, so without a tolerance about half of them stayed.
+void TestCorner::exactlyAtTheLimit() {
+    int cut = 0;
+    int cutBelow = 0;
+    int tBones = 0;
+    int tBonesBelow = 0;
+    constexpr int kPlaces = 60;
+    for (int i = 0; i < kPlaces; ++i) {
+        const Vec2 centre{100.3 + 7.7 * i, 200.7 - 3.1 * i};
+        const Contour nine = *polygonOutline(centre, 50.0, 9, 1.7 * i);
+        const auto treated = [](const CornerOutcome& result) {
+            return int(
+                std::ranges::count(result.corners, CornerResult::Treated, &CornerReport::result));
+        };
+        cut += treated(dogbone(nine, options(2.0, {}, Side::Left, degrees(140.0))));
+        cutBelow += treated(dogbone(nine, options(2.0, {}, Side::Left, degrees(139.9))));
+
+        // The same for how far from a right angle the corner of a T-bone may be.
+        const double turn = degrees(2.3 * i);
+        const double wide = degrees(i % 2 == 0 ? 95.0 : 85.0);
+        const Contour corner = *ContourBuilder(centre + rotated({20, 0}, turn + wide))
+                                    .lineTo(centre)
+                                    .lineTo(centre + rotated({20, 0}, turn))
+                                    .open();
+        tBones += treated(tbone(corner, options(1.0), TboneEdge::Longer, degrees(5.0)));
+        tBonesBelow += treated(tbone(corner, options(1.0), TboneEdge::Longer, degrees(4.9)));
+    }
+    QCOMPARE(cut, 9 * kPlaces);
+    QCOMPARE(cutBelow, 0);
+    QCOMPARE(tBones, kPlaces);
+    QCOMPARE(tBonesBelow, 0);
 }
 
 // Codex's review of 66851ae. The cubic (-4t², 3t - 4t³), 0 <= t <= 3/4, leaves the

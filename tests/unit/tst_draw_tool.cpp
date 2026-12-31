@@ -294,6 +294,23 @@ private slots:
                  str(R"(draw.rectangle {"corner":[50,50],"radius":0,"size":[10,20]})"));
     }
 
+    // From 6.4 to 16.4 it is a last digit less than 10, and 5 has to be half of that all the same.
+    void radiusOfHalfTheSide() {
+        QVERIFY(16.4 - 6.4 < 10.0);
+        Drawing drawing = start(Shape::Rectangle);
+        type(drawing, "radius", 5);
+        drawing.press({{6.4, 0}});
+        drawing.moveTo({{16.4, 40}});
+        QCOMPARE(drawing.why(), QString());
+        const auto made = drawing.call();
+        QVERIFY(made);
+        const QJsonArray size = made->args.value(str("size")).toArray();
+        const double radius = made->args.value(str("radius")).toDouble();
+        // The command itself takes no more than half.
+        QVERIFY(radius <= 0.5 * size.at(0).toDouble());
+        QVERIFY(std::abs(radius - 5.0) < 1e-9);
+    }
+
     void saysWhatIsWrong() {
         Drawing drawing = start(Shape::Rectangle);
         type(drawing, "width", std::nullopt);

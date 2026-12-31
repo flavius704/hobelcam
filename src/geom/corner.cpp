@@ -925,7 +925,7 @@ void Corners::look(std::size_t vertex, bool chosen) {
         return;
     }
     const double angle = std::numbers::pi - turn;
-    if (!(turn > 0.0 && angle <= m_options.largestAngle)) {
+    if (!(turn > 0.0 && angle <= m_options.largestAngle + tol::kSameAngle)) {
         if (chosen)
             reports.push_back({vertex, CornerResult::Reachable});
         return;
@@ -950,7 +950,7 @@ CornerResult Corners::treat(std::size_t vertex, double angle) {
     Vec2 centre;
     Swept swept;
     if (m_method.kind == Method::Kind::Tbone) {
-        if (std::abs(angle - std::numbers::pi / 2.0) > m_method.largestDeviation)
+        if (std::abs(angle - std::numbers::pi / 2.0) > m_method.largestDeviation + tol::kSameAngle)
             return CornerResult::NotRightAngle;
         const double keyIn = fitness(in, dIn, m_method, true, n == 1);
         const double keyOut = fitness(out, dOut, m_method, false, n == 1);

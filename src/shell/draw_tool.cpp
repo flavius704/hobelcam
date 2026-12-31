@@ -970,7 +970,7 @@ QString Drawing::why() const {
         if (m_held[i] == Held::Wrong)
             return toolText(m_tool->fields[i].label) + u' ' + whatItNeeds(m_tool->fields[i]);
     if (m_tool->shape == Shape::Rectangle &&
-        m_numbers[4] > 0.5 * std::min(m_numbers[2], m_numbers[3]))
+        m_numbers[4] > 0.5 * std::min(m_numbers[2], m_numbers[3]) + geom::tol::kSamePoint)
         return Say::tr("The corner radius can be at most half of the shorter side.");
     // Also one that was given up and still stands there, once something else is typed.
     if (m_tool->shape == Shape::Arc && has(Held::Typed) && bend() &&
@@ -1052,10 +1052,12 @@ std::optional<DrawCall> Drawing::call() const {
     const QJsonArray at = point(place());
     switch (m_tool->shape) {
     case Shape::Rectangle:
-        return DrawCall{
-            text("draw.rectangle"),
-            {{text("corner"), at}, {text("size"), QJsonArray{n[2], n[3]}}, {text("radius"), n[4]}},
-            *made};
+        return DrawCall{text("draw.rectangle"),
+                        {{text("corner"), at},
+                         {text("size"), QJsonArray{n[2], n[3]}},
+                         // Sides from two places may be a last digit too short for half of them.
+                         {text("radius"), std::min(n[4], 0.5 * std::min(n[2], n[3]))}},
+                        *made};
     case Shape::Circle:
         return DrawCall{
             text("draw.circle"), {{text("centre"), at}, {text("radius"), 0.5 * n[2]}}, *made};
