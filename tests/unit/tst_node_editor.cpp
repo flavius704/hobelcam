@@ -171,6 +171,24 @@ private slots:
         QCOMPARE(both.spotAt({10, 10}, 1.0).object, std::size_t{0});
     }
 
+    // The same if the last digit of their places differs, whichever of them is nearer by it.
+    void severalWithNodesNearlyOnEachOther() {
+        const double x = 0.1 + 0.2;
+        for (const double other : {std::nextafter(x, 1.0), std::nextafter(x, 0.0)}) {
+            NodeEditors both;
+            both.take({drawable({*ContourBuilder({x, 0}).lineTo({5, 5}).open()}, "v1"),
+                       drawable({*ContourBuilder({other, 0}).lineTo({5, -5}).open()}, "v2")});
+            for (const Vec2 at : {Vec2{0, 0}, Vec2{1, 0}})
+                QCOMPARE(both.spotAt(at, 3).object, std::size_t{1}); // the one in front
+            both.chooseIn({{0, -1}, {1, 1}}, false);
+            both.choose(both.spotAt({x, 0}, 1), true);
+            QCOMPARE(both.each()[0].chosenNodes(), std::size_t{1});
+            QCOMPARE(both.each()[1].chosenNodes(), std::size_t{0});
+            for (const Vec2 at : {Vec2{0, 0}, Vec2{1, 0}})
+                QCOMPARE(both.spotAt(at, 3).object, std::size_t{0}); // the chosen one
+        }
+    }
+
     // As in one object, even if the handle belongs to the one in front.
     void severalPutNodesBeforeHandles() {
         NodeEditors both;
