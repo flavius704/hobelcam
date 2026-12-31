@@ -412,7 +412,17 @@ private:
         const Vec2 start = after.startDirection();
         if (isExactlyAtMost(std::abs(turn(from, to)), std::abs(turn(end, start))))
             return false;
-        if (dot(end, start) > 0.0 && isNothing(std::abs(cross(end, start)), tol::kSmooth))
+        // Beside a line or an arc a handle that nobody can see proves nothing: it can point along
+        // the line and the curve go another way at once.
+        const auto isSeen = [this](const Segment& edge) {
+            const double handle = distance(edge.start(), edge.control1());
+            return edge.kind() != Segment::Kind::Cubic || isSomething(handle, m_tight) ||
+                   isExactlyLess(distance(edge.start(), edge.end()), kPlainlyLonger * handle);
+        };
+        const bool areCubics =
+            before.kind() == Segment::Kind::Cubic && after.kind() == Segment::Kind::Cubic;
+        if (dot(end, start) > 0.0 && isNothing(std::abs(cross(end, start)), tol::kSmooth) &&
+            (areCubics || (isSeen(before.reversed()) && isSeen(after))))
             return true;
         const auto isLong = [this](const Segment& cubic) {
             return cubic.kind() != Segment::Kind::Cubic ||
