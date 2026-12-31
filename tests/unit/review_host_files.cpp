@@ -1127,6 +1127,8 @@ private slots:
             QCOMPARE(codeOf(saveAs(*gui, str(name))), QString());
     }
 
+#endif
+#ifndef Q_OS_WIN
     // The folder of the project was removed or renamed.
     void ownFolderIsGone() {
         auto gui = edited();
@@ -1203,6 +1205,8 @@ private slots:
         QVERIFY(!codeOf(gui->command("project.close")).isEmpty());
     }
 
+#endif
+#ifdef Q_OS_LINUX
     // The same name in another folder, and a link beside it, are not the own path.
     void nearlyTheOwnPath() {
         if (!canMakeLinks())
