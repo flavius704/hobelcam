@@ -59,8 +59,37 @@ jobs:
         with:
           path: .ccache
           key: linux-${{ github.sha }}-${{ github.run_attempt }}
+      # Those with other last digits have a job of their own.
       - name: Test
-        run: ctest --preset dev -j 2 --no-tests=error
+        run: ctest --preset dev -j 2 --no-tests=error -LE last-digits
+
+  # What is worked out may not depend on the last digit of a number, as that differs from system to
+  # system: tests/support/last_digits.cpp. The window has no part in it.
+  digits:
+    name: Other last digits
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Qt and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qt6-base-dev ninja-build ccache ghostscript locales fonts-dejavu-core fonts-dejavu-extra fonts-noto-core
+      # What the Linux job made before is good here too.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: digits-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: linux-
+      - name: Build
+        run: |
+          cmake --preset dev -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DHOBEL_TEST_TIME=3 -DHOBEL_QT6=OFF
+          cmake --build --preset dev
+      - name: Test
+        run: ctest --preset dev -j 4 --no-tests=error -L last-digits
 
   # Drawing and the command line have to do without toolpaths, the MCP server and the window. The
   # Linux job runs all tests, this one those that notice what was left out.

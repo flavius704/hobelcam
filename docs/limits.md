@@ -68,3 +68,21 @@ tolerance a name, and the source rules
 that works on drawings also `<`, `<=`, `>` and `>=` beside a length or an angle. They know lengths
 and angles by their names (`length`, `distance`, `radius`, `width`, `height`, `angle` and the like),
 so a length under another name has to be noticed by a reader.
+
+The last digit of what `sin`, `atan2` or `hypot` give differs from system to system. No result may
+depend on it. So on Linux every test of a calculation also runs with a small library loaded before
+the system's (`tests/support/last_digits.cpp`), which moves the last digit of such results and
+changes how sums and products are rounded. A new test takes part by itself, unless it needs the
+window, the host or the protocol. To see one of these runs by hand:
+
+```
+HOBEL_LAST_DIGITS=2 LD_PRELOAD=build/dev/liblast_digits.so build/dev/tests/tst_chop
+```
+
+Other numbers than 1 to 3 give other last digits. `-DHOBEL_LAST_DIGITS="1;2;3;4;5"` in the first
+command of the build adds them to the tests.
+
+These runs only tell what a test comes near to. A new function with a limit needs a test exactly at
+that limit, at many places on the sheet and with a size like 0.1 or 6.35. One of 1.0 is no use:
+computers store it exactly, and the last digit never matters. The same goes for a choice between two
+equal things, such as the nearer of two places.
