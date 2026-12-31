@@ -25,6 +25,7 @@
 #include "support/peer.h"
 #include "support/process_control.h"
 #include "support/small_pdf.h"
+#include "support/waiting.h"
 #include "support/widget_test_main.h"
 #include "text/outline.h"
 
@@ -123,7 +124,7 @@ QString alikeInBothEngines(QString words) {
 }
 
 template <typename Condition> bool until(Condition condition) {
-    return QTest::qWaitFor(condition, kLong);
+    return hobel::test::waitUntil(condition, kLong);
 }
 
 QJsonObject rectangle(double x = 10) {
