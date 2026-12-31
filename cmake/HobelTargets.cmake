@@ -63,7 +63,13 @@ function(hobel_test name)
       endforeach()
     endif()
     set_tests_properties(${tests} PROPERTIES
-      ENVIRONMENT "LC_ALL=${locale};HOBEL_TEST_LOCALE=${locale}" TIMEOUT ${limit})
+      ENVIRONMENT "LC_ALL=${locale};HOBEL_TEST_LOCALE=${locale};HOBEL_TEST_FOLDERS=1"
+      TIMEOUT ${limit})
+    if(APPLE)
+      # The folder of macOS is reached through a link and so long that sockets do not fit into it.
+      # The tests that are about links and long names make their own.
+      set_property(TEST ${tests} APPEND PROPERTY ENVIRONMENT "TMPDIR=/private/tmp")
+    endif()
     if(HOBEL_SANITIZE)
       set_property(TEST ${tests} APPEND PROPERTY ENVIRONMENT
         "LSAN_OPTIONS=suppressions=${PROJECT_SOURCE_DIR}/tests/known_leaks.txt:print_suppressions=0"
