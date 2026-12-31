@@ -510,6 +510,18 @@ private slots:
 
     // ---- The review
 
+    // The lengths of the two sides can differ in the last digit, as they do on macOS after some
+    // turns.
+    void nearlyTheSameScale() {
+        Desk desk(kEllipse, str(R"(transform.scale {"x":1,"y":1.0000000000000004})"));
+        const auto shape = *desk.numbers();
+        QString why;
+        const auto call = shape.call(typed(shape, "width 33.3 height 33.3"), {}, why);
+        QVERIFY2(call, qPrintable(why));
+        QCOMPARE(call->args.value(str("rx")), call->args.value(str("ry")));
+        desk.change(*call);
+        QCOMPARE(shown(*desk.numbers()), str("diameter 33.3"));
+    }
     // Typed to equal sides it is a circle, whatever was done to it before.
     void equalSidesAreACircle() {
         int others = 0;
