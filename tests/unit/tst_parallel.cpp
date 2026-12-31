@@ -121,12 +121,18 @@ Contour randomLine(std::mt19937& random) {
     const int count = 1 + int(between(0.0, 7.0));
     for (int i = 0; i < count; ++i) {
         const double kind = between(0.0, 3.0);
-        if (kind < 1.0)
+        // One after the other: as arguments each compiler would take them in its own order.
+        if (kind < 1.0) {
             builder.lineTo(point());
-        else if (kind < 2.0)
-            builder.arcTo(point(), between(-1.5, 1.5));
-        else
-            builder.cubicTo(point(), point(), point());
+        } else if (kind < 2.0) {
+            const double bulge = between(-1.5, 1.5);
+            builder.arcTo(point(), bulge);
+        } else {
+            const Vec2 to = point();
+            const Vec2 arriving = point();
+            const Vec2 leaving = point();
+            builder.cubicTo(leaving, arriving, to);
+        }
     }
     return *builder.open();
 }
@@ -587,10 +593,15 @@ private slots:
             const auto at = [&](double far, double turned) {
                 return node + rotated(Vec2{far, 0}, way + turned);
             };
-            const Vec2 from = rounded(at(between(20, 60), between(0.2, 1.0)));
-            const Vec2 leaving = rounded(at(between(15, 40), between(0.1, 0.8)));
-            const Vec2 to = rounded(at(between(20, 60), between(-1.0, 1.0)));
-            const Vec2 arriving = rounded(at(between(15, 40), between(-0.8, 0.8)));
+            // One number after the other, in the same order with every compiler.
+            const auto within = [&](double near, double far, double low, double high) {
+                const double turned = between(low, high);
+                return rounded(at(between(near, far), turned));
+            };
+            const Vec2 from = within(20, 60, 0.2, 1.0);
+            const Vec2 leaving = within(15, 40, 0.1, 0.8);
+            const Vec2 to = within(20, 60, -1.0, 1.0);
+            const Vec2 arriving = within(15, 40, -0.8, 0.8);
             const Vec2 before = at(between(4, 25), 0);
             const Vec2 after = at(between(4, 25), 0);
             const auto line = [&](Vec2 a, Vec2 b) {
