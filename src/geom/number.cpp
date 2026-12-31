@@ -57,7 +57,7 @@ std::optional<double> readNumber(std::string_view text) {
     const double value = ::strtod_l(ended.c_str(), nullptr, nullptr);
     // from_chars refuses what is too small for a double, but not a zero that is written as one.
     const std::string_view digits = text.substr(0, text.find_first_of("eE"));
-    if (value == 0.0 && digits.find_first_of("123456789") != std::string_view::npos)
+    if (isExactly(value, 0.0) && digits.find_first_of("123456789") != std::string_view::npos)
         return std::nullopt;
     return value;
 }
