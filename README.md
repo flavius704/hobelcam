@@ -37,7 +37,8 @@ but one passed, and that one failed because of a mistake in the test. What is mi
   GitHub, open a run of [Build](https://github.com/flavius704/hobelcam/actions) and take `HobelCAM-windows` at the
   bottom. It is kept for five days.
 
-**macOS:** it does not compile there yet. That is being worked on.
+**macOS:** it compiles there now, and most of the tests pass. The rest is being worked on, and nobody
+has used the program on a Mac yet.
 
 ## Building
 
