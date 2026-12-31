@@ -95,6 +95,7 @@ tests are always built too, which takes most of the time.
 
 - [Command line](docs/command-line.md)
 - [All commands](docs/commands.md)
+- [What limits such as "at most" and "less than" include](docs/limits.md)
 - [MCP server for agents](docs/mcp.md)
 - [The .hbl file format](docs/hbl-format.md)
 - [Protocol between the programs](docs/protocol.md)

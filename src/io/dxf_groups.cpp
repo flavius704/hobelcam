@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/dxf_groups.h"
 
+#include "geom/compare.h"
 #include "geom/number.h"
 
 #include <cmath>
@@ -99,8 +100,8 @@ std::optional<double> dxfNumber(QByteArrayView value) {
 
 std::optional<int> dxfInteger(QByteArrayView value) {
     const std::optional<double> number = dxfNumber(value);
-    if (!number || *number != std::floor(*number) || *number < std::numeric_limits<int>::min() ||
-        *number > std::numeric_limits<int>::max())
+    if (!number || !geom::isExactly(*number, std::floor(*number)) ||
+        *number < std::numeric_limits<int>::min() || *number > std::numeric_limits<int>::max())
         return std::nullopt;
     return static_cast<int>(*number);
 }

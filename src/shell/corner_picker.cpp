@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/corner_picker.h"
 
+#include "geom/compare.h"
 #include "geom/intersect.h"
 #include "geom/path.h"
 #include "geom/tolerance.h"
@@ -72,8 +73,7 @@ std::optional<Contour> cutOf(const Contour& before, std::size_t vertex, const Co
     const Segment& out = old[vertex];
     const Segment& in = old[vertex == 0 ? old.size() - 1 : vertex - 1];
     const auto isOn = [](const Segment& edge, Vec2 p) {
-        return geom::distance(edge.pointAt(geom::nearestParameter(edge, p)), p) <=
-               geom::tol::kSamePoint;
+        return geom::isSame(edge.pointAt(geom::nearestParameter(edge, p)), p);
     };
     // The others are the same as before, so they need no closer look.
     const auto ends = [](const Segment& s) {
@@ -156,7 +156,8 @@ CornerPicker::Side CornerPicker::sideOf(const SheetIndex::Outline& outline, Vec2
     const Contour& contour = *outline;
     const std::size_t n = contour.segments().size();
     const auto isCorner = [&](std::size_t vertex) {
-        return std::abs(geom::turnAt(contour, vertex)) >= kSideTurn;
+        return geom::isAtLeast(std::abs(geom::turnAt(contour, vertex)), kSideTurn,
+                               geom::tol::kSameAngle);
     };
     const geom::ContourPlace place = geom::nearestPlace(contour, point);
     const std::size_t nearest = place.segment;
@@ -183,14 +184,14 @@ CornerPicker::Side CornerPicker::sideOf(const SheetIndex::Outline& outline, Vec2
         ends.push_back(length += segments[(side.first + i) % n].length());
     std::size_t half = 1;
     while (half + 1 < n &&
-           std::abs(ends[half] - length / 2) < std::abs(ends[half - 1] - length / 2))
+           geom::isLess(std::abs(ends[half] - length / 2), std::abs(ends[half - 1] - length / 2)))
         ++half;
     const std::size_t at = (nearest + n - side.first) % n;
-    if (std::min(ends[half - 1], length - ends[half - 1]) < length / 4) {
+    if (geom::isLess(std::min(ends[half - 1], length - ends[half - 1]), length / 4)) {
         // No two segments meet anywhere near the middle, so one is longer than all the others
         // together. Shared out whole, it would be nearly everything there is to click.
         std::size_t longest = 0;
-        while (ends[longest] < length / 2)
+        while (geom::isLess(ends[longest], length / 2))
             ++longest;
         const bool isSecond = at > longest || (at == longest && place.t >= 0.5);
         if (isSecond)
@@ -209,7 +210,7 @@ std::optional<CornerPicker::Side> CornerPicker::sideAt(const SheetIndex& index, 
 
 CornerPicker::Side CornerPicker::sharedBy(const First& first, const Side& second) {
     const Vec2 at = nearestOn(first.side.outline, first.point);
-    return geom::distance(nearestOn(second.outline, at), at) <= geom::tol::kJoinGap
+    return geom::isSame(nearestOn(second.outline, at), at, geom::tol::kJoinGap)
                ? sideOf(second.outline, at)
                : first.side;
 }
@@ -219,7 +220,7 @@ CornerPicker::inCommon(const SheetIndex& index, const First& first, Side& second
     const Vec2 at = nearestOn(first.side.outline, first.point);
     const Vec2 here = nearestOn(second.outline, point);
     for (const SheetIndex::Outline& outline : index.outlinesAt(here, geom::tol::kJoinGap)) {
-        if (geom::distance(nearestOn(outline, at), at) > geom::tol::kJoinGap)
+        if (!geom::isSame(nearestOn(outline, at), at, geom::tol::kJoinGap))
             continue;
         const Side own = sideOf(outline, here);
         if (const auto corner = between(sideOf(outline, at), own, point)) {
@@ -248,12 +249,12 @@ std::optional<CornerPicker::Corner> CornerPicker::between(const Side& first, con
         // An open contour does not go on at its end. Two sides can also meet where there is no
         // corner, see sideOf().
         if (end % n != start || (!contour.closed() && (start == 0 || end >= n)) ||
-            std::abs(geom::turnAt(contour, start)) < kSideTurn)
+            geom::isLess(std::abs(geom::turnAt(contour, start)), kSideTurn, geom::tol::kSameAngle))
             return;
         const Vec2 at = segments[start].start();
         // Two sides alone have two corners in common.
-        if (found &&
-            geom::distance(at, point) >= geom::distance(segments[found->vertex].start(), point))
+        if (found && geom::isAtLeast(geom::distance(at, point),
+                                     geom::distance(segments[found->vertex].start(), point)))
             return;
         found = Corner{first.outline, start, segments[ofFirst].pointAt(middle)};
     };
@@ -287,7 +288,7 @@ CornerPicker::Look CornerPicker::lookAt(const Corner& corner, const PathTool& to
             look.kind = Kind::Open;
             return look;
         }
-        if (contour.signedArea() == 0.0) {
+        if (geom::isExactly(contour.signedArea(), 0.0)) {
             look.kind = Kind::Crossed;
             return look;
         }
@@ -338,8 +339,8 @@ CornerPicker::Look CornerPicker::at(const SheetIndex& index, Vec2 point, double 
     if (const auto& own = m_first->side.outline; side->outline != own) {
         const geom::ContourPlace place = geom::nearestPlace(*own, point);
         const Side ofOwn = sideOf(own, point);
-        const bool isNear =
-            geom::distance((*own).segments()[place.segment].pointAt(place.t), point) <= reach;
+        const bool isNear = geom::isExactlyAtMost(
+            geom::distance((*own).segments()[place.segment].pointAt(place.t), point), reach);
         if (isNear && (corner = between(m_first->side, ofOwn, point)))
             side = ofOwn;
         else

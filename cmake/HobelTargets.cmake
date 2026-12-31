@@ -9,6 +9,12 @@ target_compile_options(hobel_flags INTERFACE
   # Fused multiply-add would give other last digits on ARM than on x86.
   -ffp-contract=off)
 target_compile_definitions(hobel_flags INTERFACE QT_NO_CAST_FROM_ASCII QT_NO_CAST_TO_ASCII)
+# The program itself may not ask whether two decimal numbers are equal with == or !=, because two
+# ways to work out the same length differ in the last digit. src/geom/compare.h is there for that.
+# Tests may: they often ask for exactly the number that was put in.
+add_library(hobel_program_flags INTERFACE)
+target_link_libraries(hobel_program_flags INTERFACE hobel_flags)
+target_compile_options(hobel_program_flags INTERFACE -Wfloat-equal)
 if(HOBEL_SANITIZE)
   target_compile_options(hobel_flags INTERFACE
     -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
@@ -25,7 +31,7 @@ function(hobel_module name)
   endif()
   add_library(hobel_${name} STATIC ${arg_SOURCES})
   target_include_directories(hobel_${name} PUBLIC "${PROJECT_SOURCE_DIR}/src")
-  target_link_libraries(hobel_${name} PUBLIC ${arg_DEPENDS} PRIVATE hobel_flags)
+  target_link_libraries(hobel_${name} PUBLIC ${arg_DEPENDS} PRIVATE hobel_program_flags)
 endfunction()
 
 # hobel_test(<name> SOURCES <files> [DEPENDS <targets>] [CASES <functions>] [PARTS <n>])

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/frame_maker.h"
 
+#include "geom/compare.h"
+
 #include <QPainter>
 
 #include <algorithm>
@@ -16,7 +18,7 @@ constexpr double kAround = 4.0;
 
 bool looksSame(Frame::Kind kind, const Scene& a, const Scene& b) {
     return a.view == b.view && a.sheet == b.sheet && a.camera == b.camera && a.area == b.area &&
-           a.pixelRatio == b.pixelRatio && a.colours == b.colours &&
+           geom::isExactly(a.pixelRatio, b.pixelRatio) && a.colours == b.colours &&
            (kind == Frame::Kind::Objects || (a.selection == b.selection && a.moved == b.moved));
 }
 

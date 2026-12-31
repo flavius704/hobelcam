@@ -35,6 +35,8 @@ public:
 
     // Arcs only.
     double bulge() const;
+    // More than half a circle, by more than rounding: tan(pi / 4) is 1 only but for the last digit.
+    bool isMoreThanHalf() const;
     double sweep() const; // Radians, positive for counter-clockwise.
     double radius() const;
     Vec2 centre() const;

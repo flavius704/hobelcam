@@ -163,6 +163,16 @@ private slots:
                  QStringLiteral("open 7.000,0.000 arc -7.000,0.000"));
         QCOMPARE(text(parallel(half, 3.0, kRight)),
                  QStringLiteral("open 13.000,0.000 arc -13.000,0.000"));
+        // The last digit of the bulge does not make two arcs of it, more than rounding does.
+        const auto rightOf = [](double bulge) {
+            return parallel(*ContourBuilder({10, 0}).arcTo({-10, 0}, bulge).open(), 3.0, kRight)
+                ->at(0)
+                .segments()
+                .size();
+        };
+        QCOMPARE(rightOf(std::nextafter(1.0, 0.0)), 1u);
+        QCOMPARE(rightOf(std::nextafter(1.0, 2.0)), 1u);
+        QCOMPARE(rightOf(1.001), 2u);
         // Beyond the centre all of it is nearer to another place of the arc.
         QCOMPARE(text(parallel(half, 12.0, kLeft)), QString());
     }

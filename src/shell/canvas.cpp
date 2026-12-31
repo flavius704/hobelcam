@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/canvas.h"
 
+#include "geom/compare.h"
 #include "shell/snap_mark.h"
 
 #include <QGuiApplication>
@@ -348,9 +349,9 @@ void Canvas::paintDrawing(QPainter& painter) const {
         QRectF box(m_drawAt + kLabelFrom, metrics.size(Qt::TextSingleLine, size));
         box.adjust(-kLabelMargin, -kLabelMargin, kLabelMargin, kLabelMargin);
         // On the other side of the pointer where there is no room.
-        if (box.right() > width())
+        if (geom::isExactlyLess(width(), box.right()))
             box.moveRight(m_drawAt.x() - kLabelFrom.x());
-        if (box.bottom() > height())
+        if (geom::isExactlyLess(height(), box.bottom()))
             box.moveBottom(m_drawAt.y() - kLabelFrom.y());
         painter.setPen(QPen(palette().color(QPalette::ToolTipText), 1.0));
         painter.setBrush(palette().color(QPalette::ToolTipBase));
@@ -364,8 +365,8 @@ void Canvas::paintFrame(QPainter& painter, const Frame& frame, const geom::Trans
                         const geom::Transform& travelled) const {
     const Scene& then = frame.scene;
     // Turned or sized since, it is only good until there is a sharp one.
-    if (before.a != travelled.a || before.b != travelled.b || before.c != travelled.c ||
-        before.d != travelled.d) {
+    if (!geom::isExactly(before.a, travelled.a) || !geom::isExactly(before.b, travelled.b) ||
+        !geom::isExactly(before.c, travelled.c) || !geom::isExactly(before.d, travelled.d)) {
         const auto back = before.inverse();
         if (!back)
             return;
@@ -383,7 +384,7 @@ void Canvas::paintFrame(QPainter& painter, const Frame& frame, const geom::Trans
         return m_scene.camera.toCanvas(then.camera.toSheet(p) + travel);
     };
     const QRectF place(now(frame.area.topLeft()), now(frame.area.bottomRight()));
-    if (then.camera.scale() == m_scene.camera.scale())
+    if (geom::isExactly(then.camera.scale(), m_scene.camera.scale()))
         // On a pixel of the screen, or everything becomes blurred while it moves.
         painter.drawImage(QPointF(std::round(place.x() * then.pixelRatio) / then.pixelRatio,
                                   std::round(place.y() * then.pixelRatio) / then.pixelRatio),
@@ -793,7 +794,7 @@ void Canvas::drag(const QMouseEvent& event) {
     }
     if (m_gesture == Gesture::Press) {
         const QPointF way = event.position() - m_press.at;
-        if (std::hypot(way.x(), way.y()) < kDragFrom)
+        if (geom::isExactlyLess(std::hypot(way.x(), way.y()), kDragFrom))
             return;
         const auto shown = m_press.handle ? handles() : std::nullopt;
         if (m_press.handle && !shown)
@@ -1104,7 +1105,8 @@ Drawing::Pointer Canvas::pointAt(QPointF at, bool isOther) {
     }
     std::optional<Snap> snap;
     // The first point first, as closing it takes the very same place.
-    if (const auto first = m_drawing->closesAt(); first && geom::distance(*first, point) <= reach())
+    if (const auto first = m_drawing->closesAt();
+        first && geom::isExactlyAtMost(geom::distance(*first, point), reach()))
         snap = Snap{Snap::Kind::End, *first};
     else
         snap = snapFor(point, isOther);
@@ -1166,7 +1168,7 @@ void Canvas::drawTo(QPointF to, bool isOther) {
     const Drawing::Pointer pointer = pointAt(to, isOther);
     if (m_drawnFrom) {
         const QPointF way = to - *m_drawnFrom;
-        m_isPulled = m_isPulled || std::hypot(way.x(), way.y()) >= kDragFrom;
+        m_isPulled = m_isPulled || geom::isExactlyAtMost(kDragFrom, std::hypot(way.x(), way.y()));
     }
     if (!m_drawing->followsPointer())
         return;

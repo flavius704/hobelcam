@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/dxf_shapes.h"
 
+#include "geom/compare.h"
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
 #include "io/import_builder.h"
@@ -84,7 +85,8 @@ public:
             return {};
         const Vec3 normal{number(210), number(220, 0.0), number(230, 0.0)};
         // LibreDWG writes this for drawings from before 1994, which have no such direction.
-        if (sound && normal.x == 0.0 && normal.y == 0.0 && normal.z == 0.0)
+        if (sound && geom::isExactly(normal.x, 0.0) && geom::isExactly(normal.y, 0.0) &&
+            geom::isExactly(normal.z, 0.0))
             return {};
         const auto result = planeFacing(normal);
         sound = sound && result;
@@ -104,15 +106,16 @@ double sweepBetween(double start, double end) {
         sweep += 360.0;
     // An end a little more than one turn on is a rounded whole turn, and not a tiny arc.
     const double nearly = tol::kFullTurn * 180.0 / std::numbers::pi;
-    return end - start > 360.0 && sweep < nearly ? 360.0 : sweep;
+    return end - start > 360.0 && geom::isExactlyLess(sweep, nearly) ? 360.0 : sweep;
 }
 
 // Whether an arc is the whole circle but for rounding. A short piece of a great circle is not.
 bool isWhole(double sweep, double radius) {
     const double turned = sweep * std::numbers::pi / 180.0;
     const double missing = (360.0 - sweep) * std::numbers::pi / 180.0;
-    return (missing < tol::kFullTurn && missing * radius <= tol::kJoinGap) ||
-           (turned < tol::kFullTurn && turned * radius < tol::kSamePoint);
+    return (geom::isNothing(missing, tol::kFullTurn) &&
+            geom::isNothing(missing * radius, tol::kJoinGap)) ||
+           (geom::isNothing(turned, tol::kFullTurn) && geom::isNothing(turned * radius));
 }
 
 DxfShape line(Fields& fields) {
@@ -148,7 +151,7 @@ DxfShape lightPolyline(Fields& fields, const DxfRecord& record, bool& width) {
     const double height = fields.number(38, 0.0);
     outline.plane = fields.plane();
     outline.plane.o = outline.plane.z * height;
-    width = fields.number(43, 0.0) != 0.0;
+    width = !geom::isExactly(fields.number(43, 0.0), 0.0);
     bool hasY = true;
     for (const DxfGroup& group : record.groups) {
         if (group.code != 10 && group.code != 20 && group.code != 40 && group.code != 41 &&
@@ -173,7 +176,7 @@ DxfShape lightPolyline(Fields& fields, const DxfRecord& record, bool& width) {
             outline.vertices.back().bulge = *value;
             break;
         default:
-            width = width || *value != 0.0;
+            width = width || !geom::isExactly(*value, 0.0);
         }
     }
     fields.sound = fields.sound && hasY && !outline.vertices.empty();
@@ -195,14 +198,16 @@ std::optional<DxfShape> polyline(Fields& fields, const std::vector<DxfRecord>& v
     outline.plane = fields.plane();
     outline.plane.o = outline.plane.z * fields.number(30, 0.0);
     // Both widths hold for the vertices that give none.
-    width = fields.number(40, 0.0) != 0.0 || fields.number(41, 0.0) != 0.0;
+    width = !geom::isExactly(fields.number(40, 0.0), 0.0) ||
+            !geom::isExactly(fields.number(41, 0.0), 0.0);
     for (const DxfRecord& record : vertices) {
         Fields vertex(record);
         if ((vertex.integer(70, 0) & kSplineFrame) != 0)
             continue;
         const Vec3 at = vertex.point(10);
         const double bulge = vertex.number(42, 0.0);
-        width = width || vertex.number(40, 0.0) != 0.0 || vertex.number(41, 0.0) != 0.0;
+        width = width || !geom::isExactly(vertex.number(40, 0.0), 0.0) ||
+                !geom::isExactly(vertex.number(41, 0.0), 0.0);
         fields.sound = fields.sound && vertex.sound;
         if ((flags & kInSpace) != 0)
             inSpace.points.push_back(at);
@@ -222,7 +227,7 @@ std::optional<DxfShape> polyline(Fields& fields, const std::vector<DxfRecord>& v
 // distances between them. The files it writes itself show this, as they have both.
 void goThrough(DxfSpline& spline, std::vector<Vec3> points, const Vec3& first, const Vec3& last) {
     const auto twice = [](const Vec3& a, const Vec3& b) {
-        return a.x == b.x && a.y == b.y && a.z == b.z;
+        return geom::isExactly(a.x, b.x) && geom::isExactly(a.y, b.y) && geom::isExactly(a.z, b.z);
     };
     points.erase(std::unique(points.begin(), points.end(), twice), points.end());
     if (spline.closed && points.size() > 1 && twice(points.back(), points.front()))
@@ -361,8 +366,8 @@ public:
         m_high = std::max(m_high, z);
     }
     void tell(DxfDrawn& result) const {
-        result.tilted = m_high - m_low > tol::kSamePoint;
-        result.raised = !result.tilted && (std::abs(m_low) > tol::kSamePoint);
+        result.tilted = geom::isSomething(m_high - m_low);
+        result.raised = !result.tilted && geom::isSomething(std::abs(m_low));
     }
 
 private:
@@ -412,7 +417,7 @@ void draw(const DxfOutline& shape, const Placement& place, DxfDrawn& result) {
     const auto& first = shape.vertices.front();
     const auto& last = shape.vertices.back();
     // Many programs repeat the first vertex at the end of a closed one.
-    if (shape.closed && (first.x != last.x || first.y != last.y))
+    if (shape.closed && (!geom::isExactly(first.x, last.x) || !geom::isExactly(first.y, last.y)))
         add(last, first);
     connect(segments, shape.closed, result);
 }
@@ -466,8 +471,8 @@ void draw(const DxfSpline& shape, const Placement& place, std::size_t mostSegmen
     }
     // The file says that it is closed, so its ends may differ by what rounding in a file with
     // few digits leaves. Ends further apart have a gap in the drawing too.
-    const bool closed = shape.closed && geom::distance(segments->front().start(),
-                                                       segments->back().end()) <= tol::kJoinGap;
+    const bool closed = shape.closed && geom::isSame(segments->front().start(),
+                                                     segments->back().end(), tol::kJoinGap);
     connect(*segments, closed, result);
 }
 
@@ -513,7 +518,8 @@ DxfObject dxfObject(const DxfRecord& record, const std::vector<DxfRecord>& verti
     object.colour = dxfColour(record);
     object.hidden = dxfInteger(fields.text(60).value_or("0")).value_or(0) == 1;
     object.paper = dxfInteger(fields.text(67).value_or("0")).value_or(0) == 1;
-    object.thickness = dxfNumber(fields.text(39).value_or("0")).value_or(0.0) != 0.0;
+    object.thickness =
+        !geom::isExactly(dxfNumber(fields.text(39).value_or("0")).value_or(0.0), 0.0);
     object.weight = static_cast<qint64>(record.groups.size() + vertices.size() + 1);
 
     if (record.kind == "LINE") {

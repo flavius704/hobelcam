@@ -755,6 +755,26 @@ private slots:
     }
 
     // The nesting is read from every contour chosen, whatever objects they are in.
+    // 0.1 + 0.2 is not the same number as 0.3 to the last digit, and has to do the same.
+    void numbersAtTheirLimits() {
+        Drawing d;
+        d.rectangle(0, 0, 40, 0.6);
+        ACCEPTED(d.run("shape.rectangle", {{str("object"), str("v1")}, {str("radius"), 0.1 + 0.2}}));
+        QCOMPARE(d.run("shape.rectangle", {{str("object"), str("v1")}, {str("radius"), 0.301}}),
+                 str("out_of_range@radius"));
+
+        const auto star = [&](double outer, double inner) {
+            return d.run("draw.star", {{str("on"), str("l1")},
+                                       {str("centre"), QJsonArray{100, 0}},
+                                       {str("outer"), outer},
+                                       {str("inner"), inner},
+                                       {str("tips"), 5}});
+        };
+        QCOMPARE(star(0.1 + 0.2, 0.3), str("out_of_range@inner"));
+        QCOMPARE(star(0.3, 0.1 + 0.2), str("out_of_range@inner"));
+        ACCEPTED(star(0.3, 0.299));
+    }
+
     void nestingWithinOneObject() {
         Drawing d;
         d.rectangle(0, 0, 100, 100);

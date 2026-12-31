@@ -590,10 +590,13 @@ private slots:
     void oneCurveWhereOneStops() {
         // The last piece has its handle at its start, so there the speeds say nothing.
         std::vector<Segment> pieces;
-        const auto on = [](int i) { return rotated({10, 0}, i * pi / 20.0); };
-        for (int i = 0; i < 9; ++i)
-            pieces.push_back(Segment::line(on(i), on(i + 1)));
-        pieces.push_back(Segment::cubic(on(9), on(9), on(10), on(10)));
+        // Each place is worked out once: the compiler and the library can differ in the last digit.
+        std::vector<Vec2> on;
+        for (int i = 0; i <= 10; ++i)
+            on.push_back(rotated({10, 0}, i * pi / 20.0));
+        for (std::size_t i = 0; i < 9; ++i)
+            pieces.push_back(Segment::line(on[i], on[i + 1]));
+        pieces.push_back(Segment::cubic(on[9], on[9], on[10], on[10]));
         const Contour contour = *Contour::fromSegments(pieces, false);
         const Contour one = *removeNodes(contour, only(contour, {1, 2, 3, 4, 5, 6, 7, 8, 9}));
         QCOMPARE(one.segments().size(), 1u);

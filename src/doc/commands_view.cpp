@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/commands_common.h"
 #include "doc/selector.h"
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 
 #include <algorithm>
@@ -62,8 +63,8 @@ Result<geom::Bounds> givenArea(const Arguments& arguments) {
                            {}, name);
     }
     // 10.01 - 10 is a little less than 0.01.
-    const double least = geom::tol::kJoinGap - geom::tol::kSamePoint;
-    if (max.x - min.x < least || max.y - min.y < least)
+    if (geom::isLess(max.x - min.x, geom::tol::kJoinGap) ||
+        geom::isLess(max.y - min.y, geom::tol::kJoinGap))
         return refusal("out_of_range",
                        QStringLiteral("The part has to be at least %1 mm wide and high.")
                            .arg(geom::tol::kJoinGap),

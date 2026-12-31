@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/pdf_read.h"
 
+#include "geom/compare.h"
 #include "io/layer_sorter.h"
 #include "io/pdf_content.h"
 #include "io/pdf_file.h"
@@ -224,9 +225,10 @@ Imported readPage(pdf::File& file, const PdfOptions& options, bool byColour, Fou
     if (!sheet.isSizeKnown)
         builder.note("no_page_size");
     if (options.millimetresPerUnit) {
-        if (*options.millimetresPerUnit != own)
-            builder.note("other_units", unit == 1.0 ? QStringLiteral("points (1/72 in)")
-                                                    : roundedText(own) + QStringLiteral(" mm"));
+        if (!geom::isExactly(*options.millimetresPerUnit, own))
+            builder.note("other_units", geom::isExactly(unit, 1.0)
+                                            ? QStringLiteral("points (1/72 in)")
+                                            : roundedText(own) + QStringLiteral(" mm"));
     } else if (const char* const paper =
                    sheet.isSizeKnown && !options.origin ? paperOf(sheet.box) : nullptr) {
         builder.note("paper_size", QString::fromLatin1(paper));

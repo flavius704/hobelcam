@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/intersect.h"
 
+#include "geom/compare.h"
 #include "geom/overlap.h"
 #include "geom/polynomial.h"
 #include "geom/tolerance.h"
@@ -38,7 +39,7 @@ double nearestOnArc(const Segment& arc, Vec2 p) {
     const double t = 0.5 + angle / std::abs(arc.sweep());
     if (t >= 0.0 && t <= 1.0)
         return t;
-    return distance(p, arc.start()) <= distance(p, arc.end()) ? 0.0 : 1.0;
+    return isExactlyAtMost(distance(p, arc.start()), distance(p, arc.end())) ? 0.0 : 1.0;
 }
 
 // Part of a segment inside the four corners `hull`. The first and last are its ends,
@@ -151,9 +152,9 @@ int signChanges(const std::array<double, 6>& values) {
     int count = 0;
     double last = 0.0;
     for (double value : values) {
-        if (value == 0.0)
+        if (isExactly(value, 0.0))
             continue;
-        count += last != 0.0 && (value > 0.0) != (last > 0.0);
+        count += !isExactly(last, 0.0) && (value > 0.0) != (last > 0.0);
         last = value;
     }
     return count;
@@ -186,7 +187,7 @@ std::vector<double> distanceTurns(const Segment& cubic, Vec2 p) {
             kUnits * std::numeric_limits<double>::epsilon() * largest * farthest;
         const std::array<double, 6> values = squareness(hull, p);
         const bool noise = std::all_of(values.begin(), values.end(),
-                                       [&](double v) { return std::abs(v) <= error; });
+                                       [&](double v) { return isNothing(std::abs(v), error); });
         return Range{from, to, values, noise, depth};
     };
     const auto squareAt = [&](double t) {
@@ -207,7 +208,8 @@ std::vector<double> distanceTurns(const Segment& cubic, Vec2 p) {
             double low = r.from, high = r.to;
             const double atLow = squareAt(low);
             const double atHigh = squareAt(high);
-            if (atLow != 0.0 && atHigh != 0.0 && (atLow > 0.0) != (atHigh > 0.0)) {
+            if (!isExactly(atLow, 0.0) && !isExactly(atHigh, 0.0) &&
+                (atLow > 0.0) != (atHigh > 0.0)) {
                 for (;;) {
                     const double mid = 0.5 * (low + high);
                     if (mid <= low || mid >= high)
@@ -240,7 +242,7 @@ double nearestOnCubic(const Segment& cubic, Vec2 p) {
     double bestDistance = std::numeric_limits<double>::infinity();
     for (double t : distanceTurns(cubic, p)) {
         const double here = distance(p, cubic.pointAt(t));
-        if (here < bestDistance) {
+        if (isExactlyLess(here, bestDistance)) {
             bestDistance = here;
             best = t;
         }
@@ -279,7 +281,7 @@ double nearestFrom(const Segment& s, Vec2 p, double hint) {
     const std::size_t back = walk(left, -1);
     const std::size_t on = walk(right, 1);
     const double rise = gaps[right] - gaps[left];
-    if (std::abs(rise) <= rounding)
+    if (isNothing(std::abs(rise), rounding))
         return turns[gaps[back] < gaps[on] ? back : on];
     return turns[rise > 0.0 ? back : on];
 }
@@ -290,7 +292,7 @@ std::vector<double> passesNear(const Segment& s, Vec2 p) {
     std::vector<double> found;
     if (s.kind() != Segment::Kind::Cubic) {
         const double t = nearestParameter(s, p);
-        if (distance(p, s.pointAt(t)) <= tol::kSamePoint)
+        if (isSame(p, s.pointAt(t)))
             found.push_back(t);
         return found;
     }
@@ -299,7 +301,7 @@ std::vector<double> passesNear(const Segment& s, Vec2 p) {
     for (double t : turns)
         gaps.push_back(distance(p, s.pointAt(t)));
     for (std::size_t k = 0; k < turns.size(); ++k) {
-        if (gaps[k] <= tol::kSamePoint && (k == 0 || gaps[k] <= gaps[k - 1]) &&
+        if (isNothing(gaps[k]) && (k == 0 || gaps[k] <= gaps[k - 1]) &&
             (k + 1 == turns.size() || gaps[k] <= gaps[k + 1]))
             found.push_back(turns[k]);
     }
@@ -341,7 +343,7 @@ bool apart(const Piece& a, const Piece& b) {
             lowB = std::min(lowB, pb);
             highB = std::max(highB, pb);
         }
-        if (std::max(lowB - highA, lowA - highB) > tol::kSamePoint * length(axis))
+        if (isSomething(std::max(lowB - highA, lowA - highB), tol::kSamePoint * length(axis)))
             return true;
     }
     return false;
@@ -357,10 +359,10 @@ bool crossAtMostOnce(const Piece& a, const Piece& b) {
         const Vec2 sideA = a.hull[i + 1] - a.hull[i];
         for (std::size_t j = 0; j < 3; ++j) {
             const Vec2 sideB = b.hull[j + 1] - b.hull[j];
-            if (sideA == Vec2{} || sideB == Vec2{})
+            if (isExactly(sideA, {}) || isExactly(sideB, {}))
                 continue;
             const double turn = cross(sideA, sideB);
-            if (turn == 0.0 || (turn > 0.0) != left)
+            if (isExactly(turn, 0.0) || (turn > 0.0) != left)
                 return false;
         }
     }
@@ -370,7 +372,7 @@ bool crossAtMostOnce(const Piece& a, const Piece& b) {
 // Where the straight lines through both chords cross, as shares of the chords.
 std::optional<Vec2> chordsCross(const Piece& a, const Piece& b) {
     const double turn = cross(a.chord(), b.chord());
-    if (turn == 0.0)
+    if (isExactly(turn, 0.0))
         return std::nullopt;
     const Vec2 between = b.hull[0] - a.hull[0];
     return Vec2{cross(between, b.chord()) / turn, cross(between, a.chord()) / turn};
@@ -406,7 +408,7 @@ struct Carrier {
 
     // sin(k s) / k, which is s on a line.
     double sine(double s) const {
-        return curvature == 0.0 ? s : std::sin(curvature * s) / curvature;
+        return isExactly(curvature, 0.0) ? s : std::sin(curvature * s) / curvature;
     }
 
     // These take a point as its offset d from the middle, which keeps the digits that
@@ -419,7 +421,7 @@ struct Carrier {
     // Arc length from the middle to the point of the line or the whole circle
     // nearest to d, between -pi / k and pi / k on a circle.
     double arcLengthOf(Vec2 d) const {
-        if (curvature == 0.0)
+        if (isExactly(curvature, 0.0))
             return dot(d, along);
         return std::atan2(curvature * dot(d, along), 1.0 - curvature * dot(d, left)) / curvature;
     }
@@ -437,7 +439,7 @@ public:
         // A line or arc lies on one line or circle, and their distance is known in
         // closed form. Dividing cannot settle where they stay close for long.
         const auto carried = [](const Segment& s) {
-            return s.kind() != Segment::Kind::Cubic && s.start() != s.end();
+            return s.kind() != Segment::Kind::Cubic && !isExactly(s.start(), s.end());
         };
         if (carried(m_a) && carried(m_b)) {
             meetCarriers();
@@ -450,7 +452,7 @@ public:
         }
         std::erase_if(m_found, [this](const Meeting& m) { return insideShared(m); });
         std::sort(m_found.begin(), m_found.end(), [](const Meeting& x, const Meeting& y) {
-            return x.ta != y.ta ? x.ta < y.ta : x.tb < y.tb;
+            return !isExactly(x.ta, y.ta) ? x.ta < y.ta : x.tb < y.tb;
         });
         return m_found;
     }
@@ -472,27 +474,27 @@ private:
         const Bounds b = m_b.bounds();
         const double gap =
             std::max({a.min.x - b.max.x, b.min.x - a.max.x, a.min.y - b.max.y, b.min.y - a.max.y});
-        return gap <= tol::kSamePoint;
+        return isNothing(gap);
     }
 
     // The same place, not only the same point: a cubic can pass a point more than once,
     // so it must stay near between the two.
     static bool samePlace(const Segment& s, double t, double u) {
         const Vec2 p = s.pointAt(t);
-        if (distance(p, s.pointAt(u)) > tol::kSamePoint)
+        if (!isSame(p, s.pointAt(u)))
             return false;
         constexpr double kNear = 2.0 * tol::kSamePoint;
         if (s.kind() != Segment::Kind::Cubic)
-            return distance(p, s.pointAt(0.5 * (t + u))) <= kNear;
+            return isSame(p, s.pointAt(0.5 * (t + u)), kNear);
         const double low = std::min(t, u);
         const double high = std::max(t, u);
         const Piece part = cubicPart(s, low, high);
         if (std::all_of(part.hull.begin(), part.hull.end(),
-                        [&](Vec2 corner) { return distance(p, corner) <= kNear; }))
+                        [&](Vec2 corner) { return isSame(p, corner, kNear); }))
             return true;
         const std::vector<double> turns = distanceTurns(s, p);
         return std::none_of(turns.begin(), turns.end(), [&](double v) {
-            return v > low && v < high && distance(p, s.pointAt(v)) > kNear;
+            return v > low && v < high && !isSame(p, s.pointAt(v), kNear);
         });
     }
 
@@ -516,7 +518,7 @@ private:
     // t and out of reach of p, and then p still lies on s at t.
     static std::optional<double> placeOn(const Segment& s, double t, Vec2 p) {
         for (const double u : {snapToEnd(s, t), t}) {
-            if (distance(p, s.pointAt(u)) <= tol::kSamePoint)
+            if (isSame(p, s.pointAt(u)))
                 return u;
         }
         return std::nullopt;
@@ -576,12 +578,12 @@ private:
         const std::array<Vec2, 4> c{s.start(), s.control1(), s.control2(), s.end()};
         Vec2 farthest = c[0];
         for (Vec2 p : c)
-            farthest = distance(p, c[0]) > distance(farthest, c[0]) ? p : farthest;
+            farthest = isExactlyLess(distance(farthest, c[0]), distance(p, c[0])) ? p : farthest;
         const Vec2 along = farthest - c[0];
         if (along == Vec2{})
             return std::nullopt;
         for (Vec2 p : c) {
-            if (std::abs(cross(p - c[0], along)) > kStraight * length(along))
+            if (isSomething(std::abs(cross(p - c[0], along)), kStraight * length(along)))
                 return std::nullopt;
         }
         return along;
@@ -604,7 +606,7 @@ private:
             const Vec2 p = cubicB ? m_b.pointAt(std::lerp(from.tb, to.tb, share))
                                   : m_a.pointAt(std::lerp(from.ta, to.ta, share));
             const Segment& other = cubicB ? m_a : m_b;
-            if (distance(p, other.pointAt(nearestParameter(other, p))) > tol::kSamePoint)
+            if (!isSame(p, other.pointAt(nearestParameter(other, p))))
                 return false;
         }
         return true;
@@ -621,14 +623,16 @@ private:
         constexpr int kDeepest = 40;
         // Straight parts that each go the same way all along pass every point between
         // the shared ends once, whatever their speed.
-        const auto straight = [](const Piece& p) { return p.forward() && p.bend() <= kStraight; };
-        if (most <= tol::kSamePoint || depth >= kDeepest || (straight(a) && straight(b)))
+        const auto straight = [](const Piece& p) {
+            return p.forward() && isNothing(p.bend(), kStraight);
+        };
+        if (isNothing(most) || depth >= kDeepest || (straight(a) && straight(b)))
             return true;
         Meeting middle;
         middle.ta = 0.5 * (from.ta + to.ta);
         middle.point = m_a.pointAt(middle.ta);
         middle.tb = nearestFrom(m_b, middle.point, 0.5 * (from.tb + to.tb));
-        return distance(middle.point, m_b.pointAt(middle.tb)) <= tol::kSamePoint &&
+        return isSame(middle.point, m_b.pointAt(middle.tb)) &&
                middle.tb >= std::min(from.tb, to.tb) && middle.tb <= std::max(from.tb, to.tb) &&
                cubicsTogether(from, middle, depth + 1) && cubicsTogether(middle, to, depth + 1);
     }
@@ -724,7 +728,7 @@ private:
         const double excessA = a.excess(m_a.kind());
         const double excessB = b.excess(m_b.kind());
         constexpr int kDeepest = 100;
-        if ((excessA <= kStraight && excessB <= kStraight) || depth >= kDeepest) {
+        if ((isNothing(excessA, kStraight) && isNothing(excessB, kStraight)) || depth >= kDeepest) {
             compareStraight(a, b);
             return;
         }
@@ -739,8 +743,8 @@ private:
             const bool bAlong = b.from >= s.fromB && b.to <= s.toB;
             const bool aAcross = !aAlong && a.from < s.toA && a.to > s.fromA;
             const bool bAcross = !bAlong && b.from < s.toB && b.to > s.fromB;
-            if ((aAcross && bAlong && excessA <= kStraight) ||
-                (bAcross && aAlong && excessB <= kStraight)) {
+            if ((aAcross && bAlong && isNothing(excessA, kStraight)) ||
+                (bAcross && aAlong && isNothing(excessB, kStraight))) {
                 splitA = aAcross;
                 break;
             }
@@ -769,7 +773,7 @@ private:
             const Vec2 alongA = m_a.derivativeAt(ta);
             const Vec2 alongB = m_b.derivativeAt(tb);
             const double turn = cross(alongA, alongB);
-            if (turn == 0.0)
+            if (isExactly(turn, 0.0))
                 return std::nullopt;
             const double stepA = cross(gap, alongB) / turn;
             const double stepB = cross(gap, alongA) / turn;
@@ -782,7 +786,7 @@ private:
             if (step <= kSettled)
                 break;
         }
-        if (step > kGoodEnough || distance(m_a.pointAt(ta), m_b.pointAt(tb)) > kStraight)
+        if (!isNothing(step, kGoodEnough) || !isSame(m_a.pointAt(ta), m_b.pointAt(tb), kStraight))
             return std::nullopt;
         return Vec2{ta, tb};
     }
@@ -815,8 +819,8 @@ private:
             // that Newton's method has run off to another one.
             constexpr double kReach = 4.0;
             const auto exact = polish(ta, tb);
-            if (exact && std::abs(exact->x - ta) <= kReach * (a.to - a.from) &&
-                std::abs(exact->y - tb) <= kReach * (b.to - b.from) && exact->x >= 0.0 &&
+            if (exact && isNothing(std::abs(exact->x - ta), kReach * (a.to - a.from)) &&
+                isNothing(std::abs(exact->y - tb), kReach * (b.to - b.from)) && exact->x >= 0.0 &&
                 exact->x <= 1.0 && exact->y >= 0.0 && exact->y <= 1.0)
                 add(exact->x, exact->y, m_a.pointAt(exact->x));
             else
@@ -826,7 +830,7 @@ private:
         // Straight pieces that do not cross are nearest at an end of one of them.
         Touch touch{a.from, a.to, b.from, b.to, std::numeric_limits<double>::infinity(), 0.0, 0.0};
         const auto consider = [&touch](double gap, double ta, double tb) {
-            if (gap < touch.gap) {
+            if (isExactlyLess(gap, touch.gap)) {
                 touch.gap = gap;
                 touch.ta = ta;
                 touch.tb = tb;
@@ -841,7 +845,7 @@ private:
                      std::lerp(a.from, a.to, onA), end ? b.to : b.from);
         }
         // The curves can be nearer to each other than their chords by the bend of both.
-        if (touch.gap <= tol::kSamePoint + 2.0 * kStraight)
+        if (isNothing(touch.gap, tol::kSamePoint + 2.0 * kStraight))
             m_touches.push_back(touch);
     }
 
@@ -853,13 +857,13 @@ private:
             const double tb = nearestFrom(m_b, m_a.pointAt(touch.ta), touch.tb);
             const double ta = nearestFrom(m_a, m_b.pointAt(tb), touch.ta);
             const double gap = distance(m_a.pointAt(ta), m_b.pointAt(tb));
-            if (i > 0 && gap >= touch.gap)
+            if (i > 0 && isExactlyAtMost(touch.gap, gap))
                 break;
             touch.ta = ta;
             touch.tb = tb;
             touch.gap = gap;
         }
-        return touch.gap <= tol::kSamePoint;
+        return isNothing(touch.gap);
     }
 
     // Neighbouring pieces report the same touch, so only the narrowest place of each
@@ -894,7 +898,7 @@ private:
             }
             Touch best = m_touches[first];
             for (std::size_t i : group) {
-                if (m_touches[i].gap < best.gap)
+                if (isExactlyLess(m_touches[i].gap, best.gap))
                     best = m_touches[i];
             }
             report(best, certain);
@@ -934,14 +938,15 @@ private:
         // The point of a at arc length s from its middle, from the middle of b.
         const auto offset = [&](double s) {
             const double k = a.curvature;
-            const double rise = k == 0.0 ? 0.0 : 2.0 * std::pow(std::sin(0.5 * k * s), 2) / k;
+            const double rise =
+                isExactly(k, 0.0) ? 0.0 : 2.0 * std::pow(std::sin(0.5 * k * s), 2) / k;
             return between + a.along * a.sine(s) + a.left * rise;
         };
         const auto levelAlong = [&](double s) { return b.level(offset(s)); };
         const double half = 0.5 * a.length;
         std::vector<double> turns;
-        if (a.curvature == 0.0) {
-            if (w != 0.0)
+        if (isExactly(a.curvature, 0.0)) {
+            if (!isExactly(w, 0.0))
                 turns.push_back(-u / w);
         } else {
             const double pi = std::acos(-1.0);
@@ -969,7 +974,7 @@ private:
             double low = stops[i - 1];
             double high = stops[i];
             const double atLow = levelAlong(low);
-            if (atLow == 0.0 || (atLow < 0.0) == (levelAlong(high) < 0.0))
+            if (isExactly(atLow, 0.0) || (atLow < 0.0) == (levelAlong(high) < 0.0))
                 continue;
             for (;;) {
                 const double middle = 0.5 * (low + high);
@@ -991,7 +996,7 @@ private:
         // them is one crossing if the side changes, which explains the turns between.
         // If the side does not change, the run is one touch, at the turn between them.
         const auto thin = [&](std::size_t turn) {
-            return std::abs(levelAlong(stops[turn])) <= kStraight;
+            return isNothing(std::abs(levelAlong(stops[turn])), kStraight);
         };
         for (std::size_t first = 0; first < crossings.size();) {
             std::size_t last = first;
@@ -1045,7 +1050,8 @@ bool isOnALine(const Segment& cubic) {
                                    cubic.control2() - cubic.start(), cubic.end() - cubic.start()};
     const Vec2 longest = *std::ranges::max_element(ways, {}, [](Vec2 v) { return dot(v, v); });
     const double reach = tol::kSamePoint * length(longest);
-    return std::ranges::all_of(ways, [&](Vec2 v) { return std::abs(cross(longest, v)) <= reach; });
+    return std::ranges::all_of(
+        ways, [&](Vec2 v) { return isNothing(std::abs(cross(longest, v)), reach); });
 }
 
 std::optional<Meeting> selfMeeting(const Segment& segment) {
@@ -1068,11 +1074,11 @@ std::optional<Meeting> selfMeeting(const Segment& segment) {
     double second = std::clamp(0.5 * (sum + root), 0.0, 1.0);
     const double worked[]{first, second};
     // Rounding can put the curve's own end just inside it.
-    if (first > 0.0 && distance(segment.pointAt(first), segment.start()) <= tol::kSamePoint &&
-        segment.split(first).first.length() <= tol::kSamePoint)
+    if (first > 0.0 && isSame(segment.pointAt(first), segment.start()) &&
+        isNothing(segment.split(first).first.length()))
         first = 0.0;
-    if (second < 1.0 && distance(segment.pointAt(second), segment.end()) <= tol::kSamePoint &&
-        segment.split(second).second.length() <= tol::kSamePoint)
+    if (second < 1.0 && isSame(segment.pointAt(second), segment.end()) &&
+        isNothing(segment.split(second).second.length()))
         second = 1.0;
     // An end that stops just short of the curve touches it. The other parameter is then
     // the point nearest to that end.
@@ -1086,13 +1092,12 @@ std::optional<Meeting> selfMeeting(const Segment& segment) {
         }
         return t;
     };
-    if (first == 0.0 && second < 1.0)
+    if (isExactly(first, 0.0) && second < 1.0)
         second = nearest(second, first);
-    else if (second == 1.0 && first > 0.0)
+    else if (isExactly(second, 1.0) && first > 0.0)
         first = nearest(first, second);
     const auto areOne = [&] {
-        return first < second &&
-               distance(segment.pointAt(first), segment.pointAt(second)) <= tol::kSamePoint;
+        return first < second && isSame(segment.pointAt(first), segment.pointAt(second));
     };
     if (!areOne()) {
         // It was no end, only near one.
@@ -1106,7 +1111,7 @@ std::optional<Meeting> selfMeeting(const Segment& segment) {
         loop = loop.split(second).first;
     if (first > 0.0)
         loop = loop.split(first / second).second;
-    if (loop.length() <= tol::kSamePoint)
+    if (isNothing(loop.length()))
         return std::nullopt;
     return Meeting{first, second, segment.pointAt(first)};
 }

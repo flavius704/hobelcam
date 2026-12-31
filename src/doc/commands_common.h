@@ -247,8 +247,9 @@ inline constexpr int kMostCorners = 10000;
 // text, which needs fonts, nor for what has no numbers.
 std::optional<geom::Contour> outlineOf(const Live& live, const geom::Transform& matrix);
 // What one argument cannot say: the radius of round corners and the inner one of a star depend on
-// another number. Refused with out_of_range.
-Result<bool> fitting(const RectangleShape& rectangle);
+// another number. Refused with out_of_range. A radius that is the largest one but for its last
+// digits becomes that, for every reader of the file.
+Result<bool> fitting(RectangleShape& rectangle);
 Result<bool> fitting(const StarShape& star);
 // Refused naming shapeArgument: with out_of_range if the new outline of an object reaches beyond
 // kLargestCoordinate, and with degenerate if rounding makes a piece of it end where it starts.

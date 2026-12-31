@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/import_dialog.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 #include "shell/number_text.h"
 
@@ -323,14 +324,16 @@ void ImportDialog::showPlace() {
     const geom::Vec2 to = at + (m_bounds.max - m_bounds.min);
     constexpr double kNear = geom::tol::kCurve;
     QString warning;
-    if (m_bounds.width() > m_sheetSize.width + kNear ||
-        m_bounds.height() > m_sheetSize.height + kNear)
+    if (geom::isMore(m_bounds.width(), m_sheetSize.width, kNear) ||
+        geom::isMore(m_bounds.height(), m_sheetSize.height, kNear))
         warning = tr("It is larger than the sheet, which has %1.")
                       .arg(sizeText(m_sheetSize.width, m_sheetSize.height));
-    else if (to.x < 0.0 || to.y < 0.0 || at.x > m_sheetSize.width || at.y > m_sheetSize.height)
+    else if (geom::isLess(to.x, 0.0) || geom::isLess(to.y, 0.0) ||
+             geom::isMore(at.x, m_sheetSize.width) || geom::isMore(at.y, m_sheetSize.height))
         warning = tr("All of it is outside the sheet.");
-    else if (at.x < -kNear || at.y < -kNear || to.x > m_sheetSize.width + kNear ||
-             to.y > m_sheetSize.height + kNear)
+    else if (geom::isLess(at.x, 0.0, kNear) || geom::isLess(at.y, 0.0, kNear) ||
+             geom::isMore(to.x, m_sheetSize.width, kNear) ||
+             geom::isMore(to.y, m_sheetSize.height, kNear))
         warning = tr("Part of it is outside the sheet.");
     m_warning->setText(warning);
 }

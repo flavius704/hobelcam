@@ -16,6 +16,63 @@ if(NOT "QLabel" IN_LIST widget_names)
   message(FATAL_ERROR "QtWidgets headers not found, so the check would miss some. Set WIDGET_HEADERS.")
 endif()
 
+# Comparisons that src/geom/compare.h must make. Two ways to work out the same length differ in the
+# last digit, so what compares lengths with < or == answers by chance when both are equal.
+# With clang-format an operator has a space on both sides and the < of a template has none.
+set(measure "([A-Za-z_]*([dD]istance|[lL]ength|[rR]adius|[wW]idth|[hH]eight|[aA]ngle|[sS]weep|[tT]urn)|abs|hypot)")
+function(comparison_problems result file text)
+  set(found "")
+  # What is compared must be readable without comments, texts and the arguments of calls.
+  string(REGEX REPLACE "//[^\n]*" "" text "${text}")
+  string(REGEX REPLACE "\"([^\"\\\n]|\\\\.)*\"" "" text "${text}")
+  string(REPLACE ";" "," text "${text}")
+  string(REPLACE "[" "(" text "${text}")
+  string(REPLACE "]" ")" text "${text}")
+  string(REPLACE "->" "." text "${text}")
+  string(REGEX REPLACE "[ \t\n]+" " " text "${text}")
+  string(REGEX REPLACE "([A-Za-z_])<[^<>()]*>" "\\1" text "${text}")
+
+  # A tolerance added to a limit or compared with is a decision of its own what counts as equal.
+  string(REGEX MATCHALL "[^ ]* ([<>]=?|[-+]) ([0-9.]+ \\* )?(geom::)?tol::k[A-Za-z]+" own "${text}")
+  list(APPEND found ${own})
+  string(REGEX MATCHALL "tol::k[A-Za-z]+ [<>]=? [^ ]*" own "${text}")
+  list(APPEND found ${own})
+
+  # Nor under another name.
+  string(REGEX MATCHALL "double [A-Za-z_0-9]+ = [^,{}]*tol::k" names "${text}")
+  foreach(name IN LISTS names)
+    string(REGEX REPLACE "^double ([A-Za-z_0-9]+) .*" "\\1" name "${name}")
+    string(REGEX MATCHALL "[^ ]* [<>]=? ([^ ]+ [-+] )?${name}([^A-Za-z_0-9.]|$)" own "${text}")
+    list(APPEND found ${own})
+    string(REGEX MATCHALL "[( ]${name} [<>]=? [^ ]*" own "${text}")
+    list(APPEND found ${own})
+  endforeach()
+
+  # "Not farther apart than the gap" is a limit. Given as the tolerance it would have none itself.
+  string(REGEX MATCHALL
+    "is(Same\\([^,{}&|]*,|Nothing\\(|Something\\()[^,{}&|]*, ([a-z_]+\\.)*(m_)?(gap|limit|distance|clearance)\\)"
+    own "${text}")
+  list(APPEND found ${own})
+
+  # Elsewhere a length is mostly one of bytes.
+  if(file MATCHES "^src/(geom|doc|text|shell)/")
+    set(before "")
+    while(NOT text STREQUAL before)
+      set(before "${text}")
+      string(REGEX REPLACE "\\([^()<>]*\\)" "~" text "${text}")
+    endwhile()
+    # Whether something is there at all, or which way it goes, is a question about zero.
+    string(REGEX REPLACE " [<>]=? 0\\.0" "" text "${text}")
+    string(REGEX MATCHALL "${measure}~* [<>]=? [^ ]*" own "${text}")
+    list(APPEND found ${own})
+    string(REGEX MATCHALL "[^ ]* [<>]=? [-!(]*([A-Za-z_0-9~]+(\\.|::))*${measure}([^A-Za-z_]|$)" own "${text}")
+    list(APPEND found ${own})
+  endif()
+  list(REMOVE_DUPLICATES found)
+  list(TRANSFORM found PREPEND "${file}: use geom/compare.h for ")
+  set(${result} ${found} PARENT_SCOPE)
+endfunction()
+
 set(problems "")
 set(patterns "")
 foreach(folder IN ITEMS src tests)
@@ -59,6 +116,11 @@ foreach(file IN LISTS files)
       endif()
     endif()
   endforeach()
+
+  if(NOT file STREQUAL "src/geom/compare.h")
+    comparison_problems(own "${file}" "${text}")
+    list(APPEND problems ${own})
+  endif()
 
   # Which language the letters are in says nothing about numbers.
   string(REGEX REPLACE "setlocale[ \t]*\\([ \t]*LC_CTYPE[ \t]*," "" text "${text}")

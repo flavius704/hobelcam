@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "proto/message.h"
 
+#include "geom/compare.h"
 #include "geom/number.h"
 #include "proto/frame.h"
 #include "json/json.h"
@@ -97,7 +98,8 @@ bool write(JsonWriter& out, const QJsonObject& object, int depth) {
 }
 
 void write(JsonWriter& out, double value) {
-    if (value == std::floor(value) && std::abs(value) > kLargestInteger && std::isfinite(value)) {
+    if (geom::isExactly(value, std::floor(value)) &&
+        geom::isExactlyLess(kLargestInteger, std::abs(value)) && std::isfinite(value)) {
         // Without a point or an exponent the other side takes it for an integer, and those
         // must be exact.
         std::string text = geom::formatNumber(value);

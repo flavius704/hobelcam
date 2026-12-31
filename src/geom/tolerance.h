@@ -10,6 +10,10 @@ namespace hobel::geom::tol {
 // machine can do.
 inline constexpr double kSamePoint = 1e-6;
 
+// Sums of lengths that are compared to find the least one are made of steps of this size, see
+// evenly() in compare.h. About kSamePoint, and a power of two, so that adding them is exact.
+inline constexpr double kEvenStep = 0x1p-20;
+
 // Two ways that begin at one place run on each other as long as they are no farther apart. Closer
 // than kSamePoint, as ways that part smoothly are so for a while too.
 inline constexpr double kSameWay = 1e-9;

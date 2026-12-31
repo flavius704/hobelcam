@@ -358,6 +358,14 @@ private slots:
             str("out_of_range"));
         QCOMPARE(code(draw({{str("corner"), xy(0, 0)}, {str("size"), xy(0, 30)}})),
                  str("out_of_range"));
+        // At most half of 0.6 mm: 0.1 + 0.2 is that, though its last digit is another.
+        const Object* half = drawn(session,
+                                   draw({{str("corner"), xy(0, 0)},
+                                         {str("size"), xy(40, 0.6)},
+                                         {str("radius"), 0.1 + 0.2}}),
+                                   "l3");
+        QVERIFY(half);
+        QCOMPARE(std::get<RectangleShape>(pathOf(half).live).radius, 0.3);
         // The size may pass the largest sheet; the corner then has to leave room.
         QCOMPARE(code(draw({{str("corner"), xy(0, 0)}, {str("size"), xy(2e6, 3)}})),
                  str("accepted"));
@@ -621,6 +629,8 @@ private slots:
     // From B's review: far from the origin these sizes are positive but smaller than
     // the spacing of numbers there, so the outline collapses when it is computed.
     void roundingCollapse() {
+        if (qEnvironmentVariableIntValue("HOBEL_LAST_DIGITS") > 0)
+            QSKIP("Holds only with sums rounded to the nearest, as every system does.");
         Session session(registry(), sample());
         const Run run{session};
         const QJsonArray far = xy(0x1p29, 0x1p29);

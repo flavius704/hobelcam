@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/commands_common.h"
 #include "doc/counted.h"
+#include "geom/compare.h"
 #include "geom/nodes.h"
 #include "geom/tolerance.h"
 
@@ -333,13 +334,13 @@ Result<QJsonObject> add(CommandContext& context, const Arguments& arguments) {
         const double distance =
             geom::distance(contours[c].segments()[here.segment].pointAt(here.t), at);
         // Of equally near ones the first.
-        if (distance < least - geom::tol::kSamePoint) {
+        if (geom::isLess(distance, least)) {
             least = distance;
             nearest = c;
             place = here;
         }
     }
-    if (!(least <= radius + geom::tol::kSamePoint))
+    if (!geom::isAtMost(least, radius))
         return refusal("not_found",
                        QStringLiteral("Object %1 does not come within %2 mm of %3,%4.")
                            .arg(object.id)
@@ -588,7 +589,7 @@ std::vector<Command> nodeCommands() {
             {object,
              Field::of(ValueType::Point, "at", "Add it where the path is nearest to this point.")
                  .mm(),
-             Field::number("radius", "How far from the point to look, 1 if not given.")
+             Field::number("radius", "Up to how far from the point to look, 1 if not given.")
                  .mm()
                  .from(0),
              Field::integer("segment",

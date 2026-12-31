@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/commands_common.h"
+#include "geom/compare.h"
 #include "geom/leftover.h"
 #include "geom/tolerance.h"
 
@@ -117,10 +118,8 @@ Result<QJsonObject> cutLeftover(CommandContext& context, const Arguments& argume
     result.insert(QStringLiteral("at"), json(best->kept.min));
     const auto across = std::ranges::count_if(chopped, [&](const geom::Bounds& box) {
         const geom::Bounds& kept = best->kept;
-        return box.max.x > kept.min.x + geom::tol::kSamePoint &&
-               box.min.x < kept.max.x - geom::tol::kSamePoint &&
-               box.max.y > kept.min.y + geom::tol::kSamePoint &&
-               box.min.y < kept.max.y - geom::tol::kSamePoint;
+        return geom::isMore(box.max.x, kept.min.x) && geom::isLess(box.min.x, kept.max.x) &&
+               geom::isMore(box.max.y, kept.min.y) && geom::isLess(box.min.y, kept.max.y);
     });
     if (across > 0)
         result.insert(QStringLiteral("chopped"), qint64(across));

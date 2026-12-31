@@ -20,7 +20,7 @@ target_compile_definitions(hobel_hobel PRIVATE HOBEL_VERSION="${PROJECT_VERSION}
 set_target_properties(hobel_hobel PROPERTIES AUTOMOC ON)
 
 add_executable(hobel main.cpp)
-target_link_libraries(hobel PRIVATE hobel_hobel hobel_render hobel_text hobel_flags)
+target_link_libraries(hobel PRIVATE hobel_hobel hobel_render hobel_text hobel_program_flags)
 target_compile_definitions(hobel PRIVATE HOBEL_VERSION="${PROJECT_VERSION}")
 set_target_properties(hobel PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
 if(NOT WIN32 AND NOT (APPLE AND HOBEL_QT6)) # there it goes into the bundle of the window

@@ -2,6 +2,7 @@
 #include "doc/commands_common.h"
 #include "doc/counted.h"
 
+#include "geom/compare.h"
 #include "geom/fit.h"
 #include "geom/path.h"
 #include "geom/tolerance.h"
@@ -378,8 +379,9 @@ Result<QJsonObject> close(CommandContext& context, const Arguments& arguments) {
                                     skipped.add(contour.start(), "straight", object.id);
                                     continue;
                                 }
-                                if (onlyNear && geom::distance(contour.start(), contour.end()) >
-                                                    std::max(gap, geom::tol::kSamePoint)) {
+                                if (onlyNear &&
+                                    geom::isMore(geom::distance(contour.start(), contour.end()),
+                                                 gap)) {
                                     skipped.add(contour.start(), "too_far", object.id);
                                     continue;
                                 }
@@ -554,16 +556,6 @@ struct Target {
     std::size_t contour = 0;
 };
 
-bool isNear(const geom::Bounds& bounds, Vec2 p, double radius) {
-    return p.x >= bounds.min.x - radius && p.x <= bounds.max.x + radius &&
-           p.y >= bounds.min.y - radius && p.y <= bounds.max.y + radius;
-}
-
-bool areNear(const geom::Bounds& a, const geom::Bounds& b, double distance) {
-    return a.min.x <= b.max.x + distance && b.min.x <= a.max.x + distance &&
-           a.min.y <= b.max.y + distance && b.min.y <= a.max.y + distance;
-}
-
 // The contour nearest to "at": of the path "object" names, or of all that is visible and not
 // locked on the sheet "sheet" names. `distanceTo` says how far a contour is, or infinity for
 // one that does not count.
@@ -583,11 +575,12 @@ Result<Target> targetArgument(const CommandContext& context, const Arguments& ar
     const auto look = [&](const ObjectPlace& place) {
         const std::vector<Contour>& contours = contoursOf(*place.object);
         for (std::size_t i = 0; i < contours.size(); ++i) {
-            const double reach = least + geom::tol::kSamePoint;
-            if (!isNear(contours[i].bounds(), at, reach))
+            const double reach = geom::upTo(least);
+            if (!geom::isInside(at, contours[i].bounds(), reach))
                 continue;
             // Of equally near ones the topmost, which is the one that is seen.
-            if (const double distance = distanceTo(contours[i], at); distance <= reach) {
+            if (const double distance = distanceTo(contours[i], at);
+                geom::isExactlyAtMost(distance, reach)) {
                 least = std::min(least, distance);
                 nearest = Target{place, i};
             }
@@ -752,12 +745,11 @@ Result<QJsonObject> split(CommandContext& context, const Arguments& arguments) {
         double least = std::numeric_limits<double>::infinity();
         std::size_t nearest = 0;
         for (std::size_t i = 0; i < contours.size(); ++i)
-            if (const double distance = howFar(contours[i], at);
-                distance < least - geom::tol::kSamePoint) {
+            if (const double distance = howFar(contours[i], at); geom::isLess(distance, least)) {
                 least = distance;
                 nearest = i;
             }
-        if (!(least <= radius + geom::tol::kSamePoint))
+        if (!geom::isAtMost(least, radius))
             return refusal("not_found",
                            QStringLiteral("Object %1 does not come within %2 mm of %3,%4.")
                                .arg(place.value().object->id)
@@ -799,7 +791,9 @@ Result<QJsonObject> trim(CommandContext& context, const Arguments& arguments) {
     Work work(context, QStringLiteral("Trimming"));
     const auto cutters = othersThan(
         context, arguments, target.value(), "cutters",
-        [&](const Contour& other) { return areNear(other.bounds(), reach, geom::tol::kCurve); },
+        [&](const Contour& other) {
+            return !geom::areApart(other.bounds(), reach, geom::tol::kCurve);
+        },
         work.during({0.0, 0.2}));
     if (!cutters)
         return cutters.error();
@@ -859,7 +853,8 @@ Result<QJsonObject> extend(CommandContext& context, const Arguments& arguments) 
     std::vector<Contour> contours = contoursOf(*place.object);
     Contour& contour = contours[target.value().contour];
     const Vec2 at = arguments.pair("at");
-    const bool atStart = geom::distance(contour.start(), at) < geom::distance(contour.end(), at);
+    const bool atStart =
+        geom::isLess(geom::distance(contour.start(), at), geom::distance(contour.end(), at));
     PathOutcome outcome = geom::extend(
         contour, atStart ? geom::ContourEnd::Start : geom::ContourEnd::End, boundaries.value());
     const Id id = place.object->id;
@@ -911,7 +906,8 @@ std::vector<Command> pathCommands() {
         Field::of(ValueType::Id, "object", "A path. One in a group can be named too.");
     const Field sheet = Field::of(ValueType::Id, "sheet",
                                   "Instead of an object: take the nearest one on this sheet.");
-    const Field radius = lengthField("radius", "How far from the point to look.", kUsualRadius);
+    const Field radius =
+        lengthField("radius", "Up to how far from the point to look.", kUsualRadius);
     const Field pieces =
         Field::of(ValueType::Id, "ids", "The path, and the new ones directly above it.")
             .many()
@@ -927,7 +923,7 @@ std::vector<Command> pathCommands() {
     all.push_back(withDetails(
         declare("path.join", "Join open contours whose ends meet.", kModifies,
                 {objectsField(),
-                 lengthField("gap", "Ends this far apart are joined.", geom::tol::kJoinGap),
+                 lengthField("gap", "Ends up to this far apart are joined.", geom::tol::kJoinGap),
                  Field::choice("with", "What closes the gap.", ways).orElse(ways[0]),
                  Field::boolean("nearest", "Join exactly two open contours at the two ends that "
                                            "are nearest to each other, whatever gap is.")
@@ -960,7 +956,7 @@ std::vector<Command> pathCommands() {
     all.push_back(withDetails(
         declare("path.close", "Close open contours.", kModifies,
                 {objectsField(),
-                 lengthField("gap", "Ends this far apart are moved together in any case.",
+                 lengthField("gap", "Ends up to this far apart are moved together in any case.",
                              geom::tol::kJoinGap),
                  Field::choice("with", "What closes a larger gap.",
                                ways + QStringList{QStringLiteral("none")})

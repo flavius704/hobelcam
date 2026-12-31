@@ -2,6 +2,7 @@
 #include "doc/commands_common.h"
 #include "doc/selector.h"
 
+#include "geom/compare.h"
 #include "geom/order.h"
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
@@ -32,7 +33,8 @@ constexpr double kSteepestSkew = 85.0;
 constexpr double kLargestFactor = 1e6;
 
 bool storable(Vec2 p) {
-    return std::abs(p.x) <= kLargestCoordinate && std::abs(p.y) <= kLargestCoordinate;
+    return geom::isExactlyAtMost(std::abs(p.x), kLargestCoordinate) &&
+           geom::isExactlyAtMost(std::abs(p.y), kLargestCoordinate);
 }
 
 bool storable(const Segment& segment) {
@@ -46,7 +48,7 @@ bool storable(const Segment& segment) {
 // Too small to tell from a point.
 bool point(const Contour& contour) {
     const Bounds bounds = contour.bounds();
-    return std::max(bounds.width(), bounds.height()) < geom::tol::kSamePoint;
+    return geom::isNothing(std::max(bounds.width(), bounds.height()));
 }
 
 // A piece without any extent. A cubic that returns to its start is not one.
@@ -85,7 +87,7 @@ private:
 };
 
 bool samePieces(const Contour& a, const Contour& b) {
-    const auto near = [](Vec2 p, Vec2 q) { return geom::distance(p, q) <= geom::tol::kSamePoint; };
+    const auto near = [](Vec2 p, Vec2 q) { return geom::isSame(p, q); };
     return a.closed() == b.closed() &&
            std::ranges::equal(a.segments(), b.segments(), [&](const Segment& s, const Segment& t) {
                // Nearly always they are exactly equal, and that is quick to see.
@@ -141,7 +143,7 @@ bool regular(const Transform& matrix) {
     const double determinant = matrix.determinant();
     return std::isfinite(matrix.a) && std::isfinite(matrix.b) && std::isfinite(matrix.c) &&
            std::isfinite(matrix.d) && std::isfinite(matrix.e) && std::isfinite(matrix.f) &&
-           std::isfinite(determinant) && determinant != 0.0;
+           std::isfinite(determinant) && !geom::isExactly(determinant, 0.0);
 }
 
 bool usable(const Transform& matrix) {
@@ -326,7 +328,7 @@ Transform mirroring(const Arguments& arguments, Vec2 about) {
 }
 
 double tangentDegrees(double degrees) {
-    return degrees == 0.0 ? 0.0 : std::tan(degrees * std::numbers::pi / 180.0);
+    return geom::isExactly(degrees, 0.0) ? 0.0 : std::tan(degrees * std::numbers::pi / 180.0);
 }
 
 // Both shears at once: x moves by its height above the point times tan(x), y by its
@@ -395,7 +397,7 @@ Result<QJsonObject> align(CommandContext& context, const Arguments& arguments) {
         const Vec2 move = moveTo(target, bounds, edge);
         // The middle of a box that was moved there can be off by the last digit. Doing it again
         // would then be a step to undo that nobody can see.
-        return length(move) <= geom::tol::kSamePoint ? Transform{} : Transform::translation(move);
+        return geom::isNothing(length(move)) ? Transform{} : Transform::translation(move);
     });
 }
 

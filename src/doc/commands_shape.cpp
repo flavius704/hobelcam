@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/commands_common.h"
 #include "doc/selector.h"
+#include "geom/compare.h"
 #include "geom/shapes.h"
 
 #include <algorithm>
@@ -67,18 +68,19 @@ std::optional<Contour> outlineOf(const Live& live, const Transform& matrix) {
     return outline ? std::optional(outline->transformed(matrix)) : std::nullopt;
 }
 
-Result<bool> fitting(const RectangleShape& rectangle) {
+Result<bool> fitting(RectangleShape& rectangle) {
     const double most = 0.5 * std::min(rectangle.width, rectangle.height);
-    if (rectangle.radius > most)
+    if (geom::isMore(rectangle.radius, most))
         return refusal(
             "out_of_range",
             QStringLiteral("The radius can be at most half the shorter side, %1 mm.").arg(most), {},
             "radius");
+    rectangle.radius = std::min(rectangle.radius, most);
     return true;
 }
 
 Result<bool> fitting(const StarShape& star) {
-    if (!(star.inner < star.outer))
+    if (!geom::isLess(star.inner, star.outer))
         return refusal("out_of_range", QStringLiteral("The inner radius must be below the outer."),
                        {}, "inner");
     return true;

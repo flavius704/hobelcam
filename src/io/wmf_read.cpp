@@ -2,6 +2,7 @@
 #include "io/wmf_read.h"
 
 #include "geom/bounds.h"
+#include "geom/compare.h"
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
 #include "geom/transform.h"
@@ -492,10 +493,8 @@ bool Player::add(Drawing&& drawing) {
         break;
     }
     const auto isOutside = [&](const geom::Bounds& clip) {
-        return box.min.x < clip.min.x - geom::tol::kSamePoint ||
-               box.min.y < clip.min.y - geom::tol::kSamePoint ||
-               box.max.x > clip.max.x + geom::tol::kSamePoint ||
-               box.max.y > clip.max.y + geom::tol::kSamePoint;
+        return geom::isLess(box.min.x, clip.min.x) || geom::isLess(box.min.y, clip.min.y) ||
+               geom::isMore(box.max.x, clip.max.x) || geom::isMore(box.max.y, clip.max.y);
     };
     if (m_state.hasOddClip || (m_state.clip && isOutside(*m_state.clip)))
         m_builder.note("clipped");
@@ -785,7 +784,7 @@ std::optional<Drawing> Player::roundShape(Order order, const Values& values) {
     if (!std::isfinite(size.x) || !std::isfinite(size.y))
         return std::nullopt;
     // Windows draws nothing in an empty box either.
-    if (std::min(size.x, size.y) < geom::tol::kSamePoint)
+    if (geom::isNothing(std::min(size.x, size.y)))
         return drawing;
     const auto take = [&](const std::optional<geom::Contour>& contour) {
         if (contour)
@@ -799,7 +798,7 @@ std::optional<Drawing> Player::roundShape(Order order, const Values& values) {
         if (order == Order::RoundRect)
             round = absolute(map.applyToVector(values.yx(0))) * 0.5;
         round = {std::min(round.x, size.x / 2.0), std::min(round.y, size.y / 2.0)};
-        if (std::min(round.x, round.y) < geom::tol::kSamePoint)
+        if (geom::isNothing(std::min(round.x, round.y)))
             return take(geom::rectangleOutline(corner, size.x, size.y, 0.0));
         // Made so high that the corners are circles, and then brought to its height.
         const double stretch = round.y / round.x;
@@ -828,7 +827,7 @@ std::optional<Drawing> Player::roundShape(Order order, const Values& values) {
         start = angleOf(2);
         sweep = std::fmod(angleOf(0) - start + 720.0, 360.0);
     }
-    if (order == Order::Ellipse || sweep == 0.0) {
+    if (order == Order::Ellipse || geom::isExactly(sweep, 0.0)) {
         drawing.closed = true;
         drawing.isLine = order == Order::Arc;
         return take(geom::ellipseOutline({}, radius, radius, stretch));

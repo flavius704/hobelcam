@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/path_tools.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 #include "shell/number_text.h"
 
@@ -704,13 +705,13 @@ QString toolText(const char* source) {
 }
 
 bool fits(double value, const PathField& field) {
-    if (field.kind == Kind::Whole && value != std::floor(value))
+    if (field.kind == Kind::Whole && !geom::isExactly(value, std::floor(value)))
         return false;
     switch (field.range) {
     case Range::NotNegative:
         return value >= 0.0;
     case Range::Positive:
-        return value > geom::tol::kSamePoint;
+        return geom::isSomething(value);
     case Range::Between:
         return value >= field.least && value <= field.most;
     case Range::Any:

@@ -2,6 +2,7 @@
 #include "text/outline.h"
 
 #include "geom/boolean.h"
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 #include "geom/track.h"
 #include "geom/transform.h"
@@ -79,7 +80,7 @@ QFont fontAt(const Face& face, int pixels) {
 // and look like a gap left out. Joined forms that a script cannot do without, as lam with alef
 // in Arabic, are another feature of the font ("rlig") and stay.
 QFont setApart(QFont font, double letterSpacing) {
-    if (letterSpacing != 0.0) {
+    if (!geom::isExactly(letterSpacing, 0.0)) {
         font.setFeature("liga", 0);
         font.setFeature("clig", 0);
     }
@@ -615,17 +616,17 @@ public:
         double end = 0.0;
         for (const Place& place : all) {
             // Those without a width can stand within letters that move as one.
-            if (place.advance == 0.0 && place.left < end)
+            if (geom::isExactly(place.advance, 0.0) && place.left < end)
                 continue;
-            if (std::abs(place.left - end) >= kUnit)
+            if (geom::isExactlyAtMost(kUnit, std::abs(place.left - end)))
                 return std::nullopt;
             end = place.left + place.advance;
         }
-        if (std::abs(end - advance()) >= kUnit)
+        if (geom::isExactlyAtMost(kUnit, std::abs(end - advance())))
             return std::nullopt;
         for (Place& place : all) {
             const auto characters = letter(place.letter).toUcs4();
-            place.isInvisible = place.letters == 1 && place.advance == 0.0 &&
+            place.isInvisible = place.letters == 1 && geom::isExactly(place.advance, 0.0) &&
                                 std::all_of(characters.begin(), characters.end(),
                                             [](char32_t c) { return isInvisible(c); });
         }
@@ -669,7 +670,7 @@ private:
                 sum += all[end].advance;
             }
             whole.letters = end - first;
-            if (std::abs(whole.advance - sum) < kUnit)
+            if (geom::isExactlyLess(std::abs(whole.advance - sum), kUnit))
                 joined.push_back(whole);
             else
                 joined.insert(joined.end(), all.begin() + static_cast<std::ptrdiff_t>(first),
@@ -770,7 +771,7 @@ struct Spread {
 std::optional<Spread> spread(const Line& line, double gap, const GoesOn& goesOn,
                              bool withMiddles = false) {
     Spread result{std::vector<double>(line.letters(), 0.0), 0.0, line.advance()};
-    if (gap == 0.0 && !withMiddles)
+    if (geom::isExactly(gap, 0.0) && !withMiddles)
         return result;
     const auto places = line.places(goesOn);
     if (!places)
@@ -792,7 +793,7 @@ std::optional<Spread> spread(const Line& line, double gap, const GoesOn& goesOn,
         const double left = place.left + shift;
         const double right = left + place.advance;
         // With a gap below zero the last letter can be the leftmost.
-        if (gap != 0.0) {
+        if (!geom::isExactly(gap, 0.0)) {
             result.left = isFirst ? left : std::min(result.left, left);
             result.right = isFirst ? right : std::max(result.right, right);
         }
@@ -1066,19 +1067,21 @@ std::optional<doc::Error> tooLong(bool isClosed, double length, double width, do
     const double before = std::max(0.0, -begin);
     const double after = std::max(0.0, begin + width - length);
     const double most = geom::tol::kLength;
-    if (isClosed ? width <= length + most : before <= most && after <= most)
+    if (isClosed ? geom::isAtMost(width, length, most)
+                 : geom::isNothing(before, most) && geom::isNothing(after, most))
         return std::nullopt;
     const auto rounded = [](double value) { return QString::number(value, 'f', 2); };
-    doc::Error error = refusal(
-        "text_too_long",
-        width > length + most ? QStringLiteral("The text is %1 mm long and the curve only %2 mm.")
-                                    .arg(rounded(width), rounded(length))
-                              : QStringLiteral("The text reaches %1 mm beyond an end of the curve.")
-                                    .arg(rounded(std::max(before, after))),
-        width > length + most
-            ? QStringLiteral("Take a smaller em or letter_spacing, or a longer curve.")
-            : QStringLiteral("Choose another offset or align."),
-        width > length + most ? "em" : "offset");
+    doc::Error error =
+        refusal("text_too_long",
+                geom::isMore(width, length, most)
+                    ? QStringLiteral("The text is %1 mm long and the curve only %2 mm.")
+                          .arg(rounded(width), rounded(length))
+                    : QStringLiteral("The text reaches %1 mm beyond an end of the curve.")
+                          .arg(rounded(std::max(before, after))),
+                geom::isMore(width, length, most)
+                    ? QStringLiteral("Take a smaller em or letter_spacing, or a longer curve.")
+                    : QStringLiteral("Choose another offset or align."),
+                geom::isMore(width, length, most) ? "em" : "offset");
     error.data = {{QStringLiteral("width"), width}, {QStringLiteral("length"), length}};
     if (!isClosed) {
         error.data[QStringLiteral("before")] = before;
@@ -1187,9 +1190,9 @@ doc::Result<std::vector<geom::Contour>> outlineAlong(const doc::CurveTextShape& 
         return *error;
     if (const auto error = tooLong(curve.closed(), track.length(), width, begin))
         return *error;
-    return letters.united(goesOn, std::abs(shape.distance) > kFar ? "distance"
-                                  : shape.em > kFar               ? "em"
-                                                                  : "along");
+    return letters.united(goesOn, geom::isExactlyLess(kFar, std::abs(shape.distance)) ? "distance"
+                                  : shape.em > kFar                                   ? "em"
+                                                                                      : "along");
 }
 
 } // namespace hobel::text

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/order.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 
 #include <algorithm>
@@ -15,14 +16,14 @@ std::vector<std::size_t> ranksOf(const std::vector<double>& values) {
     std::ranges::stable_sort(order, {}, [&](std::size_t i) { return values[i]; });
     std::vector<std::size_t> ranks(values.size(), 0);
     for (std::size_t k = 1; k < order.size(); ++k) {
-        const bool isSame = values[order[k]] - values[order[k - 1]] <= tol::kSamePoint;
+        const bool isSame = isNothing(values[order[k]] - values[order[k - 1]]);
         ranks[order[k]] = ranks[order[k - 1]] + (isSame ? 0 : 1);
     }
     return ranks;
 }
 
 bool isFurtherLeft(Vec2 a, Vec2 b) {
-    return std::abs(a.x - b.x) > tol::kSamePoint ? a.x < b.x : a.y < b.y;
+    return !isSame(a.x, b.x) ? a.x < b.x : a.y < b.y;
 }
 
 } // namespace hobel::geom

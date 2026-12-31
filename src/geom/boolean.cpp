@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/boolean.h"
 
+#include "geom/compare.h"
 #include "geom/intersect.h"
 #include "geom/polynomial.h"
 #include "geom/tolerance.h"
@@ -49,7 +50,7 @@ public:
                 if (found == m_cells.end())
                     continue;
                 for (std::size_t i : found->second)
-                    if (const double d = distance(m_points[i], p); d <= nearest) {
+                    if (const double d = distance(m_points[i], p); isExactlyAtMost(d, nearest)) {
                         nearest = d;
                         best = i;
                     }
@@ -89,7 +90,7 @@ private:
 // The part of a segment between two parameters, moved so that it ends exactly at p
 // and q, which are within a few tolerances of it.
 Segment partOf(const Segment& s, double from, double to, Vec2 p, Vec2 q) {
-    const bool whole = from == 0.0 && to == 1.0;
+    const bool whole = isExactly(from, 0.0) && isExactly(to, 1.0);
     if (whole && p == s.start() && q == s.end())
         return s;
     switch (s.kind()) {
@@ -207,7 +208,7 @@ private:
     std::size_t slotOf(double x) const {
         const auto at = std::ranges::lower_bound(m_ends, x);
         const auto k = static_cast<std::size_t>(at - m_ends.begin());
-        return at != m_ends.end() && *at == x ? 2 * k + 1 : 2 * k;
+        return at != m_ends.end() && isExactly(*at, x) ? 2 * k + 1 : 2 * k;
     }
 
     std::vector<double> m_ends;
@@ -301,7 +302,7 @@ bool Combiner::add(const Region& region, std::size_t operand) {
         if (!contour.closed())
             return false;
         const Bounds box = contour.bounds();
-        if (!(std::max({-box.min.x, -box.min.y, box.max.x, box.max.y}) < kLargest))
+        if (!isExactlyLess(std::max({-box.min.x, -box.min.y, box.max.x, box.max.y}), kLargest))
             return false;
         // Nearly every edge makes a part, only those shorter than the tolerance do not. Counted
         // before they take any memory.
@@ -387,7 +388,7 @@ bool Combiner::partSlowly(const Piece& a, const Piece& b, const Meeting& meeting
         for (int i = 1; i <= kChecks; ++i) {
             const double t = onA * i / (kChecks + 1);
             const Vec2 p = a.shape.pointAt(startOfA ? t : 1.0 - t);
-            if (distance(p, b.shape.pointAt(nearestParameter(b.shape, p))) > 2.0 * tol::kSamePoint)
+            if (!isSame(p, b.shape.pointAt(nearestParameter(b.shape, p)), 2.0 * tol::kSamePoint))
                 return false;
         }
         return true;
@@ -408,7 +409,8 @@ std::vector<Combiner::Cut> Combiner::shortening(const Piece& piece, std::vector<
     std::erase_if(cuts, [&](const Cut& cut) {
         const Vec2 at = m_nodes[cut.node];
         if (!(cut.t > last.t) || cut.node == last.node ||
-            distance(m_nodes[last.node], at) >= whole || distance(at, end) >= whole)
+            isExactlyAtMost(whole, distance(m_nodes[last.node], at)) ||
+            isExactlyAtMost(whole, distance(at, end)))
             return true;
         last = cut;
         return false;
@@ -445,13 +447,12 @@ bool Combiner::cutOnce(bool onlyShorter) {
     for (std::size_t i : order) {
         const Piece& p = m_pieces[i];
         std::size_t work = active.size();
-        std::erase_if(active, [&](std::size_t j) {
-            return m_pieces[j].box.max.x + tol::kSamePoint < p.box.min.x;
-        });
+        std::erase_if(active,
+                      [&](std::size_t j) { return isLess(m_pieces[j].box.max.x, p.box.min.x); });
         for (std::size_t j : active) {
             const Piece& q = m_pieces[j];
-            if ((p.checked && q.checked) || q.box.max.y + tol::kSamePoint < p.box.min.y ||
-                p.box.max.y + tol::kSamePoint < q.box.min.y)
+            if ((p.checked && q.checked) || isLess(q.box.max.y, p.box.min.y) ||
+                isLess(p.box.max.y, q.box.min.y))
                 continue;
             work += kMeeting;
             for (const Meeting& m : meetings(p.shape, q.shape)) {
@@ -503,7 +504,7 @@ bool Combiner::sameCourse(const Piece& a, const Piece& b) const {
     constexpr int kChecks = 7;
     for (int i = 1; i <= kChecks; ++i) {
         const Vec2 p = a.shape.pointAt(double(i) / (kChecks + 1));
-        if (distance(p, b.shape.pointAt(nearestParameter(b.shape, p))) > 2.0 * tol::kSamePoint)
+        if (!isSame(p, b.shape.pointAt(nearestParameter(b.shape, p)), 2.0 * tol::kSamePoint))
             return false;
     }
     return true;
@@ -562,7 +563,7 @@ void Combiner::countAlong(bool vertical, double probe, std::vector<Count>& count
         const Piece& p = m_pieces[i];
         order.push_back(i);
         const Vec2 d = m_nodes[p.end] - m_nodes[p.start];
-        if ((std::abs(d.y) >= std::abs(d.x)) != vertical)
+        if (isExactlyAtMost(std::abs(d.x), std::abs(d.y)) != vertical)
             continue;
         const Vec2 point = p.shape.pointAt(probe);
         rays.push_back({i, along(point, vertical), along(point, !vertical)});
@@ -606,11 +607,11 @@ void Combiner::countAlong(bool vertical, double probe, std::vector<Count>& count
                 const double mid = 0.5 * (low + high);
                 if (mid <= low || mid >= high)
                     break;
-                const bool above = along(p.shape.pointAt(mid), vertical) > ray.level;
+                const bool above = isExactlyLess(ray.level, along(p.shape.pointAt(mid), vertical));
                 (above == rises ? high : low) = mid;
             }
         }
-        return ray.from < along(p.shape.pointAt(low), !vertical);
+        return isExactlyLess(ray.from, along(p.shape.pointAt(low), !vertical));
     };
     // Seen from the start of the ray, a contour around it runs upwards on the right
     // and to the left above.
@@ -744,7 +745,7 @@ double Combiner::angleAt(std::size_t node, std::size_t piece, double radius) con
         const double mid = 0.5 * (low + high);
         if (mid <= low || mid >= high)
             break;
-        (distance(m_nodes[node], shape.pointAt(mid)) > radius ? high : low) = mid;
+        (isExactlyLess(radius, distance(m_nodes[node], shape.pointAt(mid))) ? high : low) = mid;
     }
     const Vec2 d = shape.pointAt(high) - m_nodes[node];
     return std::atan2(d.y, d.x);
@@ -778,7 +779,7 @@ std::vector<std::vector<Combiner::Step>> Combiner::link(const std::vector<Step>&
             double turn = choice ? back - angleAt(node, steps[i].piece, radius) : 0.0;
             if (turn < 0.0)
                 turn += 2.0 * std::numbers::pi;
-            if (turn < least) {
+            if (isExactlyLess(turn, least)) {
                 least = turn;
                 best = i;
             }
@@ -820,7 +821,7 @@ std::optional<Contour> Combiner::contourOf(const std::vector<Step>& loop) const 
         const Piece& p = m_pieces[a.piece];
         const Piece& q = m_pieces[b.piece];
         return p.source == q.source && a.forward == b.forward &&
-               (a.forward ? p.to == q.from : p.from == q.to);
+               (a.forward ? isExactly(p.to, q.from) : isExactly(p.from, q.to));
     };
     std::size_t first = 0;
     while (first < loop.size() &&
@@ -844,8 +845,8 @@ std::optional<Contour> Combiner::contourOf(const std::vector<Step>& loop) const 
             const double bulge = std::abs(std::tan(0.25 * source.sweep() * (q.to - p.from)));
             const double shift = distance(part.start(), source.pointAt(p.from)) +
                                  distance(part.end(), source.pointAt(q.to));
-            keeps = bulge <= 1.0 ||
-                    shift * (1.0 + (1.0 + bulge * bulge) / (2.0 * bulge)) <= tol::kSamePoint;
+            keeps =
+                bulge <= 1.0 || isNothing(shift * (1.0 + (1.0 + bulge * bulge) / (2.0 * bulge)));
         }
         return {a.forward ? part : part.reversed(), keeps};
     };
@@ -904,7 +905,7 @@ std::optional<std::vector<Contour>> Combiner::run(BooleanOperation operation,
             if (!contour)
                 return std::nullopt;
             // What is left between edges that nearly coincide.
-            if (std::abs(contour->signedArea()) > tol::kSamePoint * contour->length())
+            if (isSomething(std::abs(contour->signedArea()), tol::kSamePoint * contour->length()))
                 result.push_back(*std::move(contour));
         }
         return result;

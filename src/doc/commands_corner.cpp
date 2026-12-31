@@ -2,6 +2,7 @@
 #include "doc/commands_common.h"
 
 #include "geom/boolean.h"
+#include "geom/compare.h"
 #include "geom/corner.h"
 #include "geom/tolerance.h"
 
@@ -147,7 +148,7 @@ public:
         const auto look = [&](std::size_t vertex, Vec2 at) {
             bool near = false;
             for (Point& point : m_points)
-                if (geom::distance(point.at, at) <= geom::tol::kJoinGap)
+                if (geom::isSame(point.at, at, geom::tol::kJoinGap))
                     near = point.found = true;
             if (near)
                 found.push_back(vertex);
@@ -328,7 +329,7 @@ Result<SideOf> cutterSide(Work& work, Stretch stretch, const Arguments& argument
         const bool inside = wanted == u"inside";
         return SideOf([inside](const Sheet&, const Contour& contour) -> std::optional<Side> {
             const double area = contour.signedArea();
-            if (area == 0.0)
+            if (geom::isExactly(area, 0.0))
                 return std::nullopt;
             return (area > 0.0) == inside ? Side::Left : Side::Right;
         });
@@ -509,7 +510,7 @@ std::vector<Command> cornerCommands() {
                            "one from each end to its middle.")
                      .mm(),
                  Field::number("largest_deviation",
-                               "How far from 90 degrees a corner may be to be cut.")
+                               "Up to how far from 90 degrees a corner may be to be cut.")
                      .degrees()
                      .from(0)
                      .upTo(45)

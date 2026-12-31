@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/pdf_colour.h"
 
+#include "geom/compare.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -44,7 +46,9 @@ std::vector<double> numbers(File& file, const Value& value) {
 }
 
 double between(double x, double fromLow, double fromHigh, double low, double high) {
-    return fromHigh == fromLow ? low : low + (x - fromLow) * (high - low) / (fromHigh - fromLow);
+    return geom::isExactly(fromHigh, fromLow)
+               ? low
+               : low + (x - fromLow) * (high - low) / (fromHigh - fromLow);
 }
 
 // The white of the space becomes that of the screen.

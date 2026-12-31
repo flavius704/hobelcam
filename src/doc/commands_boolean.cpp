@@ -2,6 +2,7 @@
 #include "doc/commands_common.h"
 
 #include "geom/boolean.h"
+#include "geom/compare.h"
 #include "geom/offset.h"
 #include "geom/tolerance.h"
 
@@ -31,7 +32,8 @@ Result<bool> storableContours(const std::vector<geom::Contour>& contours, const 
             }
     }
     const auto far = [](geom::Vec2 p) {
-        return std::abs(p.x) > kLargestCoordinate || std::abs(p.y) > kLargestCoordinate;
+        return geom::isExactlyLess(kLargestCoordinate, std::abs(p.x)) ||
+               geom::isExactlyLess(kLargestCoordinate, std::abs(p.y));
     };
     if (!all.empty() && (far(all.min) || far(all.max)))
         return refusal("out_of_range",
@@ -289,9 +291,9 @@ public:
         auto next = std::lower_bound(
             m_contours.begin(), m_contours.end(), box.min.x - apart - m_widest,
             [](const Boxed& contour, double left) { return contour.box.min.x < left; });
-        for (; next != m_contours.end() && next->box.min.x <= box.max.x + apart; ++next)
-            if (next->box.max.x >= box.min.x - apart && next->box.min.y <= box.max.y + apart &&
-                next->box.max.y >= box.min.y - apart)
+        for (; next != m_contours.end() && geom::isAtMost(next->box.min.x, box.max.x, apart);
+             ++next)
+            if (!geom::areApart(next->box, box, apart))
                 reaching.contours.push_back(*next->contour);
         return reaching;
     }
@@ -439,7 +441,7 @@ Result<QJsonObject> offsetObjects(CommandContext& context, const Arguments& argu
     const auto places = editableObjects(context, arguments);
     if (!places)
         return places.error();
-    if (std::abs(distance) <= geom::tol::kSamePoint)
+    if (geom::isNothing(std::abs(distance)))
         return refusal("out_of_range",
                        QStringLiteral("The distance has to be more than %1 mm, in or out.")
                            .arg(geom::tol::kSamePoint),

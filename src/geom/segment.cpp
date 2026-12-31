@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/segment.h"
 
+#include "geom/compare.h"
 #include "geom/polynomial.h"
 #include "geom/tolerance.h"
 
@@ -40,7 +41,7 @@ double arcAreaFactor(double bulge) {
     // Below this angle, sweep - sin(sweep) loses too many digits, and the first
     // two terms of the series are exact to 1e-11.
     constexpr double kSeriesBelow = 1e-2;
-    if (std::abs(sweep) < kSeriesBelow)
+    if (isExactlyLess(std::abs(sweep), kSeriesBelow))
         return sweep / 12.0 * (1.0 + sweep * sweep / 30.0);
     const double s = sineOfHalf(bulge);
     return (sweep - std::sin(sweep)) / (8.0 * s * s);
@@ -79,7 +80,7 @@ double adaptiveLength(const Cubic& cubic, double from, double to, double whole, 
     const double left = gaussLength(cubic, from, mid);
     const double right = gaussLength(cubic, mid, to);
     // Not the other way round: numbers too large to reckon with must end it too.
-    if (depth == 0 || !(std::abs(left + right - whole) > allowed))
+    if (depth == 0 || !isSomething(std::abs(left + right - whole), allowed))
         return left + right;
     return adaptiveLength(cubic, from, mid, left, 0.5 * allowed, depth - 1) +
            adaptiveLength(cubic, mid, to, right, 0.5 * allowed, depth - 1);
@@ -140,7 +141,7 @@ std::array<double, 2> quadraticRoots(double a, double b, double c) {
     if (discriminant < 0.0)
         return {none, none};
     const double q = -0.5 * (b + std::copysign(std::sqrt(discriminant), b));
-    return {a != 0.0 ? q / a : none, q != 0.0 ? c / q : none};
+    return {!isExactly(a, 0.0) ? q / a : none, !isExactly(q, 0.0) ? c / q : none};
 }
 
 // Number of cubics needed for an arc so that the error stays within tol::kCurve
@@ -158,7 +159,7 @@ int cubicsForArc(double sweep, double radius, double scale) {
         const double c = std::cos(quarter);
         const double cube = s * s * s;
         const double error = radius * scale * (2.0 / 27.0) * cube * cube / (c * c);
-        if (!(error > tol::kCurve))
+        if (!isSomething(error, tol::kCurve))
             break;
     }
     return count;
@@ -172,7 +173,7 @@ Segment Segment::line(Vec2 start, Vec2 end) {
 
 Segment Segment::arc(Vec2 start, Vec2 end, double bulge) {
     const double height = std::abs(bulge) * 0.5 * distance(start, end);
-    if (height < tol::kFlatArc) // false for NaN, which Contour then refuses
+    if (isNothing(height, tol::kFlatArc)) // false for NaN, which Contour then refuses
         return line(start, end);
     Segment result(Kind::Arc, start, end);
     result.m_bulge = bulge;
@@ -189,6 +190,11 @@ Segment Segment::cubic(Vec2 start, Vec2 control1, Vec2 control2, Vec2 end) {
 double Segment::bulge() const {
     assert(m_kind == Kind::Arc);
     return m_bulge;
+}
+
+bool Segment::isMoreThanHalf() const {
+    // The bulge is the tangent of a quarter of the sweep, so near 1 it changes half as fast.
+    return isMore(std::abs(bulge()), 1.0, 0.5 * tol::kSameWay);
 }
 
 double Segment::sweep() const {
@@ -218,9 +224,9 @@ Vec2 Segment::control2() const {
 }
 
 Vec2 Segment::pointAt(double t) const {
-    if (t == 0.0)
+    if (isExactly(t, 0.0))
         return m_start;
-    if (t == 1.0)
+    if (isExactly(t, 1.0))
         return m_end;
     const Vec2 chord = m_end - m_start;
     switch (m_kind) {

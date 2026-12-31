@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/sheet_index.h"
 
+#include "geom/compare.h"
 #include "geom/corner.h"
 #include "geom/intersect.h"
 #include "geom/path.h"
@@ -62,14 +63,14 @@ void findCentres(const geom::Contour& contour, std::vector<geom::Vec2>& centres)
     std::optional<geom::Vec2> centre;
     double sweep = 0.0;
     const auto take = [&] {
-        if (centre && std::abs(sweep) >= kWideArc)
+        if (centre && geom::isAtLeast(std::abs(sweep), kWideArc, geom::tol::kSameAngle))
             centres.push_back(*centre);
         centre.reset();
         sweep = 0.0;
     };
     for (const geom::Segment& segment : contour.segments()) {
         const bool isArc = segment.kind() == geom::Segment::Kind::Arc;
-        if (!isArc || (centre && geom::distance(*centre, segment.centre()) > geom::tol::kCurve))
+        if (!isArc || (centre && !geom::isSame(*centre, segment.centre(), geom::tol::kCurve)))
             take();
         if (!isArc)
             continue;
@@ -92,11 +93,12 @@ public:
 
     void offer(Snap::Kind kind, geom::Vec2 at) {
         const double distance = geom::distance(at, m_point);
-        if (distance > m_reach)
+        if (geom::isExactlyLess(m_reach, distance))
             return;
         // The kind decides only what the distance does not.
         const double cost = distance + kSameDistance * m_reach * static_cast<double>(kind);
-        if (kind == Snap::Kind::Outline ? distance < m_outlineCost : cost < m_cost) {
+        if (kind == Snap::Kind::Outline ? geom::isExactlyLess(distance, m_outlineCost)
+                                        : cost < m_cost) {
             (kind == Snap::Kind::Outline ? m_outline : m_place) = Snap{kind, at};
             (kind == Snap::Kind::Outline ? m_outlineCost : m_cost) =
                 kind == Snap::Kind::Outline ? distance : cost;
@@ -111,7 +113,7 @@ public:
             offer(Snap::Kind::Middle, segment.pointAt(0.5));
         const geom::Vec2 near = segment.pointAt(geom::nearestParameter(segment, m_point));
         const double distance = geom::distance(near, m_point);
-        if (distance > m_reach)
+        if (geom::isExactlyLess(m_reach, distance))
             return;
         offer(Snap::Kind::Outline, near);
         m_near.push_back({distance, segment});
@@ -230,7 +232,7 @@ void SheetIndex::eachNear(const std::vector<std::shared_ptr<const Shape>>& shape
             const geom::ContourPlace place = geom::nearestPlace(contours[i], point);
             const double distance =
                 geom::distance(contours[i].segments()[place.segment].pointAt(place.t), point);
-            if (distance <= reach)
+            if (geom::isExactlyAtMost(distance, reach))
                 visit(Outline{shape->drawable, i}, distance);
         }
     }
@@ -243,7 +245,7 @@ SheetIndex::nearestOf(const std::vector<std::shared_ptr<const Shape>>& shapes, g
     double least = reach;
     eachNear(shapes, point, reach, [&](Outline outline, double distance) {
         // Of equally near ones the last, which is the one in front.
-        if (distance > least + geom::tol::kSamePoint)
+        if (geom::isMore(distance, least))
             return;
         least = std::min(least, distance);
         best = std::move(outline);
@@ -297,8 +299,9 @@ std::optional<SheetIndex::Corner> SheetIndex::cornerAt(geom::Vec2 point, double 
                 for (std::size_t vertex = first; vertex < last; ++vertex) {
                     const double distance = geom::distance(segments[vertex].start(), point);
                     // Of equally near ones the last, which is the one in front.
-                    if (distance > least + geom::tol::kSamePoint ||
-                        std::abs(geom::turnAt(contours[i], vertex)) < leastTurn)
+                    if (geom::isMore(distance, least) ||
+                        geom::isLess(std::abs(geom::turnAt(contours[i], vertex)), leastTurn,
+                                     geom::tol::kSameAngle))
                         continue;
                     least = std::min(least, distance);
                     best = Corner{{shape->drawable, i}, vertex};

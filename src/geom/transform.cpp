@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/transform.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 
 #include <algorithm>
@@ -14,11 +15,11 @@ Transform Transform::rotationDegrees(double degrees, Vec2 about) {
     const double turn = std::remainder(degrees, 360.0);
     double cosine = 0.0;
     double sine = 0.0;
-    if (turn == 0.0) {
+    if (isExactly(turn, 0.0)) {
         cosine = 1.0;
-    } else if (std::abs(turn) == 90.0) {
-        sine = turn > 0 ? 1.0 : -1.0;
-    } else if (std::abs(turn) == 180.0) {
+    } else if (isExactly(std::abs(turn), 90.0)) {
+        sine = turn > 0.0 ? 1.0 : -1.0;
+    } else if (isExactly(std::abs(turn), 180.0)) {
         cosine = -1.0;
     } else {
         cosine = std::cos(turn * std::numbers::pi / 180.0);
@@ -44,13 +45,14 @@ bool Transform::keepsCircles() const {
     const double uniform = std::hypot(a + d, b - c);
     const double stretch = std::hypot(a - d, b + c);
     // One of the two vanishes: stretch without mirroring, uniform with it.
-    return std::min(uniform, stretch) <= tol::kCircleDistortion * std::max(uniform, stretch);
+    return isNothing(std::min(uniform, stretch),
+                     tol::kCircleDistortion * std::max(uniform, stretch));
 }
 
 std::optional<Transform> Transform::inverse() const {
     const double det = determinant();
     const double scale = largestScale();
-    if (!(std::abs(det) > tol::kFlattened * scale * scale))
+    if (!isSomething(std::abs(det), tol::kFlattened * scale * scale))
         return std::nullopt;
     Transform result{d / det, -b / det, -c / det, a / det, 0.0, 0.0};
     const Vec2 origin = result.applyToVector({e, f});

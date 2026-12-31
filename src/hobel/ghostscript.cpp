@@ -2,6 +2,7 @@
 #include "hobel/ghostscript.h"
 
 #include "geom/bounds.h"
+#include "geom/compare.h"
 #include "io/pdf_read.h"
 
 #include <QDir>
@@ -731,10 +732,10 @@ Result<qint64> convertPostScript(const doc::CommandContext& context, QByteArrayV
         if (!fine)
             return fine.error();
         const qint64 now = missingIn(fine.value(), expected);
-        missing = around == margin ? now : std::min(missing, now);
+        missing = geom::isExactly(around, margin) ? now : std::min(missing, now);
         if (missing == 0)
             break;
-        if (around == margin)
+        if (geom::isExactly(around, margin))
             continue;
         const auto closer = contentOf(closerRoughPage(bounds), false);
         if (closer)

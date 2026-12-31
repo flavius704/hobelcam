@@ -164,6 +164,23 @@ private slots:
         QCOMPARE(d.drawn(), str("v2: 830,0 830,1250"));
     }
 
+    // Turned, a line is upright but for its last digits, and still the line to replace.
+    void knowsItsTurnedLine() {
+        for (const double angle : {90.0, -90.0, 180.0, 270.0, 30.0}) {
+            Drawing d;
+            d.rectangle(0, 0, 500, 500);
+            ACCEPTED(d.cut(10));
+            const QString line = d.said("id");
+            for (const double turn : {angle, 360.0 - angle})
+                ACCEPTED(d.run("transform.rotate", {{str("objects"), line},
+                                                    {str("angle"), turn},
+                                                    {str("about"), at(1234.5, 321.7)}}));
+            ACCEPTED(d.cut(20));
+            QCOMPARE(d.said("id"), line);
+            QCOMPARE(d.drawn(), line + str(": 520,0 520,1250"));
+        }
+    }
+
     void turnsIfAllowed() {
         Drawing d;
         d.rectangle(0, 0, 490, 1250);

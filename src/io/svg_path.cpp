@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/svg_path.h"
 
+#include "geom/compare.h"
 #include "geom/contour.h"
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
@@ -47,7 +48,7 @@ public:
         const Vec2 from = m_toSheet(m_at);
         const Vec2 to = m_toSheet(m_start);
         // What rounding leaves between two points that are the same is no line.
-        if (geom::distance(from, to) >= geom::tol::kSamePoint || m_segments.empty())
+        if (!geom::isSame(from, to) || m_segments.empty())
             push(Segment::line(from, to));
         finish(true);
         m_at = m_start;
@@ -85,7 +86,7 @@ void Pen::arcTo(double rx, double ry, double tilt, bool large, bool positive, Ve
         return;
     rx = std::abs(rx);
     ry = std::abs(ry);
-    if (rx == 0 || ry == 0) {
+    if (geom::isExactly(rx, 0.0) || geom::isExactly(ry, 0.0)) {
         lineTo(p);
         return;
     }
@@ -95,7 +96,7 @@ void Pen::arcTo(double rx, double ry, double tilt, bool large, bool positive, Ve
     Vec2 half = back.applyToVector((from - p) * 0.5);
     half = {half.x / rx, half.y / ry};
     const double size = geom::length(half);
-    if (!std::isfinite(size) || size == 0) {
+    if (!std::isfinite(size) || geom::isExactly(size, 0.0)) {
         lineTo(p);
         return;
     }

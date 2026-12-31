@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
+#include "geom/compare.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -32,7 +34,7 @@ template <std::size_t N> int roundedSign(const std::array<double, N>& polynomial
     }
     const double unit = 0.5 * std::numeric_limits<double>::epsilon();
     const double error = 2.0 * static_cast<double>(N) * unit * size;
-    return std::abs(value) <= error ? 0 : (value > 0.0 ? 1 : -1);
+    return isNothing(std::abs(value), error) ? 0 : (value > 0.0 ? 1 : -1);
 }
 
 // Where a polynomial changes sign inside 0 to 1, in rising order. It reports only sign
@@ -113,9 +115,9 @@ std::vector<double> bernsteinSignChanges(const std::array<double, N>& polynomial
         int count = 0;
         double last = 0.0;
         for (double value : r.values) {
-            if (value == 0.0)
+            if (isExactly(value, 0.0))
                 continue;
-            count += last != 0.0 && (value > 0.0) != (last > 0.0);
+            count += !isExactly(last, 0.0) && (value > 0.0) != (last > 0.0);
             last = value;
         }
         return count;
@@ -136,7 +138,7 @@ std::vector<double> bernsteinSignChanges(const std::array<double, N>& polynomial
         }
         const auto [left, right] = halve(range);
         // A root exactly in the middle changes the sign in neither half.
-        if (right.values.front() == 0.0 && changes(left) + changes(right) < count)
+        if (isExactly(right.values.front(), 0.0) && changes(left) + changes(right) < count)
             found.push_back(left.to);
         open.push_back(right);
         open.push_back(left);

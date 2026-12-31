@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/text_refusal.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 #include "shell/number_text.h"
 
@@ -27,7 +28,7 @@ QString refusalText(const QString& code, const QString& message, const QJsonObje
         return message;
     const double width = number(data, "width");
     const double length = number(data, "length");
-    if (width > length + geom::tol::kLength)
+    if (geom::isMore(width, length, geom::tol::kLength))
         return Say::tr("The text is %1 mm long and the line only %2 mm. Make the letters smaller "
                        "or bring them closer together, or take a longer line.")
             .arg(lengthText(width), lengthText(length));

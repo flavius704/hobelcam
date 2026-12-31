@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/svg_read.h"
 
+#include "geom/compare.h"
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
 #include "io/import_builder.h"
@@ -217,7 +218,7 @@ std::optional<SvgOutline> Reader::outlineOf(const SvgNode& node, const Around& a
         if (wrong || rx < 0 || ry < 0)
             return {};
         SvgOutline result;
-        if (rx == 0 || ry == 0)
+        if (geom::isExactly(rx, 0.0) || geom::isExactly(ry, 0.0))
             return result;
         const std::optional<geom::Contour> contour =
             geom::ellipseOutline(centre, rx, ry, around.toSheet);
@@ -252,7 +253,7 @@ std::optional<SvgOutline> Reader::outlineOf(const SvgNode& node, const Around& a
     const Vec2 size{get(u"width", width), get(u"height", height)};
     if (wrong || size.x < 0 || size.y < 0)
         return {};
-    if (size.x == 0 || size.y == 0)
+    if (geom::isExactly(size.x, 0.0) || geom::isExactly(size.y, 0.0))
         return SvgOutline{};
     const std::optional<double> rx = radius(u"rx", width);
     const std::optional<double> ry = radius(u"ry", height);
@@ -426,8 +427,7 @@ bool Reader::noteWindows(const std::vector<geom::Contour>& contours, Window* win
         const double margin =
             geom::tol::kJoinGap / std::sqrt(std::abs(window->toSheet.determinant()));
         const auto shows = [&](const geom::Bounds& all) {
-            return all.min.x >= shown.min.x - margin && all.min.y >= shown.min.y - margin &&
-                   all.max.x <= shown.max.x + margin && all.max.y <= shown.max.y + margin;
+            return geom::isInside(all, shown, margin);
         };
         for (std::size_t i = 0; i < contours.size(); ++i) {
             // Nearly always enough, and it takes no time.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/path.h"
 
+#include "geom/compare.h"
 #include "geom/intersect.h"
 #include "geom/overlap.h"
 #include "geom/tolerance.h"
@@ -23,13 +24,7 @@ namespace hobel::geom {
 namespace {
 
 bool samePlace(Vec2 p, Vec2 q) {
-    return distance(p, q) <= tol::kSamePoint;
-}
-
-bool apart(const Bounds& a, const Bounds& b) {
-    const double gap = tol::kSamePoint;
-    return a.max.x + gap < b.min.x || b.max.x + gap < a.min.x || a.max.y + gap < b.min.y ||
-           b.max.y + gap < a.min.y;
+    return isSame(p, q);
 }
 
 // A position along a contour. Always t < 1: the end of segment i is (i + 1, 0),
@@ -75,9 +70,7 @@ public:
     Position position(std::size_t segment, double t) const {
         const Segment& s = m_segments[segment];
         const Vec2 p = s.pointAt(t);
-        const auto isShort = [&](double a, double b) {
-            return part(s, a, b).length() <= tol::kSamePoint;
-        };
+        const auto isShort = [&](double a, double b) { return isNothing(part(s, a, b).length()); };
         if (t <= 0.0 || (t < 1.0 && samePlace(p, s.start()) && isShort(0.0, t)))
             return {segment, 0.0};
         if (t >= 1.0 || (samePlace(p, s.end()) && isShort(t, 1.0)))
@@ -138,9 +131,9 @@ public:
             return false;
         if (b < a)
             std::swap(a, b);
-        if (a == b || lengthBetween(a, b) <= tol::kSamePoint)
+        if (a == b || isNothing(lengthBetween(a, b)))
             return true;
-        return closed() && lengthBetween(b, a) <= tol::kSamePoint;
+        return closed() && isNothing(lengthBetween(b, a));
     }
 
     // Sorted, with positions that are one place kept once. Only some once `asking` stops.
@@ -211,7 +204,7 @@ std::vector<Position> meetingsOn(const Contour& contour, const std::vector<Conto
     std::vector<const Segment*> others;
     const Bounds reach = contour.bounds();
     for (const Contour& cutter : cutters)
-        if (!apart(reach, cutter.bounds()))
+        if (!areApart(reach, cutter.bounds()))
             for (const Segment& s : cutter.segments())
                 others.push_back(&s);
     const detail::BoxTree ownTree = treeOf(own, asking);
@@ -262,7 +255,7 @@ std::optional<std::vector<Segment>> movedStart(const Segment& s, Vec2 p) {
     if (p == s.start())
         return std::vector{s};
     std::vector<Segment> parts{s};
-    if (s.kind() == Segment::Kind::Arc && std::abs(s.bulge()) > 1.0) {
+    if (s.kind() == Segment::Kind::Arc && s.isMoreThanHalf()) {
         const auto [first, second] = s.split(0.5);
         parts = {first, second};
     }
@@ -310,7 +303,7 @@ std::optional<Segment> smooth(const Segment& before, const Segment& after) {
         reach;
     const bool pointAtEachOther = dot(chord, leaving) > 0.0 && dot(chord, arriving) > 0.0;
     // One that has to turn back needs some room for it, or it runs over the ends.
-    if (beside > (pointAtEachOther ? tol::kSamePoint : tol::kCurve))
+    if (isSomething(beside, pointAtEachOther ? tol::kSamePoint : tol::kCurve))
         return Segment::cubic(from, from + reach * leaving, to - reach * arriving, to);
     if (pointAtEachOther)
         return Segment::line(from, to);
@@ -319,7 +312,7 @@ std::optional<Segment> smooth(const Segment& before, const Segment& after) {
 
 // Ends that meet get no line or curve of their own, which would be too short for any use.
 bool meet(Vec2 p, Vec2 q) {
-    return distance(p, q) <= tol::kJoinGap;
+    return isAtMost(distance(p, q), tol::kJoinGap);
 }
 
 // Moves the two ends together.
@@ -423,7 +416,7 @@ double effectiveGap(double gap) {
 }
 
 bool withinGap(Vec2 a, Vec2 b, double gap) {
-    return distance(a, b) <= gap + tol::kSamePoint;
+    return isAtMost(distance(a, b), gap);
 }
 
 } // namespace
@@ -435,7 +428,7 @@ ContourPlace nearestPlace(const Contour& contour, Vec2 p) {
     for (std::size_t i = 0; i < segments.size(); ++i) {
         const double t = nearestParameter(segments[i], p);
         const double d = distance(segments[i].pointAt(t), p);
-        if (d < bestDistance) {
+        if (isExactlyLess(d, bestDistance)) {
             bestDistance = d;
             best = {i, t};
         }
@@ -631,7 +624,7 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
         // is so short that all of it counts as met by one place, it cannot tell.
         const Vec2 from = centre + rotated(tip - centre, side * rest / 4.0);
         const Vec2 to = centre + rotated(half - centre, side * rest / 4.0);
-        if (distance(from, tip) > 4.0 * tol::kSamePoint)
+        if (!isSame(from, tip, 4.0 * tol::kSamePoint))
             overTheCut = {Segment::arc(from, to, bulge), turned + rest / 4.0, rest / 2.0,
                           rest / 4.0};
     }
@@ -648,8 +641,14 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
         double together;
     };
     std::vector<Joined> joined;
+    // At the largest coordinates the calculation knows no place to tol::kSamePoint: each of the two
+    // compared is off by some units in the last place.
+    constexpr double kUnits = 16.0;
     const auto touches = [](const Segment& segment, Vec2 p) {
-        return samePlace(segment.pointAt(nearestParameter(segment, p)), p);
+        const double known = kUnits * std::numeric_limits<double>::epsilon() *
+                             std::max(std::abs(p.x), std::abs(p.y));
+        return isSame(segment.pointAt(nearestParameter(segment, p)), p,
+                      std::max(tol::kSamePoint, known));
     };
     // Whether `a` runs along `b` between two of its places, themselves left out.
     const auto runsAlong = [&](const Segment& a, double from, double to, const Segment& b) {
@@ -677,7 +676,7 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
         constexpr double kMuchLonger = 10.0;
         alongTheCircle += before.length();
         const bool isSame =
-            apartBy < tol::kSameCurvature * std::abs(curvature) ||
+            isNothing(apartBy, tol::kSameCurvature * std::abs(curvature)) ||
             (isOnCircle &&
              alongTheCircle > kMuchLonger * std::sqrt(2.0 * tol::kSamePoint / std::abs(curvature)));
         const double together = isSame
@@ -703,21 +702,22 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
         // Takes the first meeting on the run that counts. Says whether there was one at the cut.
         const auto look = [&](const Run& run) {
             const Segment& way = run.way;
-            if (samePlace(way.start(), way.end()) || (first && first->sweep <= run.before) ||
-                apart(way.bounds(), obstacle->bounds()))
+            if (samePlace(way.start(), way.end()) ||
+                (first && isExactlyAtMost(first->sweep, run.before)) ||
+                areApart(way.bounds(), obstacle->bounds()))
                 return false;
             // Two that touch smoothly are so close there that rounding moves the place where they
             // are found to meet along both. It is still the one place.
             const auto meetsAt = [&](const Meeting& m, double t) {
                 const Vec2 place = way.pointAt(t);
                 return samePlace(m.point, place) ||
-                       (distance(m.point, place) < tol::kJoinGap && touches(*obstacle, place) &&
-                        runsAlong(way, m.ta, t, *obstacle));
+                       (isLess(distance(m.point, place), tol::kJoinGap) &&
+                        touches(*obstacle, place) && runsAlong(way, m.ta, t, *obstacle));
             };
             // What lies between a neighbour and the arc is on the circle, or it would not be one.
             const auto leadsToTheStart = [&](const Meeting& m) {
                 return neighbour != joined.end() &&
-                       distance(m.point, last.start()) < neighbour->together &&
+                       isExactlyLess(distance(m.point, last.start()), neighbour->together) &&
                        runsAlong(way, m.ta, nearestParameter(way, obstacle->end()), *obstacle);
             };
             const bool isOverTheCut = overTheCut && &run == &*overTheCut;
@@ -732,7 +732,7 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
                     continue;
                 }
                 const double sweep = run.before + run.turn * m.ta;
-                if (first && first->sweep <= sweep)
+                if (first && isExactlyAtMost(first->sweep, sweep))
                     continue;
                 // Not where it already ends; and an arc never closes on itself. If little is left
                 // of the circle, a neighbour can be along all of it, so every run has to ask.
@@ -755,8 +755,9 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
     if (!isArc) {
         segments.back() = Segment::line(last.start(), first->point);
     } else {
-        const double bulge = first->sweep < first->left ? std::tan(first->sweep / 4.0)
-                                                        : 1.0 / std::tan(first->left / 4.0);
+        const double bulge = isExactlyLess(first->sweep, first->left)
+                                 ? std::tan(first->sweep / 4.0)
+                                 : 1.0 / std::tan(first->left / 4.0);
         segments.back() = Segment::arc(last.start(), first->point, side * bulge);
     }
     return {PathResult::Done, {contourOf(std::move(segments), false)}};
@@ -770,12 +771,12 @@ bool isStraight(const Contour& contour) {
     const Vec2 start = contour.start();
     Vec2 farthest = start;
     for (const Segment& s : segments)
-        if (distance(start, s.end()) > distance(start, farthest))
+        if (isExactlyLess(distance(start, farthest), distance(start, s.end())))
             farthest = s.end();
     const Vec2 along = farthest - start;
     const double size = length(along);
     return std::ranges::all_of(segments, [&](const Segment& s) {
-        return std::abs(cross(along, s.end() - start)) <= tol::kCurve * size;
+        return isNothing(std::abs(cross(along, s.end() - start)), tol::kCurve * size);
     });
 }
 
@@ -844,14 +845,14 @@ bool enclosesNothing(const Contour& contour) {
             if (ways != 0 && changes[c + 1].first > changes[c].first)
                 alone += detail::part(segment, changes[c].first, changes[c + 1].first).length();
         }
-        if (alone > tol::kJoinGap)
+        if (isMore(alone, tol::kJoinGap))
             return false;
     }
     return true;
 }
 
 bool runsBack(const Segment& before, const Segment& after, double width) {
-    const bool beforeIsShorter = before.length() <= after.length();
+    const bool beforeIsShorter = isAtMost(before.length(), after.length());
     const Segment& shorter = beforeIsShorter ? before : after;
     const Segment& longer = beforeIsShorter ? after : before;
     // Near where they meet everything is close, so a short one has to be closer.
@@ -860,7 +861,7 @@ bool runsBack(const Segment& before, const Segment& after, double width) {
     // not tell: in a tight bend a true copy has another one at the nearest point.
     return std::ranges::all_of(std::array{0.5, 0.25, 0.75}, [&](double t) {
         const Vec2 place = shorter.pointAt(t);
-        return distance(longer.pointAt(nearestParameter(longer, place)), place) <= width;
+        return isSame(longer.pointAt(nearestParameter(longer, place)), place, width);
     });
 }
 
@@ -880,7 +881,7 @@ public:
                 if (found == m_cells.end())
                     continue;
                 for (const auto& [q, value] : found->second)
-                    if (distance(p, q) <= m_reach && !visit(value))
+                    if (isExactlyAtMost(distance(p, q), m_reach) && !visit(value))
                         return;
             }
     }
@@ -914,7 +915,7 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
         none.isStopped = true;
         return none;
     };
-    const double reach = gap + tol::kSamePoint; // as withinGap()
+    const double reach = upTo(gap); // as withinGap()
     // End e is the start of contour e / 2 if e is even, its end if odd.
     const auto endPoint = [&](std::size_t e) {
         const Contour& c = contours[e / 2];
@@ -1017,11 +1018,10 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
                     ways.push_back({a, b, distance(endPoint(a), endPoint(b)),
                                     midpoint(endPoint(a), endPoint(b))});
             const double least = std::ranges::min(ways, {}, &Way::distance).distance;
-            std::erase_if(ways, [&](const Way& w) { return w.distance > least + tol::kSamePoint; });
+            std::erase_if(ways, [&](const Way& w) { return isMore(w.distance, least); });
             const Way first = std::ranges::min(ways, [](const Way& x, const Way& y) {
-                return std::abs(x.middle.x - y.middle.x) > tol::kSamePoint
-                           ? x.middle.x < y.middle.x
-                           : x.middle.y < y.middle.y;
+                return !isSame(x.middle.x, y.middle.x) ? x.middle.x < y.middle.x
+                                                       : x.middle.y < y.middle.y;
             });
             const bool isShared = std::ranges::any_of(
                 ways, [&](const Way& w) { return (w.a == first.a) != (w.b == first.b); });
@@ -1075,7 +1075,7 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
         if (from != to) {
             group[from] = to;
             lengths[to] += lengths[from];
-        } else if (lengths[to] <= reach) {
+        } else if (isExactlyAtMost(lengths[to], reach)) {
             // Within one chain the only free ends are its own two, so this would close it.
             // These are near each other only because the whole chain is that short.
             continue;

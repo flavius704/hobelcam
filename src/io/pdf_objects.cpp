@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/pdf_objects.h"
 
+#include "geom/compare.h"
 #include "geom/number.h"
 
 #include <algorithm>
@@ -90,7 +91,7 @@ std::optional<double> Value::number() const {
 
 std::optional<qint64> Value::integer() const {
     const auto it = number();
-    if (!it || std::abs(*it) > kLargestInteger || *it != std::floor(*it))
+    if (!it || std::abs(*it) > kLargestInteger || !geom::isExactly(*it, std::floor(*it)))
         return {};
     return static_cast<qint64>(*it);
 }

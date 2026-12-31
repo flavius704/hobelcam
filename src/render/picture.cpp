@@ -3,6 +3,7 @@
 
 #include "doc/selector.h"
 #include "doc/session.h"
+#include "geom/compare.h"
 
 #include <QBuffer>
 #include <QElapsedTimer>
@@ -75,7 +76,7 @@ std::optional<QLineF> clipped(QPointF from, QPointF to, const QRectF& inside) {
     const QPointF way = to - from;
     // Each side as: from + t way is inside where t step <= room.
     const auto cut = [&](double step, double room) {
-        if (step == 0.0)
+        if (geom::isExactly(step, 0.0))
             return room >= 0.0;
         const double t = room / step;
         if (step < 0.0)

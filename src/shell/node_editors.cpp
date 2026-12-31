@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/node_editors.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 
 #include <algorithm>
@@ -60,14 +61,14 @@ NodeEditors::Spot NodeEditors::spotAt(Vec2 point, double reach) const {
         // As in one object: any node goes before the segments, a node before a handle on it, and
         // of nodes on each other a chosen one before the one in front.
         // The node must stay ahead of the handle by more than what counts as equal.
-        const double counted = isHandle ? distance + 3.0 * geom::tol::kSamePoint : distance;
+        const double counted =
+            isHandle ? geom::upTo(distance, 3.0 * geom::tol::kSamePoint) : distance;
         const bool isChosen = m_each[i].isChosen(spot);
         const bool isOther = best.kind == Kind::None || isSegment != (best.kind == Kind::Segment);
         if (best.kind != Kind::None) {
-            const double same = geom::tol::kSamePoint;
             if (isOther ? isSegment
-                        : counted > least + same ||
-                              (counted >= least - same && isBestChosen && !isChosen))
+                        : geom::isMore(counted, least) ||
+                              (geom::isAtLeast(counted, least) && isBestChosen && !isChosen))
                 continue;
         }
         best = {spot, i};

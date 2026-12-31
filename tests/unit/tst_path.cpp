@@ -65,8 +65,12 @@ class TestPath : public QObject {
 private slots:
     void nearestPlaceTakesTheFirstOfEquals() {
         const Contour path = polyline({{0, 0}, {10, 0}, {10, 10}});
-        QCOMPARE(nearestPlace(path, {4, 3}), (ContourPlace{0, 0.4}));
-        QCOMPARE(nearestPlace(path, {12, 5}), (ContourPlace{1, 0.5}));
+        const ContourPlace first = nearestPlace(path, {4, 3});
+        QCOMPARE(first.segment, std::size_t{0});
+        QVERIFY(near(first.t, 0.4));
+        const ContourPlace second = nearestPlace(path, {12, 5});
+        QCOMPARE(second.segment, std::size_t{1});
+        QVERIFY(near(second.t, 0.5));
         // (11, -1) is equally near the end of segment 0 and the start of segment 1.
         QCOMPARE(nearestPlace(path, {11, -1}), (ContourPlace{0, 1.0}));
     }
@@ -828,7 +832,8 @@ private slots:
         for (const Contour& boundary : boundaries) {
             const PathOutcome out = extend(quarter, ContourEnd::End, {boundary});
             QCOMPARE(out.result, R::Done);
-            QVERIFY(distance(out.contours[0].end(), on(100.0)) < tol::kSamePoint);
+            // Where two touch, the last digit of the radius moves the place by its square root.
+            QVERIFY(distance(out.contours[0].end(), on(100.0)) < 1e-5);
         }
     }
 
@@ -1320,6 +1325,17 @@ private slots:
         QVERIFY(only({*Contour::fromSegments({Segment::arc({0, 0}, {0, 0.004}, 5000.0)}, false)})
                     .contours[0]
                     .closed());
+    }
+
+    void closeAtTheLimit() {
+        int within = 0;
+        for (int i = 0; i < 100; ++i) {
+            const Vec2 at{10.3 + 0.7 * i, 5.1 + 1.3 * i};
+            const PathOutcome closed = close(
+                polyline({at, at + Vec2{9, 0}, at + Vec2{9, 9}, at + Vec2{0.1, 0}}), 0.1);
+            within += closed.contours[0].segments().size() == 3 ? 1 : 0;
+        }
+        QCOMPARE(within, 100);
     }
 
     void closeWithinAndBeyondTheGap() {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/pdf_content.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 
 #include <QHash>
@@ -158,10 +159,7 @@ std::vector<double> numbersOf(const Array* array) {
 
 bool contains(const geom::Bounds& outer, const geom::Bounds& inner) {
     // Programs write what is clipped and the clip with different rounding.
-    constexpr double kGap = geom::tol::kJoinGap;
-    return inner.empty() ||
-           (inner.min.x >= outer.min.x - kGap && inner.min.y >= outer.min.y - kGap &&
-            inner.max.x <= outer.max.x + kGap && inner.max.y <= outer.max.y + kGap);
+    return inner.empty() || geom::isInside(inner, outer, geom::tol::kJoinGap);
 }
 
 geom::Bounds common(const geom::Bounds& a, const geom::Bounds& b) {
@@ -183,8 +181,8 @@ bool isBox(const std::vector<Subpath>& path) {
         return path.empty();
     int sides = 0;
     const auto isStraight = [&](Vec2 from, Vec2 to) {
-        const bool isAcross = std::abs(from.y - to.y) <= geom::tol::kSamePoint;
-        const bool isUp = std::abs(from.x - to.x) <= geom::tol::kSamePoint;
+        const bool isAcross = geom::isSame(from.y, to.y);
+        const bool isUp = geom::isSame(from.x, to.x);
         sides += !(isAcross && isUp);
         return isAcross || isUp;
     };

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/svg_write.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 #include "io/export_shapes.h"
 #include "io/hbl_format.h"
@@ -194,7 +195,7 @@ void Writer::addArc(const Segment& arc) {
     constexpr double kLargestPart = 2.0 * std::numbers::pi / 3.0;
     const double chord = geom::distance(arc.start(), arc.end());
     const double height = 0.5 * std::abs(arc.bulge()) * chord;
-    if (height < geom::tol::kSamePoint) {
+    if (geom::isNothing(height)) {
         m_out += " L";
         addPoint(onPage(arc.end()));
         return;
@@ -206,13 +207,14 @@ void Writer::addArc(const Segment& arc) {
         addPoint(end);
     };
     const Vec2 end = onPage(arc.end());
-    if (std::abs(height - 0.5 * chord) < 0.5 * geom::tol::kSamePoint) {
+    if (geom::isSame(height, 0.5 * chord, 0.5 * geom::tol::kSamePoint)) {
         const Vec2 start = onPage(arc.start());
         const double half = 0.5 * geom::distance(start, end);
         double radius = roundedLength(half);
         // Whoever reads this may come to a distance that differs in the last digits. Only
         // along an axis there is nothing to round.
-        const bool exact = radius == half && (start.x == end.x || start.y == end.y);
+        const bool exact = geom::isExactly(radius, half) &&
+                           (geom::isExactly(start.x, end.x) || geom::isExactly(start.y, end.y));
         constexpr double kLess = 1.0 - 8.0 * std::numeric_limits<double>::epsilon();
         if (!exact && radius > half * kLess)
             radius = roundedLength(half * kLess - std::pow(10.0, -kDecimals));
