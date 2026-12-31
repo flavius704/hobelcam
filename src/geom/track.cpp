@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/track.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 
 #include <algorithm>
@@ -28,7 +29,7 @@ double parameterAt(const Segment& cubic, double way, double whole) {
         if (!(t > low && t < high))
             break; // two neighbouring numbers are left
         const double error = cubic.split(t).first.length() - way;
-        if (std::abs(error) <= kNear)
+        if (isNothing(std::abs(error), kNear))
             break;
         (error > 0.0 ? high : low) = t;
         t -= error / length(cubic.derivativeAt(t)); // out of the range if the speed is zero
@@ -48,8 +49,8 @@ Track::Track(const Contour& contour) : m_closed(contour.closed()) {
             double before = 0.0;
             for (const double t : segment.speedTurns()) {
                 const auto [first, second] = rest.split((t - before) / (1.0 - before));
-                if (distance(first.control2(), first.end()) > tol::kSamePoint ||
-                    distance(second.control1(), second.start()) > tol::kSamePoint)
+                if (!isSame(first.control2(), first.end()) ||
+                    !isSame(second.control1(), second.start()))
                     continue;
                 add(Segment::cubic(first.start(), first.control1(), first.end(), first.end()));
                 rest =
@@ -78,8 +79,9 @@ Track::Place Track::at(double way) const {
         if (way < 0.0)
             way += m_length;
     }
-    const auto piece = std::ranges::partition_point(
-        m_pieces, [way](const Piece& p) { return p.from + p.length - way <= tol::kLength; });
+    const auto piece = std::ranges::partition_point(m_pieces, [way](const Piece& p) {
+        return isNothing(p.from + p.length - way, tol::kLength);
+    });
     if (piece == m_pieces.end()) {
         const Segment& last = m_pieces.back().segment;
         const Segment& first = m_pieces.front().segment;
@@ -90,7 +92,7 @@ Track::Place Track::at(double way) const {
     const double within = way - piece->from;
     // Rounding leaves some 1e-14 mm behind a node. A cubic split there, with its handle on the
     // node, would go off in the direction of the rounding.
-    if (!(within > tol::kLength))
+    if (!isSomething(within, tol::kLength))
         return {segment.start(), segment.startDirection()};
     if (segment.kind() == Segment::Kind::Cubic) {
         const double t = parameterAt(segment, within, piece->length);

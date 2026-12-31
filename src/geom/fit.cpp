@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/fit.h"
 
+#include "geom/compare.h"
 #include "geom/intersect.h"
 #include "geom/polynomial.h"
 #include "geom/tolerance.h"
@@ -28,13 +29,13 @@ constexpr int kSamples = 32;
 constexpr int kMaxHalvings = 48;
 
 double effective(double tolerance) {
-    return std::isfinite(tolerance) && tolerance >= tol::kSamePoint ? tolerance : tol::kSamePoint;
+    return std::isfinite(tolerance) && isSomething(tolerance) ? tolerance : tol::kSamePoint;
 }
 
 double distanceToSegment(Vec2 p, Vec2 a, Vec2 b) {
     const Vec2 ab = b - a;
     const double squared = dot(ab, ab);
-    if (squared == 0.0)
+    if (isExactly(squared, 0.0))
         return distance(p, a);
     const double t = std::clamp(dot(p - a, ab) / squared, 0.0, 1.0);
     return distance(p, a + ab * t);
@@ -62,7 +63,7 @@ std::optional<std::size_t> farthest(const std::vector<Vec2>& points, std::size_t
     double worst = beyond;
     for (std::size_t i = from + 1; i < to; ++i) {
         const double d = distanceToSegment(points[i], points[from], points[to]);
-        if (d > worst) {
+        if (isExactlyLess(worst, d)) {
             worst = d;
             at = i;
         }
@@ -87,11 +88,11 @@ std::optional<std::size_t> farNearMiddle(const std::vector<Vec2>& points, std::s
     };
     std::size_t best = *most;
     for (std::size_t i = from + 1; i < to; ++i)
-        if (fromMiddle(i) < fromMiddle(best) && away(i) > half)
+        if (fromMiddle(i) < fromMiddle(best) && isExactlyLess(half, away(i)))
             best = i;
-    while (best + 1 < to && away(best + 1) > away(best))
+    while (best + 1 < to && isExactlyLess(away(best), away(best + 1)))
         ++best;
-    while (best - 1 > from && away(best - 1) > away(best))
+    while (best - 1 > from && isExactlyLess(away(best), away(best - 1)))
         --best;
     return best;
 }
@@ -115,8 +116,7 @@ void subdivide(const std::vector<Vec2>& points, std::size_t from, std::size_t to
             return;
         // A run that comes back to where it started would become a line of no
         // length, so its farthest vertex stays whatever the tolerance.
-        const double beyond =
-            distance(points[a], points[b]) <= tol::kSamePoint ? tol::kSamePoint : tolerance;
+        const double beyond = isSame(points[a], points[b]) ? tol::kSamePoint : tolerance;
         // In a hatch drawn in one stroke the farthest vertex is always at an end of the run,
         // so each step would split off a single line and look at all the others again.
         const auto at = looks / kMostLooks < to - from ? farthest(points, a, b, beyond)
@@ -130,7 +130,7 @@ void subdivide(const std::vector<Vec2>& points, std::size_t from, std::size_t to
 }
 
 bool lineFits(const std::vector<Vec2>& points, std::size_t from, std::size_t to, double tolerance) {
-    if (to > from + 1 && distance(points[from], points[to]) <= tol::kSamePoint)
+    if (to > from + 1 && isSame(points[from], points[to]))
         return false;
     return !farthest(points, from, to, tolerance);
 }
@@ -145,7 +145,7 @@ std::size_t middle(const std::vector<Vec2>& points, std::size_t from, std::size_
     double bestGap = total;
     for (std::size_t i = from + 1; i < to; ++i) {
         along += distance(points[i - 1], points[i]);
-        if (std::abs(along - total / 2.0) < bestGap) {
+        if (isLess(std::abs(along - total / 2.0), bestGap)) {
             bestGap = std::abs(along - total / 2.0);
             best = i;
         }
@@ -164,7 +164,7 @@ std::optional<Segment> arcFits(const std::vector<Vec2>& points, std::size_t from
     const Vec2 b = points[middle(points, from, to)] - p;
     const Vec2 c = points[to] - p;
     const double twice = 2.0 * cross(b, c);
-    if (twice == 0.0)
+    if (isExactly(twice, 0.0))
         return std::nullopt;
     const Vec2 centre =
         p + Vec2{c.y * dot(b, b) - b.y * dot(c, c), b.x * dot(c, c) - c.x * dot(b, b)} / twice;
@@ -180,11 +180,11 @@ std::optional<Segment> arcFits(const std::vector<Vec2>& points, std::size_t from
         const Vec2 w = points[i + 1] - centre;
         const double step = turn * std::atan2(cross(u, w), dot(u, w));
         sweep += step;
-        if (step <= 0.0 || sweep > halfTurn)
+        if (step <= 0.0 || isExactlyLess(halfTurn, sweep))
             return std::nullopt;
         // Along a line the distance from the centre is greatest at an end and
         // least at the foot of the perpendicular.
-        if (std::abs(length(w) - radius) > tolerance ||
+        if (isSomething(std::abs(length(w) - radius), tolerance) ||
             radius - distanceToSegment(centre, points[i], points[i + 1]) > tolerance)
             return std::nullopt;
     }
@@ -246,7 +246,7 @@ void fitLines(const std::vector<Vec2>& points, std::size_t first, std::size_t la
 std::optional<Segment> arcLeaving(Vec2 from, Vec2 to, Vec2 tangent) {
     const Vec2 chord = to - from;
     const double half = std::atan2(cross(tangent, chord), dot(tangent, chord));
-    if (std::abs(half) > pi / 2.0)
+    if (isExactlyLess(pi / 2.0, std::abs(half)))
         return std::nullopt;
     return Segment::arc(from, to, std::tan(half / 2.0));
 }
@@ -254,7 +254,7 @@ std::optional<Segment> arcLeaving(Vec2 from, Vec2 to, Vec2 tangent) {
 std::optional<Segment> arcArriving(Vec2 from, Vec2 to, Vec2 tangent) {
     const Vec2 chord = to - from;
     const double half = std::atan2(cross(chord, tangent), dot(chord, tangent));
-    if (std::abs(half) > pi / 2.0)
+    if (isExactlyLess(pi / 2.0, std::abs(half)))
         return std::nullopt;
     return Segment::arc(from, to, std::tan(half / 2.0));
 }
@@ -273,7 +273,7 @@ std::optional<std::pair<Segment, Segment>> biarc(const Segment& cubic) {
     const Vec2 t1 = cubic.endDirection();
     const Vec2 v = p1 - p0;
     const double vv = dot(v, v);
-    if (vv == 0.0)
+    if (isExactly(vv, 0.0))
         return std::nullopt;
     const double vt = dot(v, t0 + t1);
     const double denominator =
@@ -299,16 +299,16 @@ double distanceTo(const Segment& s, Vec2 p) {
 bool isNear(const Segment& cubic, Vec2 p, double tolerance, double& t) {
     for (int step = 0; step < 4; ++step) {
         const Vec2 off = p - cubic.pointAt(t);
-        if (length(off) <= tolerance)
+        if (isNothing(length(off), tolerance))
             return true;
         const Vec2 along = cubic.derivativeAt(t);
         const double squared = dot(along, along);
-        if (squared == 0.0)
+        if (isExactly(squared, 0.0))
             break;
         t = std::clamp(t + dot(off, along) / squared, 0.0, 1.0);
     }
     t = nearestParameter(cubic, p);
-    return distance(p, cubic.pointAt(t)) <= tolerance;
+    return isSame(p, cubic.pointAt(t), tolerance);
 }
 
 bool biarcFits(const Segment& cubic, const std::pair<Segment, Segment>& arcs, double tolerance) {
@@ -335,8 +335,8 @@ void fitPiece(const Segment& cubic, double tolerance, int halvings, std::vector<
     if (!goesOn())
         return;
     // A piece no longer than the tolerance lies within it of its chord.
-    if (halvings >= kMaxHalvings || cubic.length() <= tolerance) {
-        if (cubic.start() != cubic.end())
+    if (halvings >= kMaxHalvings || isNothing(cubic.length(), tolerance)) {
+        if (!isExactly(cubic.start(), cubic.end()))
             out.push_back(Segment::line(cubic.start(), cubic.end()));
         return;
     }
@@ -421,7 +421,7 @@ std::optional<Contour> simplify(const Contour& contour, double tolerance, const 
         double worst = -1.0;
         for (std::size_t i = 1; i < n; ++i) {
             const double d = distanceToSegment(points[i], points[0], points[other]);
-            if (i != other && d > worst) {
+            if (i != other && isExactlyLess(worst, d)) {
                 worst = d;
                 at = i;
             }

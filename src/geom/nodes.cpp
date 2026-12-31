@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/nodes.h"
 
+#include "geom/compare.h"
 #include "geom/intersect.h"
 #include "geom/tolerance.h"
 
@@ -25,11 +26,11 @@ using Segments = std::vector<Segment>;
 constexpr double kThird = 1.0 / 3.0;
 
 bool samePlace(Vec2 p, Vec2 q) {
-    return distance(p, q) <= tol::kSamePoint;
+    return isSame(p, q);
 }
 
 bool isPoint(const Segment& s, double within = tol::kSamePoint) {
-    const auto isNear = [&](Vec2 p) { return distance(s.start(), p) <= within; };
+    const auto isNear = [&](Vec2 p) { return isSame(s.start(), p, within); };
     return isNear(s.end()) &&
            (s.kind() != Kind::Cubic || (isNear(s.control1()) && isNear(s.control2())));
 }
@@ -71,7 +72,7 @@ Vec2 unit(Vec2 a) {
 // The direction between that of arriving at a node and that of leaving it. `onward` decides where
 // the path turns straight back.
 Vec2 between(Vec2 arriving, Vec2 leaving, Vec2 onward) {
-    if (const Vec2 sum = arriving + leaving; length(sum) > tol::kSmooth)
+    if (const Vec2 sum = arriving + leaving; isSomething(length(sum), tol::kSmooth))
         return unit(sum);
     const Vec2 across = perpendicular(arriving);
     return dot(across, onward) < 0.0 ? -across : across;
@@ -94,14 +95,15 @@ Node nodeAt(const Contour& contour, std::size_t i) {
     const Vec2 leaving = segments[*after].startDirection();
     // A segment without length has no direction to go on in.
     if (arriving == Vec2{} || leaving == Vec2{} ||
-        std::abs(std::atan2(cross(arriving, leaving), dot(arriving, leaving))) > tol::kSmooth)
+        isSomething(std::abs(std::atan2(cross(arriving, leaving), dot(arriving, leaving))),
+                    tol::kSmooth))
         return node;
     node.type = NodeType::Smooth;
     if (node.in && node.out) {
         const double in = distance(*node.in, node.at);
         const double out = distance(*node.out, node.at);
-        if (std::min(in, out) > tol::kSamePoint &&
-            std::abs(in - out) <= tol::kSmooth * std::max(in, out))
+        if (isSomething(std::min(in, out)) &&
+            isNothing(std::abs(in - out), tol::kSmooth * std::max(in, out)))
             node.type = NodeType::Symmetric;
     }
     return node;
@@ -116,12 +118,12 @@ std::optional<Contour> without(const Segments& segments, const Chosen& gone, boo
         if (gone[i])
             continue;
         const Segment& s = segments[i];
-        const bool isApart = !kept.empty() && kept.back().end() != s.start();
+        const bool isApart = !kept.empty() && !isExactly(kept.back().end(), s.start());
         kept.push_back(isApart ? s.withEnds(kept.back().end(), s.end()) : s);
     }
     if (kept.empty())
         return std::nullopt;
-    if (closed && kept.back().end() != kept.front().start())
+    if (closed && !isExactly(kept.back().end(), kept.front().start()))
         kept.back() = kept.back().withEnds(kept.back().start(), kept.front().start());
     if (closed && kept.size() == 1 && kept.front().kind() != Kind::Cubic)
         return std::nullopt;
@@ -182,20 +184,20 @@ std::optional<Segment> leastSquares(const std::vector<Sample>& samples, Vec2 sta
     }
     const double determinant = aa * bb - ab * ab;
     // Directions along one line give any number of solutions, or none.
-    if (!(determinant > tol::kSmooth * tol::kSmooth * aa * bb))
+    if (!isSomething(determinant, tol::kSmooth * tol::kSmooth * aa * bb))
         return std::nullopt;
     const double first = (ar * bb - br * ab) / determinant;
     const double second = (br * aa - ar * ab) / determinant;
-    const auto isUsable = [&](double reach) { return reach > -tol::kSamePoint && reach < longest; };
+    const auto isUsable = [&](double reach) { return isAtLeast(reach, 0.0) && reach < longest; };
     if (!isUsable(first) || !isUsable(second))
         return std::nullopt;
     // The run may come from a cubic with a handle at its node, which is right only if the other one
     // gives the direction.
-    const auto handle = [](double reach) { return reach > tol::kSamePoint ? reach : 0.0; };
+    const auto handle = [](double reach) { return isSomething(reach) ? reach : 0.0; };
     const Segment cubic = Segment::cubic(start, start + leaving * handle(first),
                                          end - arriving * handle(second), end);
     const auto isAlong = [](Vec2 a, Vec2 b) {
-        return dot(a, b) > 0.0 && std::abs(cross(a, b)) <= tol::kSmooth;
+        return dot(a, b) > 0.0 && isNothing(std::abs(cross(a, b)), tol::kSmooth);
     };
     if (!isAlong(cubic.startDirection(), leaving) || !isAlong(cubic.endDirection(), arriving))
         return std::nullopt;
@@ -236,7 +238,7 @@ Segment fitted(std::span<const Segment> run) {
     constexpr double kLongest = 3.0;
     constexpr int kRounds = 12;
     for (const std::vector<double>& widths : {widthsBySpeed(run), byLength}) {
-        if (widths.empty() || least <= tol::kSamePoint)
+        if (widths.empty() || isNothing(least))
             continue;
         std::vector<Sample> samples = samplesOf(run, widths);
         for (int round = 0; round < kRounds; ++round) {
@@ -251,11 +253,11 @@ Segment fitted(std::span<const Segment> run) {
                 if (const double squared = dot(along, along); squared > 0.0)
                     sample.t = std::clamp(sample.t + dot(off, along) / squared, 0.0, 1.0);
             }
-            if (worst < least) {
+            if (isExactlyLess(worst, least)) {
                 least = worst;
                 best = cubic;
             }
-            if (least <= tol::kSamePoint)
+            if (isNothing(least))
                 break;
         }
     }
@@ -272,13 +274,13 @@ std::optional<Segment> oneArc(std::span<const Segment> run) {
     }
     const Vec2 start = run.front().start();
     const Vec2 end = run.back().end();
-    if (std::abs(sweep) > 2.0 * std::numbers::pi - tol::kFullTurn || samePlace(start, end))
+    if (isAtLeast(std::abs(sweep), 2.0 * std::numbers::pi, tol::kFullTurn) || samePlace(start, end))
         return std::nullopt;
     const Segment arc = Segment::arc(start, end, std::tan(0.25 * sweep));
     // Three points of each one tell whether it is on the same circle, and that none turns back.
     for (const Segment& segment : run)
         for (const Vec2 p : {segment.pointAt(0.5), segment.end()})
-            if (distance(p, arc.pointAt(nearestParameter(arc, p))) > tol::kCurve)
+            if (!isSame(p, arc.pointAt(nearestParameter(arc, p)), tol::kCurve))
                 return std::nullopt;
     return arc;
 }
@@ -300,7 +302,7 @@ std::optional<Segment> arcThroughMiddle(const Segment& segment) {
     // Half the sweep is the angle by which the chord to the middle turns there.
     const double half = std::atan2(cross(first, second), dot(first, second));
     // In line with the ends but not between them: the circle would have no end.
-    if (std::abs(half) > std::numbers::pi - 0.5 * tol::kFullTurn)
+    if (isAtLeast(std::abs(half), std::numbers::pi, 0.5 * tol::kFullTurn))
         return std::nullopt;
     const Segment arc = Segment::arc(segment.start(), segment.end(), std::tan(0.5 * half));
     return arc.kind() == Kind::Arc ? std::optional(arc) : std::nullopt;
@@ -332,7 +334,7 @@ std::optional<Contour> moveNodes(const Contour& contour, const Chosen& chosen, V
             continue;
         s = s.withEnds(start ? s.start() + by : s.start(), end ? s.end() + by : s.end());
         // Both ends together make nothing shorter.
-        gone[i] = start != end && isPoint(s);
+        gone[i] = !isExactly(start, end) && isPoint(s);
     }
     return without(segments, gone, contour.closed());
 }
@@ -353,7 +355,7 @@ std::optional<Contour> moveHandle(const Contour& contour, std::size_t node, Node
     if (isTurning) {
         const std::size_t other = *beside(contour, node, opposite);
         Vec2 way = to - now.at;
-        if (length(way) < kLeast)
+        if (isNothing(length(way), kLeast))
             way = (side == NodeSide::Out ? segments[*own].startDirection()
                                          : -segments[*own].endDirection()) *
                   kLeast;
@@ -450,8 +452,8 @@ TypeOutcome setNodeType(const Contour& contour, const Chosen& chosen, NodeType t
     }
     if (type == NodeType::Corner)
         for (std::size_t i = 0; i < segments.size(); ++i)
-            if (const Segment& s = segments[i];
-                s != old[i] && s.control1() == s.start() && s.control2() == s.end())
+            if (const Segment& s = segments[i]; s != old[i] && isExactly(s.control1(), s.start()) &&
+                                                isExactly(s.control2(), s.end()))
                 segments[i] = Segment::line(s.start(), s.end());
     if (!places.empty())
         outcome.contour = *without(segments, Chosen(segments.size(), false), contour.closed());
@@ -560,7 +562,7 @@ std::optional<Contour> bendSegment(const Contour& contour, std::size_t segment, 
             return std::nullopt;
         // Half the sweep is the angle by which the chords turn at any point between.
         const double half = std::atan2(cross(first, second), dot(first, second));
-        if (std::abs(half) > std::numbers::pi - 0.5 * tol::kFullTurn)
+        if (isAtLeast(std::abs(half), std::numbers::pi, 0.5 * tol::kFullTurn))
             return std::nullopt;
         Segments segments = contour.segments();
         segments[segment] = Segment::arc(s.start(), s.end(), std::tan(0.5 * half));

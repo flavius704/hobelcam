@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/chop.h"
+#include "geom/compare.h"
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
 #include "geom/transform.h"
@@ -94,6 +95,52 @@ private slots:
         QCOMPARE(told(lines[0]), "upright | 833.33,0.00 833.33,1250.00");
         QCOMPARE(told(lines[1]), "upright | 1666.67,0.00 1666.67,1250.00");
         QCOMPARE(told(lines[2]), "level | 0.00,625.00 2500.00,625.00");
+    }
+
+    void theSameElsewhere_data() {
+        QTest::addColumn<std::vector<Contour>>("parts");
+        // Left and right of it are equally good.
+        QTest::newRow("in the middle") << std::vector{box(120.1, 40.3, 60.0, 60.0)};
+        QTest::newRow("at the edges")
+            << std::vector{box(0.0, 0.0, 120.1, 50.3), box(180.1, 90.3, 120.2, 50.3)};
+        QTest::newRow("round") << std::vector{
+            circle({75.1, 70.3}, 20.1), circle({150.15, 70.3}, 20.1), circle({225.2, 70.3}, 20.1)};
+        std::vector<Contour> grid;
+        for (int i = 0; i < 6; ++i)
+            grid.push_back(box(10.1 + 95.1 * (i % 3), 10.3 + 62.7 * double(i / 3), 85.1, 52.7));
+        QTest::newRow("a grid") << grid;
+    }
+
+    // Where the job lies on the sheet changes the last digits of everything, and nothing else.
+    void theSameElsewhere() {
+        QFETCH(const std::vector<Contour>, parts);
+        const Bounds sheet{{0.0, 0.0}, {300.2, 140.6}};
+        const auto lines = [&](Vec2 by) {
+            std::vector<Contour> moved;
+            for (const Contour& part : parts)
+                moved.push_back(part.transformed(Transform::translation(by)));
+            return chopLines(moved, {sheet.min + by, sheet.max + by}, {}, {1, 1, 4.95});
+        };
+        const std::vector<ChopLine> first = lines({});
+        QCOMPARE(first.size(), 2u);
+        for (const int i : {1, 2, 3, 7, 25, 46}) {
+            const Vec2 by{0.1 * i, 0.7 * i};
+            const std::vector<ChopLine> other = lines(by);
+            QCOMPARE(other.size(), first.size());
+            for (std::size_t k = 0; k < first.size(); ++k) {
+                QCOMPARE(other[k].isInterrupted, first[k].isInterrupted);
+                QCOMPARE(other[k].pieces.size(), first[k].pieces.size());
+                for (std::size_t piece = 0; piece < first[k].pieces.size(); ++piece) {
+                    const std::vector<Vec2>& a = first[k].pieces[piece];
+                    const std::vector<Vec2>& b = other[k].pieces[piece];
+                    QCOMPARE(b.size(), a.size());
+                    for (std::size_t n = 0; n < a.size(); ++n)
+                        QVERIFY2(
+                            isSame(a[n] + by, b[n], tol::kCurve),
+                            qPrintable(QStringLiteral("moved %1 times, node %2").arg(i).arg(n)));
+                }
+            }
+        }
     }
 
     // The gaps are off the places where the lines start.

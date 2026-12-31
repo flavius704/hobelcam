@@ -125,11 +125,29 @@ private slots:
                 QVERIFY(near(s.radius(), radius, 1e-9 * size));
     }
 
+    // At most half the shorter side, whatever the last digit of a calculated radius is.
+    void largestRadius_data() {
+        QTest::addColumn<double>("height");
+        QTest::addColumn<double>("radius");
+        QTest::newRow("half") << 0.6 << 0.3;
+        QTest::newRow("sum") << 0.6 << 0.1 + 0.2;
+        QTest::newRow("three times") << 6.6 << 3 * 1.1;
+        QTest::newRow("within the tolerance") << 2.0 << 1.0 + 0.5 * tol::kSamePoint;
+    }
+    void largestRadius() {
+        QFETCH(const double, height);
+        QFETCH(const double, radius);
+        const auto r = rectangleOutline({0, 0}, 40, height, radius);
+        QVERIFY(r);
+        QCOMPARE(r->segments().size(), std::size_t{6});
+        QCOMPARE(r->bounds().height(), height);
+    }
+
     void rectangleRefusals() {
         QVERIFY(!rectangleOutline({0, 0}, 0, 4, 0));
         QVERIFY(!rectangleOutline({0, 0}, 4, -1, 0));
         QVERIFY(!rectangleOutline({0, 0}, 4, 2, -0.5));
-        QVERIFY(!rectangleOutline({0, 0}, 4, 2, 1.0000001));
+        QVERIFY(!rectangleOutline({0, 0}, 4, 2, 1.0 + 2.0 * tol::kSamePoint));
         QVERIFY(!rectangleOutline({0, 0}, 4, 2, kNaN));
         QVERIFY(!rectangleOutline({kInf, 0}, 4, 2, 0));
         QVERIFY(!rectangleOutline({0, 0}, kNaN, 2, 0));
@@ -150,12 +168,21 @@ private slots:
         QVERIFY(near(c->length(), 5 * pi, 1e-12));
     }
 
+    // Radii that differ in their last digit only are those of a circle.
+    void calculatedCircle() {
+        const auto c = ellipseOutline({3, -4}, 0.3, 0.1 + 0.2);
+        QVERIFY(c);
+        QCOMPARE(c->segments().size(), std::size_t{2});
+        for (const Segment& s : c->segments())
+            QCOMPARE(s.kind(), Segment::Kind::Arc);
+    }
+
     void ellipse_data() {
         QTest::addColumn<double>("rx");
         QTest::addColumn<double>("ry");
         QTest::newRow("wide") << 10.0 << 4.0;
         QTest::newRow("tall") << 0.5 << 30.0;
-        QTest::newRow("nearly round") << 100.0 << 100.000001;
+        QTest::newRow("nearly round") << 100.0 << 100.00001;
         QTest::newRow("thin") << 1000.0 << 0.01;
         QTest::newRow("sheet") << 1250.0 << 800.0;
         // The pieces of the unit circle are kept for up to eight in a half, and made for more.

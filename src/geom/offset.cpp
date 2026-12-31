@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/offset.h"
 
+#include "geom/compare.h"
 #include "geom/fit.h"
 #include "geom/intersect.h"
 #include "geom/overlap.h"
@@ -57,7 +58,7 @@ void addDisc(std::vector<Contour>& pieces, Vec2 centre, double radius) {
 // radius of it.
 void addLine(std::vector<Contour>& pieces, Vec2 a, Vec2 b, double radius) {
     const double length = distance(a, b);
-    if (length < tol::kSamePoint) {
+    if (isNothing(length)) {
         addDisc(pieces, a, radius);
         return;
     }
@@ -87,7 +88,7 @@ std::pair<Vec2, Vec2> fromCentre(const Segment& arc) {
 // cutter, the inner edge shrinks to the centre.
 void addArc(std::vector<Contour>& pieces, const Segment& arc, double radius) {
     const double b = arc.bulge();
-    if (std::abs(b) > 1.0) {
+    if (arc.isMoreThanHalf()) {
         // More than half a circle. The ends can be as close as you like, and then say
         // nothing about the size.
         const auto [first, second] = arc.split(0.5);
@@ -96,14 +97,14 @@ void addArc(std::vector<Contour>& pieces, const Segment& arc, double radius) {
         return;
     }
     const Vec2 chord = arc.end() - arc.start();
-    if (length(chord) < tol::kSamePoint) {
+    if (isNothing(length(chord))) {
         addDisc(pieces, arc.start(), radius);
         return;
     }
     const auto [from, to] = fromCentre(arc);
     ContourBuilder band(arc.start() + from * radius);
     band.arcTo(arc.end() + to * radius, b);
-    if (arc.radius() - radius >= tol::kSamePoint)
+    if (isSomething(arc.radius() - radius))
         band.lineTo(arc.end() - to * radius).arcTo(arc.start() - from * radius, -b);
     else
         band.lineTo(arc.centre());
@@ -115,7 +116,7 @@ void addArc(std::vector<Contour>& pieces, const Segment& arc, double radius) {
 double distanceToChord(Vec2 p, Vec2 a, Vec2 b) {
     const Vec2 chord = b - a;
     const double squared = dot(chord, chord);
-    if (squared == 0.0)
+    if (isExactly(squared, 0.0))
         return distance(p, a);
     const double t = std::clamp(dot(p - a, chord) / squared, 0.0, 1.0);
     return distance(p, a + chord * t);
@@ -234,7 +235,7 @@ public:
         // Where a hook crosses the next edge it encloses a speck of its own. Sharp corners there
         // would be a spike that nobody has drawn.
         const Bounds all = contour.bounds();
-        const bool isSpeck = geom::distance(all.min, all.max) < m_tight;
+        const bool isSpeck = isSame(all.min, all.max, m_tight);
         m_corners = isSpeck && m_asked == OffsetCorners::Sharp ? OffsetCorners::Round : m_asked;
         // The direction of a tiny one says nothing.
         std::vector<Segment>& edges = m_edges;
@@ -243,7 +244,7 @@ public:
             takeSteps(contour);
         if (edges.empty()) // closed, or all of it is as small as a step
             std::ranges::copy_if(contour.segments(), std::back_inserter(edges),
-                                 [](const Segment& s) { return sizeOf(s) >= tol::kSamePoint; });
+                                 [](const Segment& s) { return isSomething(sizeOf(s)); });
         std::vector<Ends> ends;
         ends.reserve(edges.size());
         for (const Segment& edge : edges)
@@ -321,12 +322,12 @@ private:
         Vec2 at = contour.segments().front().start();
         // One that nearly closes would become another circle.
         const auto isLongArc = [](const Segment& segment) {
-            return segment.kind() == Segment::Kind::Arc && std::abs(segment.bulge()) > 1.0;
+            return segment.kind() == Segment::Kind::Arc && segment.isMoreThanHalf();
         };
         for (const Segment& segment : contour.segments()) {
-            const bool isStep = sizeOf(segment) < kStep;
+            const bool isStep = isExactlyLess(sizeOf(segment), kStep);
             if (!isStep && isLongArc(segment)) {
-                if (geom::distance(at, segment.start()) >= tol::kSamePoint)
+                if (!isSame(at, segment.start()))
                     m_edges.push_back(Segment::line(at, segment.start()));
                 m_edges.push_back(segment);
                 at = segment.end();
@@ -334,14 +335,14 @@ private:
             }
             const Segment next =
                 isStep ? Segment::line(at, segment.end()) : startingAt(at, segment);
-            if (sizeOf(next) >= kStep) {
+            if (isExactlyAtMost(kStep, sizeOf(next))) {
                 m_edges.push_back(next);
                 at = next.end();
             }
         }
         // What is left goes no farther than one step.
         const Vec2 end = contour.segments().back().end();
-        if (!m_edges.empty() && !(at == end) && !isLongArc(m_edges.back()))
+        if (!m_edges.empty() && !isExactly(at, end) && !isLongArc(m_edges.back()))
             m_edges.back() = startingAt(end, m_edges.back().reversed()).reversed();
         straightenSteps();
     }
@@ -350,7 +351,7 @@ private:
     // all cross each other. Where they go straight on they are one.
     void straightenSteps() {
         const auto isShort = [this](const Segment& edge) {
-            return edge.kind() == Segment::Kind::Line && edge.length() < m_tight;
+            return edge.kind() == Segment::Kind::Line && isNothing(edge.length(), m_tight);
         };
         std::vector<Segment> kept;
         for (std::size_t i = 0; i < m_edges.size();) {
@@ -383,7 +384,7 @@ private:
         return isHalfTurn(angle) ? std::numbers::pi : angle;
     }
     bool isHalfTurn(double angle) const {
-        return (std::numbers::pi - std::abs(angle)) * m_distance < tol::kSamePoint;
+        return isNothing((std::numbers::pi - std::abs(angle)) * m_distance);
     }
 
     void addPiece(ContourBuilder& piece) {
@@ -407,15 +408,16 @@ private:
     bool isMeant(const Segment& before, Vec2 from, const Segment& after, Vec2 to) const {
         const Vec2 end = before.endDirection();
         const Vec2 start = after.startDirection();
-        if (std::abs(turn(from, to)) <= std::abs(turn(end, start)))
+        if (isExactlyAtMost(std::abs(turn(from, to)), std::abs(turn(end, start))))
             return false;
         const bool areCubics =
             before.kind() == Segment::Kind::Cubic && after.kind() == Segment::Kind::Cubic;
-        if (areCubics && dot(end, start) > 0.0 && std::abs(cross(end, start)) < tol::kSmooth)
+        if (areCubics && dot(end, start) > 0.0 &&
+            isNothing(std::abs(cross(end, start)), tol::kSmooth))
             return true;
         const auto isLong = [this](const Segment& cubic) {
             return cubic.kind() != Segment::Kind::Cubic ||
-                   geom::distance(cubic.start(), cubic.control1()) >= m_tight;
+                   !isSame(cubic.start(), cubic.control1(), m_tight);
         };
         return isLong(before.reversed()) && isLong(after);
     }
@@ -425,7 +427,7 @@ private:
         const Vec2 end = before.endDirection();
         const Vec2 start = after.startDirection();
         return before.kind() == Segment::Kind::Cubic && after.kind() == Segment::Kind::Cubic &&
-               dot(end, start) > 0.0 && std::abs(cross(end, start)) < tol::kSmooth;
+               dot(end, start) > 0.0 && isNothing(std::abs(cross(end, start)), tol::kSmooth);
     }
 
     // One edge, or curves that go on smoothly. The directions that it returns differ from `ends` if
@@ -464,7 +466,7 @@ private:
             for (const Segment& part : parts) {
                 const Contour arcs = fitArcs(*Contour::fromSegments({part}, false), m_tolerance);
                 for (const Segment& piece : arcs.segments())
-                    if (geom::distance(piece.start(), piece.end()) >= tol::kSamePoint)
+                    if (!isSame(piece.start(), piece.end()))
                         pieces.push_back({piece, number});
             }
         }
@@ -480,7 +482,7 @@ private:
             ends = {pieces.front().segment.startDirection(), pieces.back().segment.endDirection()};
         Vec2 along = ends.first;
         const double disc = tightDisc(back);
-        const double skipped = disc < m_distance ? disc / 2.0 : 0.0;
+        const double skipped = isExactlyLess(disc, m_distance) ? disc / 2.0 : 0.0;
         std::optional<Vec2> lastTight;
         std::vector<Segment> run;
         for (const auto& [piece, number] : pieces) {
@@ -494,11 +496,11 @@ private:
                 addLineBand(piece.start(), piece.end(), back);
             else
                 run.push_back(piece);
-            if (geom::distance(piece.start(), piece.end()) < m_tight ||
-                (piece.kind() == Segment::Kind::Arc && piece.radius() < m_tight)) {
+            if (isSame(piece.start(), piece.end(), m_tight) ||
+                (piece.kind() == Segment::Kind::Arc && isNothing(piece.radius(), m_tight))) {
                 // Tight pieces follow each other, so that hundreds of discs could lie on one spot.
                 for (const Vec2 at : {piece.start(), piece.end()}) {
-                    if (lastTight && geom::distance(*lastTight, at) <= skipped)
+                    if (lastTight && isExactlyAtMost(geom::distance(*lastTight, at), skipped))
                         continue;
                     addRoundPiece(at, disc);
                     lastTight = at;
@@ -526,9 +528,10 @@ private:
             double turned = 0.0;
             Vec2 along = kept.empty() ? pieces[i].segment.startDirection()
                                       : kept.back().segment.endDirection();
+            // Not a length that somebody asked for, only where this way of following ends.
             for (; next < pieces.size() &&
-                   geom::distance(start, pieces[next].segment.end()) < m_tight &&
-                   pieces[next].segment.length() < m_tight * std::numbers::pi;
+                   isExactlyLess(geom::distance(start, pieces[next].segment.end()), m_tight) &&
+                   isExactlyLess(pieces[next].segment.length(), m_tight * std::numbers::pi);
                  ++next) {
                 turned += turn(along, pieces[next].segment.startDirection());
                 if (pieces[next].segment.kind() == Segment::Kind::Arc)
@@ -538,7 +541,7 @@ private:
             if (next < pieces.size())
                 turned += turn(along, pieces[next].segment.startDirection());
             const bool isEnd = next == pieces.size();
-            const bool isHook = next > i && std::abs(turned) > kNearlyBack;
+            const bool isHook = next > i && isExactlyLess(kNearlyBack, std::abs(turned));
             // In between they are exact, unless they turn the other way than the curve does.
             if (isHook && (isEnd || kept.empty() ||
                            wayAround(pieces[i].edge, pieces[i].segment.start()) * turned <= 0.0)) {
@@ -555,7 +558,7 @@ private:
         }
         // The last one is to end where the curve does.
         const Vec2 end = pieces.empty() ? Vec2{} : pieces.back().segment.end();
-        if (!kept.empty() && !(kept.back().segment.end() == end))
+        if (!kept.empty() && !isExactly(kept.back().segment.end(), end))
             kept.back().segment = between(kept.back().segment.start(), end, kept.back().segment);
         return kept;
     }
@@ -583,8 +586,8 @@ private:
         const Vec2 middle = cubic.control2() - cubic.control1();
         const double turned = angle(cubic.control1() - cubic.start(), middle) +
                               angle(middle, cubic.end() - cubic.control2());
-        const bool isEven =
-            turned <= kNothingHidden && (most - least) * turned <= kCentresBesideBevel;
+        const bool isEven = isExactlyAtMost(turned, kNothingHidden) &&
+                            isExactlyAtMost((most - least) * turned, kCentresBesideBevel);
         if (isEven || depth >= kDeepestCentre) {
             parts.push_back(cubic);
             return;
@@ -599,13 +602,11 @@ private:
         if (run.empty() || next.kind() != Segment::Kind::Arc)
             return false;
         const Segment& last = run.back();
-        if ((last.bulge() > 0.0) != (next.bulge() > 0.0) ||
-            geom::distance(last.end(), next.start()) >= tol::kSamePoint ||
-            geom::distance(last.endDirection(), next.startDirection()) * m_distance >=
-                tol::kSamePoint)
+        if ((last.bulge() > 0.0) != (next.bulge() > 0.0) || !isSame(last.end(), next.start()) ||
+            isSomething(geom::distance(last.endDirection(), next.startDirection()) * m_distance))
             return false;
-        return run.size() < 2 ||
-               (run.front().radius() < last.radius()) == (last.radius() < next.radius());
+        return run.size() < 2 || (isExactlyLess(run.front().radius(), last.radius())) ==
+                                     (isExactlyLess(last.radius(), next.radius()));
     }
 
     // One band for all arcs of a run. Where two of them meet, their centres are in line with that
@@ -633,7 +634,7 @@ private:
         for (const Segment& arc : run | std::views::reverse) {
             const auto [from, to] = fromCentre(arc);
             // Beyond the centre another place of the edge is nearer.
-            if (arc.radius() - inner >= tol::kSamePoint)
+            if (isSomething(arc.radius() - inner))
                 band.lineTo(arc.end() - to * inner).arcTo(arc.start() - from * inner, -arc.bulge());
             else
                 band.lineTo(arc.centre());
@@ -675,16 +676,15 @@ private:
             return cubic.startDirection();
         const double handle = geom::distance(cubic.start(), cubic.control1());
         if (const Vec2 to = cubic.control2() - cubic.start();
-            handle < tol::kSamePoint && length(to) >= m_tight)
+            isNothing(handle) && isSomething(length(to), m_tight))
             return to / length(to);
         double inside = 0.0;
         double outside = 1.0;
-        if (geom::distance(cubic.start(), cubic.end()) < m_tight)
+        if (isSame(cubic.start(), cubic.end(), m_tight))
             return cubic.startDirection();
         for (int i = 0; i < kDeepestSplit; ++i) {
             const double middle = (inside + outside) / 2.0;
-            (geom::distance(cubic.start(), cubic.pointAt(middle)) < m_tight ? inside : outside) =
-                middle;
+            (isSame(cubic.start(), cubic.pointAt(middle), m_tight) ? inside : outside) = middle;
         }
         const Vec2 along = cubic.derivativeAt(outside);
         return length(along) > 0.0 ? along / length(along) : cubic.startDirection();
@@ -702,7 +702,7 @@ private:
 
     bool reachesBeyondCentre(const Segment& arc) const {
         return arc.kind() == Segment::Kind::Arc && (arc.bulge() > 0.0) != (m_side > 0.0) &&
-               m_distance - arc.radius() >= tol::kSamePoint;
+               isSomething(m_distance - arc.radius());
     }
 
     void addLineBand(Vec2 a, Vec2 b, double back = 0.0) {
@@ -713,7 +713,7 @@ private:
     }
 
     void addArcBand(const Segment& arc, double back = 0.0) {
-        if (std::abs(arc.bulge()) > kHalfTurn) {
+        if (arc.isMoreThanHalf()) {
             const auto [first, second] = arc.split(0.5);
             addArcBand(first, back);
             addArcBand(second, back);
@@ -730,7 +730,7 @@ private:
         if (m_corners == OffsetCorners::Round && angle <= 0.0) {
             // It could as well be half a turn to the other side: at a thin tip the directions are
             // not exact enough to tell.
-            if (!m_isLine && angle < -kNearlyBack)
+            if (!m_isLine && isExactlyLess(angle, -kNearlyBack))
                 addRoundPiece(at, m_distance);
             return;
         }
@@ -740,7 +740,7 @@ private:
     void addArcAround(Vec2 at, Vec2 from, Vec2 to, double angle) {
         const Vec2 a = at + outwards(from) * m_distance;
         const Vec2 b = at + outwards(to) * m_distance;
-        if (geom::distance(a, b) >= tol::kSamePoint)
+        if (!isSame(a, b))
             addPiece(ContourBuilder(at).lineTo(a).arcTo(b, std::tan(angle / 4.0) * m_side));
     }
 
@@ -753,7 +753,9 @@ private:
 
     // Where an edge is first as far away from the place, if it is.
     static std::optional<Vec2> pointAway(const Segment& edge, Vec2 from, double away) {
-        const auto isAway = [&](double t) { return geom::distance(edge.pointAt(t), from) >= away; };
+        const auto isAway = [&](double t) {
+            return isExactlyAtMost(away, geom::distance(edge.pointAt(t), from));
+        };
         double outside = isAway(1.0) ? 1.0 : 0.5;
         if (!isAway(outside))
             return std::nullopt;
@@ -782,11 +784,11 @@ private:
 
     // Whether a whole edge lies on another one.
     bool isOn(const Segment& edge, const Segment& other) const {
-        if (geom::distance(edge.start(), edge.end()) < m_tight)
+        if (isSame(edge.start(), edge.end(), m_tight))
             return false;
         return std::ranges::all_of(std::array{0.25, 0.5, 0.75, 1.0}, [&](double t) {
             const Vec2 p = edge.pointAt(t);
-            return geom::distance(other.pointAt(nearestParameter(other, p)), p) <= tol::kSameWay;
+            return isSame(other.pointAt(nearestParameter(other, p)), p, tol::kSameWay);
         });
     }
 
@@ -807,14 +809,14 @@ private:
             if (!p || !q)
                 break;
             const double apart = geom::distance(*p, *q);
-            const bool isSame = apart < tol::kSamePoint;
+            const bool isSame = isNothing(apart);
             // Ways that were ever apart only cross each other.
-            if (wasSame && way == 0.0 && apart >= kSuddenly * tol::kSamePoint)
+            if (wasSame && isExactly(way, 0.0) && apart >= kSuddenly * tol::kSamePoint)
                 return 0.0;
             wasSame = isSame;
             if (!isSame)
                 way = cross(at - *p, *q - at) * m_side;
-            if (apart >= tol::kCurve)
+            if (isSomething(apart, tol::kCurve))
                 break;
         }
         return way;
@@ -840,7 +842,7 @@ private:
     // By how much a line turns to this side, as anybody can see it. The directions at a thin tip
     // are not exact enough to tell the side.
     static double turnSeen(double angle, double way) {
-        if (std::abs(angle) <= kNearlyBack || way == 0.0)
+        if (isExactlyAtMost(std::abs(angle), kNearlyBack) || isExactly(way, 0.0))
             return angle;
         if (way < 0.0)
             return angle < 0.0 ? angle : angle - kFullCircle;
@@ -850,7 +852,7 @@ private:
     // Within a curve.
     void addBend(std::size_t number, Vec2 at, Vec2 from, Vec2 to) {
         const double angle = turn(from, to);
-        if (!m_isLine || std::abs(angle) <= kNearlyBack)
+        if (!m_isLine || isExactlyAtMost(std::abs(angle), kNearlyBack))
             return addRound(at, from, to);
         // One that cannot be told is as good on both sides.
         if (wayAround(number, at) >= 0.0)
@@ -862,11 +864,11 @@ private:
         const Segment& after = m_edges[afterNumber];
         const Vec2 at = after.start();
         double angle = turn(from, to);
-        if (m_isLine && std::abs(angle) > kNearlyBack) {
+        if (m_isLine && isExactlyLess(kNearlyBack, std::abs(angle))) {
             const double way = wayAround(beforeNumber, afterNumber);
             // Back on itself it has no side there, so both of them go round the tip. Another corner
             // would have to end somewhere.
-            if (way == 0.0 && std::numbers::pi - std::abs(angle) < tol::kSmooth)
+            if (isExactly(way, 0.0) && isNothing(std::numbers::pi - std::abs(angle), tol::kSmooth))
                 return addArcAround(at, from, to, std::abs(angle));
             // Between two straight lines the directions are exact.
             if (before.kind() != Segment::Kind::Line || after.kind() != Segment::Kind::Line)
@@ -877,7 +879,7 @@ private:
         if (m_corners == OffsetCorners::Round)
             return m_isLine ? addArcAround(at, from, to, angle) : addRound(at, from, to);
         if (!m_isLine && m_corners == OffsetCorners::Sharp &&
-            std::numbers::pi - std::abs(angle) < tol::kSmooth) {
+            isNothing(std::numbers::pi - std::abs(angle), tol::kSmooth)) {
             // Which way it turned is told by the edges, the directions are not exact enough.
             if (!opens(before, from, after))
                 return;
@@ -885,18 +887,18 @@ private:
         }
         const Vec2 a = at + outwards(from) * m_distance;
         const Vec2 b = at + outwards(to) * m_distance;
-        if (angle <= 0.0 || geom::distance(a, b) < tol::kSamePoint)
+        if (angle <= 0.0 || isSame(a, b))
             return;
         const double cosHalf = std::cos(angle / 2.0);
         const double sinHalf = std::sin(angle / 2.0);
         if (m_corners == OffsetCorners::Bevel) {
             // Without a height the edges end in one line already.
-            if (m_distance * cosHalf >= tol::kSamePoint)
+            if (isSomething(m_distance * cosHalf))
                 addPiece(ContourBuilder(at).lineTo(a).lineTo(b));
             return;
         }
         std::vector<Vec2> outline{a};
-        if (cosHalf * kSharpReach >= 1.0) {
+        if (isExactlyAtMost(1.0, cosHalf * kSharpReach)) {
             outline.push_back(a + from * (m_distance * sinHalf / cosHalf));
         } else {
             const double on = m_distance * (kSharpReach - cosHalf) / sinHalf;
@@ -924,8 +926,9 @@ private:
         const Bounds around = after.bounds();
         const double most = geom::distance(around.min, around.max) / 4.0;
         double back = kNearCorner;
-        for (int i = 0;
-             i < kDeepestSplit && geom::distance(before.pointAt(1.0 - back), corner) > most; ++i)
+        for (int i = 0; i < kDeepestSplit &&
+                        isExactlyLess(most, geom::distance(before.pointAt(1.0 - back), corner));
+             ++i)
             back /= 2.0;
         const Vec2 p = before.pointAt(1.0 - back);
         const Vec2 q = after.pointAt(nearestParameter(after, p));
@@ -935,14 +938,14 @@ private:
     bool goesOn(const Segment& a, const Segment& b) const {
         if (a.kind() != Segment::Kind::Line || b.kind() != Segment::Kind::Line ||
             dot(a.end() - a.start(), b.end() - b.start()) <= 0.0 ||
-            distanceToChord(a.end(), a.start(), b.end()) > tol::kSamePoint)
+            isSomething(distanceToChord(a.end(), a.start(), b.end())))
             return false;
         // Both can have been moved to something near.
         const double near = 2.0 * tol::kSamePoint;
         const Vec2 at = a.end();
         for (auto joint = std::ranges::lower_bound(m_joints, at.x - near, {}, &Vec2::x);
-             joint != m_joints.end() && joint->x <= at.x + near; ++joint)
-            if (geom::distance(*joint, at) <= near)
+             joint != m_joints.end() && isAtMost(joint->x, at.x, near); ++joint)
+            if (isSame(*joint, at, near))
                 return true;
         return false;
     }
@@ -1001,14 +1004,14 @@ private:
     }
 
     bool isRoundEnd(Vec2 p, Vec2 end, Vec2 onwards) const {
-        return std::abs(geom::distance(p, end) - m_distance) < kNear &&
-               dot(p - end, onwards) > kNear;
+        return isSame(geom::distance(p, end), m_distance, kNear) &&
+               isExactlyLess(kNear, dot(p - end, onwards));
     }
     bool isOnEdge(Vec2 p) const {
         bool isFound = false;
         m_tree.at(detail::grown({p, p}, kNear), [&](std::size_t i) {
             const Segment& edge = m_edges[i];
-            isFound = geom::distance(edge.pointAt(nearestParameter(edge, p)), p) < kNear;
+            isFound = isSame(edge.pointAt(nearestParameter(edge, p)), p, kNear);
             return !isFound;
         });
         return isFound;
@@ -1042,7 +1045,7 @@ void addParts(std::vector<Contour>& parts, const Contour& outline, const MovedLi
         for (const Segment& segment : run)
             length += segment.length();
         // Shorter ones are what is left between a curve and the arcs that stand for it.
-        if (length >= tol::kCurve)
+        if (isSomething(length, tol::kCurve))
             parts.push_back(*Contour::fromSegments(std::move(run), false));
         run.clear();
     };
@@ -1059,14 +1062,14 @@ void addParts(std::vector<Contour>& parts, const Contour& outline, const MovedLi
 // micrometres count to the other side of the line, and would lie there on their own.
 void dropScraps(std::vector<Contour>& parts) {
     const auto isScrap = [](const Contour& part) {
-        return !part.closed() && part.length() < tol::kJoinGap;
+        return !part.closed() && isLess(part.length(), tol::kJoinGap);
     };
     if (!std::ranges::all_of(parts, isScrap))
         std::erase_if(parts, isScrap);
 }
 
 bool canMove(const Contour& line, double distance) {
-    return !line.closed() && std::isfinite(distance) && distance >= tol::kSamePoint;
+    return !line.closed() && std::isfinite(distance) && isSomething(distance);
 }
 
 // From one direction to the other, to the left if positive.
@@ -1087,7 +1090,7 @@ struct Turning {
     void addCorner(double turn) {
         add(turn);
         // Straight back is a turn to both sides.
-        if (std::abs(turn) > std::numbers::pi - tol::kSmooth)
+        if (isAtLeast(std::abs(turn), std::numbers::pi, tol::kSmooth))
             (turn > 0.0 ? right : left) += std::abs(turn);
     }
     // An arc of half a turn comes back beside itself. A curve can do so on the same way.
@@ -1130,13 +1133,13 @@ struct Turning {
         Vec2 last = cubic.startDirection();
         for (const Stop& stop : stops) {
             const Vec2 speed = stop.t * (stop.t * a + 2.0 * b) + c;
-            if (length(speed) > still) {
+            if (isExactlyLess(still, length(speed))) {
                 add(turnBetween(last, speed));
                 last = speed;
                 continue;
             }
             const Vec2 ahead = stop.t * a + b;
-            if (!stop.isTurnOfSpeed || length(ahead) <= still)
+            if (!stop.isTurnOfSpeed || isExactlyAtMost(length(ahead), still))
                 continue;
             // A cusp: it comes from where it goes to.
             add(turnBetween(last, -ahead));
@@ -1174,10 +1177,11 @@ bool onlyTurns(const Turning& turning, double gap) {
     // After more than half a turn the lines before and after come closer. The end of a narrow
     // tip does that too, but they meet far away or not at all.
     const double beyond = most - std::numbers::pi;
-    if (beyond > 0.0 && gap <= kLongestHook * std::sin(std::min(beyond, std::numbers::pi / 2.0)))
+    if (beyond > 0.0 &&
+        isExactlyAtMost(gap, kLongestHook * std::sin(std::min(beyond, std::numbers::pi / 2.0))))
         return false;
-    return other <= tol::kSmooth ||
-           (kPlainlyLonger * other <= most && 2.0 * turning.inPieces >= most);
+    return isNothing(other, tol::kSmooth) || (isExactlyAtMost(kPlainlyLonger * other, most) &&
+                                              isExactlyAtMost(most, 2.0 * turning.inPieces));
 }
 
 // The line without what nobody can see beside plainly longer pieces: at a free end what goes
@@ -1191,9 +1195,9 @@ Contour withoutStubs(const Contour& line) {
         const Vec2 start = drawn[i].start();
         std::size_t end = i;
         double reach = 0.0;
-        for (; end < drawn.size() && sizeOf(drawn[end]) <= kLongestHook; ++end) {
+        for (; end < drawn.size() && isNothing(sizeOf(drawn[end]), kLongestHook); ++end) {
             const double to = geom::distance(start, drawn[end].end());
-            if (to > kLongestHook)
+            if (!isNothing(to, kLongestHook))
                 break;
             reach = std::max({reach, to, sizeOf(drawn[end])});
         }
@@ -1212,7 +1216,7 @@ Contour withoutStubs(const Contour& line) {
         const double direct = before && after ? turningAlong(before, {}, after).all : 0.0;
         const bool isHidden =
             (before || after) && isLonger(before) && isLonger(after) &&
-            turning.all > direct + tol::kSmooth &&
+            isMore(turning.all, direct, tol::kSmooth) &&
             !(before && after && onlyTurns(turning, geom::distance(before->end(), after->start())));
         if (isHidden && !(before && after))
             continue;
@@ -1226,7 +1230,7 @@ Contour withoutStubs(const Contour& line) {
             const auto [follows, goesOn] = after->split(0.5);
             const double room = geom::distance(stays.end(), from);
             const double roomAfter = geom::distance(to, follows.end());
-            if (std::max(room, roomAfter) >= kTakesGap * geom::distance(from, to)) {
+            if (isExactlyAtMost(kTakesGap * geom::distance(from, to), std::max(room, roomAfter))) {
                 if (roomAfter > room) {
                     kept.push_back(startingAt(from, follows));
                     kept.push_back(goesOn);
@@ -1252,12 +1256,14 @@ Segment withoutStartHook(const Segment& cubic) {
     const double size = length(handle);
     // Both at this end: what can be seen is a line.
     const double most = std::max(size, length(next));
-    if (most > 0.0 && most <= kLongestHook &&
-        geom::distance(cubic.start(), cubic.end()) >= kPlainlyLonger * most)
+    if (most > 0.0 && isNothing(most, kLongestHook) &&
+        isExactlyAtMost(kPlainlyLonger * most, geom::distance(cubic.start(), cubic.end())))
         return Segment::cubic(cubic.start(), cubic.start(), cubic.start(), cubic.end());
-    if (size == 0.0 || size > kLongestHook || length(next) < kPlainlyLonger * size)
+    if (isExactly(size, 0.0) || isExactlyLess(kLongestHook, size) ||
+        isExactlyLess(length(next), kPlainlyLonger * size))
         return cubic;
-    if (dot(handle, next) > 0.0 && std::abs(cross(handle, next)) < tol::kSmooth * dot(handle, next))
+    if (dot(handle, next) > 0.0 &&
+        isNothing(std::abs(cross(handle, next)), tol::kSmooth * dot(handle, next)))
         return cubic;
     return Segment::cubic(cubic.start(), cubic.start(), cubic.control2(), cubic.end());
 }
@@ -1269,7 +1275,7 @@ Contour withoutHooks(const Contour& line) {
     const auto isSmooth = [&](std::size_t next) {
         const Vec2 end = drawn[next - 1].endDirection();
         const Vec2 start = drawn[next].startDirection();
-        return dot(end, start) > 0.0 && std::abs(cross(end, start)) < tol::kSmooth;
+        return dot(end, start) > 0.0 && isNothing(std::abs(cross(end, start)), tol::kSmooth);
     };
     for (std::size_t i = 0; i < segments.size(); ++i) {
         if (segments[i].kind() != Segment::Kind::Cubic)
@@ -1378,7 +1384,7 @@ std::optional<std::vector<Contour>> offset(const Region& region, double distance
     // The boundary of the merged region, not the given contours: an edge inside the
     // region, where two contours overlap, is no boundary and must not cut it back.
     auto merged = mergeOverlaps(region, detail::stretch(goesOn, 0.0, kMerged));
-    if (!merged || std::abs(distance) < tol::kSamePoint || merged->empty())
+    if (!merged || isNothing(std::abs(distance)) || merged->empty())
         return merged;
     OneSided moved(distance > 0.0 ? OneSided::Side::Out : OneSided::Side::In, std::abs(distance),
                    corners);
@@ -1500,7 +1506,7 @@ std::optional<std::vector<Contour>> outlineOf(const std::vector<Contour>& lines,
 }
 
 std::optional<std::vector<Contour>> stroke(const Contour& contour, double distance) {
-    if (!std::isfinite(distance) || distance < tol::kSamePoint)
+    if (!std::isfinite(distance) || isNothing(distance))
         return std::nullopt;
     Region swept{{}, FillRule::NonZero};
     addSwept(swept.contours, contour, distance);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/bspline.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 
 #include <algorithm>
@@ -98,12 +99,12 @@ std::optional<Segment> asArc(Vec2 start, Vec2 end, const std::vector<Vec2>& samp
     const double turn = turnAt(start, samples[samples.size() / 2], end);
     const double bulge = std::tan(0.5 * turn);
     const Segment arc = Segment::arc(start, end, bulge);
-    if (std::abs(bulge) > kLargestBulge || arc.kind() != Segment::Kind::Arc)
+    if (isExactlyLess(kLargestBulge, std::abs(bulge)) || arc.kind() != Segment::Kind::Arc)
         return std::nullopt;
     const Vec2 centre = arc.centre();
     const double radius = arc.radius();
     for (const Vec2 p : samples) {
-        if (!(std::abs(distance(p, centre) - radius) <= kFit) ||
+        if (!isNothing(std::abs(distance(p, centre) - radius), kFit) ||
             (turnAt(start, p, end) > 0.0) != (turn > 0.0))
             return std::nullopt;
     }
@@ -116,13 +117,13 @@ bool isStraight(const Bezier& curve) {
     const Vec2 start = pointOf(curve.front());
     const Vec2 way = pointOf(curve.back()) - start;
     const double size = length(way);
-    if (!(size > tol::kSamePoint))
+    if (!isSomething(size))
         return false;
     return std::all_of(curve.begin(), curve.end(), [&](const Weighted& control) {
         const Vec2 p = pointOf(control) - start;
         const double along = dot(p, way) / size;
-        return std::abs(cross(p, way)) / size <= tol::kSamePoint && along >= -tol::kSamePoint &&
-               along <= size + tol::kSamePoint;
+        return isNothing(std::abs(cross(p, way)) / size) && isAtLeast(along, 0.0) &&
+               isAtMost(along, size);
     });
 }
 
@@ -158,8 +159,8 @@ bool approximate(const Bezier& curve, bool rational, int halvings, std::size_t m
     const Segment cubic = Segment::cubic(start, control1, control2, end);
     bool fits = true;
     for (int i = 1; i < kSamples && fits; ++i) {
-        fits = distance(cubic.pointAt(static_cast<double>(i) / kSamples),
-                        samples[static_cast<std::size_t>(i - 1)]) <= kFit;
+        fits = isSame(cubic.pointAt(static_cast<double>(i) / kSamples),
+                      samples[static_cast<std::size_t>(i - 1)], kFit);
     }
     if (fits) {
         result.push_back(cubic);
@@ -217,8 +218,9 @@ std::optional<std::vector<Segment>> segmentsOf(const BSpline& spline, std::size_
         return std::nullopt;
     const std::size_t degree = static_cast<std::size_t>(spline.degree);
     // Equal weights change nothing.
-    const bool rational = std::any_of(spline.weights.begin(), spline.weights.end(),
-                                      [&](double w) { return w != spline.weights.front(); });
+    const bool rational = std::any_of(spline.weights.begin(), spline.weights.end(), [&](double w) {
+        return !isExactly(w, spline.weights.front());
+    });
     std::vector<Weighted> points;
     points.reserve(spline.points.size());
     for (std::size_t i = 0; i < spline.points.size(); ++i) {
@@ -236,7 +238,7 @@ std::optional<std::vector<Segment>> segmentsOf(const BSpline& spline, std::size_
                 return !std::isfinite(p.p.x) || !std::isfinite(p.p.y) || !(p.w > 0.0);
             }))
             return std::nullopt;
-        if (last && distance(*last, pointOf(piece.front())) > tol::kSamePoint)
+        if (last && !isSame(*last, pointOf(piece.front())))
             return std::nullopt;
         const std::size_t before = result.size();
         if (!addPiece(piece, rational, most, result))

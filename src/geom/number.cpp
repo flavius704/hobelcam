@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/number.h"
 
+#include "geom/compare.h"
+
 #include <array>
 #include <cassert>
 #include <charconv>
@@ -77,7 +79,7 @@ std::optional<double> readNumber(std::string_view text) {
 
 std::string formatNumber(double value) {
     assert(std::isfinite(value));
-    if (value == 0.0)
+    if (isExactly(value, 0.0))
         return "0";
     // The longest shortest form is "-2.2250738585072014e-308", 24 characters.
     std::array<char, 32> buffer{};

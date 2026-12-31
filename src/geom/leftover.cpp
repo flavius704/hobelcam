@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/leftover.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 
 #include <algorithm>
@@ -61,7 +62,7 @@ Bounds common(const Bounds& a, const Bounds& b) {
 
 // So thin that it makes no difference where in it a curve runs.
 bool isThin(const Bounds& box) {
-    return std::min(box.width(), box.height()) <= tol::kSamePoint;
+    return isNothing(std::min(box.width(), box.height()));
 }
 
 // The box around what of a line lies in an area. Empty if nothing does.
@@ -70,7 +71,7 @@ Bounds within(const Bounds& area, Vec2 a, Vec2 b) {
     double to = 1.0;
     const Vec2 way = b - a;
     const auto keep = [&](double start, double along, double low, double high) {
-        if (along == 0.0) {
+        if (isExactly(along, 0.0)) {
             if (start <= low || start >= high)
                 to = -1.0;
             return;
@@ -85,8 +86,8 @@ Bounds within(const Bounds& area, Vec2 a, Vec2 b) {
     Bounds box;
     if (from >= to)
         return box;
-    box.include(from == 0.0 ? a : a + way * from);
-    box.include(to == 1.0 ? b : a + way * to);
+    box.include(isExactly(from, 0.0) ? a : a + way * from);
+    box.include(isExactly(to, 1.0) ? b : a + way * to);
     // Rounding must not take it over the edge again.
     return common(box, area);
 }
@@ -115,7 +116,7 @@ bool isCrossedFrom(Vec2 p, const Segment& segment) {
     const Bounds box = segment.bounds();
     if (box.max.y <= p.y || box.min.y > p.y || box.max.x <= p.x)
         return false;
-    if (box.min.x > p.x || std::max(box.width(), box.height()) <= tol::kSamePoint)
+    if (box.min.x > p.x || isNothing(std::max(box.width(), box.height())))
         return (segment.start().y > p.y) != (segment.end().y > p.y);
     const auto [first, second] = segment.split(0.5);
     return isCrossedFrom(p, first) != isCrossedFrom(p, second);
@@ -159,7 +160,7 @@ void addTo(Front& front, const Corner& corner, const Bounds& area, const Segment
         return;
     // Where a curve goes over the edge, its box does not tell whether it is in the area at all.
     const bool isKnown = isLine || isWithin || isThin(whole);
-    if (isKnown && std::min(seen.width(), seen.height()) <= step)
+    if (isKnown && isNothing(std::min(seen.width(), seen.height()), step))
         front.add(seen.min);
     else
         halves();
@@ -177,7 +178,7 @@ double farFrom(const Corner& corner, const Segment& segment) {
 }
 
 bool isWorthKeeping(double width, double height) {
-    return std::min(width, height) > tol::kLeftoverStep;
+    return isMore(std::min(width, height), tol::kLeftoverStep);
 }
 
 // The largest so far. Of two equal ones it takes the one further right, and then further up.
@@ -187,16 +188,16 @@ public:
         const double area = areaOf(one.kept);
         // Rounding of a side must not choose between equal ones.
         const double slack = tol::kSamePoint * (one.kept.width() + one.kept.height());
-        if (m_best && area < m_area - slack)
+        if (m_best && isLess(area, m_area, slack))
             return;
-        if (!m_best || area > m_area + slack || isBefore(one.kept, m_best->kept))
+        if (!m_best || isMore(area, m_area, slack) || isBefore(one.kept, m_best->kept))
             m_best = std::move(one);
         m_area = std::max(m_area, area); // so that many small steps down do not add up
     }
     bool isLargerThan(const Largest& other) const {
         return m_best && (!other.m_best ||
-                          m_area - other.m_area >
-                              tol::kSamePoint * (m_best->kept.width() + m_best->kept.height()));
+                          isMore(m_area, other.m_area,
+                                 tol::kSamePoint * (m_best->kept.width() + m_best->kept.height())));
     }
     const std::optional<Leftover>& best() const { return m_best; }
 
@@ -204,7 +205,7 @@ private:
     static double areaOf(const Bounds& box) { return box.width() * box.height(); }
     static bool isBefore(const Bounds& a, const Bounds& b) {
         const Vec2 by = a.min + a.max - b.min - b.max;
-        return by.x > tol::kSamePoint || (by.x >= -tol::kSamePoint && by.y > tol::kSamePoint);
+        return isMore(by.x, 0.0) || (isSame(by.x, 0.0) && isMore(by.y, 0.0));
     }
 
     std::optional<Leftover> m_best;
@@ -216,7 +217,7 @@ private:
 Leftovers leftovers(const std::vector<Contour>& drawn, const Bounds& sheet, double distance) {
     // Only what lies in here is in the way, also of something that hangs over the edge. What is
     // just at the distance is not: rounding must not make it draw a line on the edge.
-    const double around = distance - tol::kSamePoint;
+    const double around = downTo(distance);
     const Bounds area{{sheet.min.x - around, sheet.min.y - around},
                       {sheet.max.x + around, sheet.max.y + around}};
     const Vec2 low = sheet.min;
@@ -292,7 +293,7 @@ Leftovers leftovers(const std::vector<Contour>& drawn, const Bounds& sheet, doub
             const double high1 = most - distance;
             most = y;
             // Along a whole side of the sheet a straight line does it.
-            if (wide >= width || high1 >= height || !isWorthKeeping(wide, high1))
+            if (isAtLeast(wide, width) || isAtLeast(high1, height) || !isWorthKeeping(wide, high1))
                 continue;
             const Vec2 inner = corner.back({wide, high1});
             Bounds kept;

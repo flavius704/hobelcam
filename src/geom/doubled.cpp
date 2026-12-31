@@ -2,6 +2,7 @@
 #include "geom/doubled.h"
 
 #include "geom/check.h"
+#include "geom/compare.h"
 #include "geom/overlap.h"
 #include "geom/path.h"
 
@@ -99,6 +100,11 @@ private:
             {contour, m_contours[contour]->start(), m_contours[contour]->length()});
     }
 
+    // Of the whole work, after the duplicates.
+    double partDone() const {
+        return std::min(1.0, 0.3 + 0.7 * double(m_done) / double(m_owners.size()));
+    }
+
     bool duplicates() {
         CheckOptions options;
         options.overlapsAndCrossings = false;
@@ -134,7 +140,7 @@ private:
         for (std::size_t s = 0; s < segments.size(); ++s) {
             const std::size_t i = m_firstOwner[contour] + s;
             if (m_done++ % kEvery == 0 &&
-                !m_goesOn(0.3 + 0.7 * double(m_done) / double(m_owners.size())))
+                !m_goesOn(partDone()))
                 return false;
             const auto found = stretchesOn(i);
             if (!found)
@@ -160,7 +166,7 @@ private:
             ++m_pairs;
             goesOn = m_pairs <= m_options.mostPairs &&
                      (m_pairs % kEvery != 0 ||
-                      m_goesOn(0.3 + 0.7 * double(m_done) / double(m_owners.size())));
+                      m_goesOn(partDone()));
             const auto along = [&](const Segment& other) {
                 if (!canOverlap(segment, m_segments.box(i), other, m_segments.box(k)))
                     return;
@@ -207,7 +213,7 @@ private:
         const std::size_t s = m_owners[i].segment;
         std::vector<Segment> parts;
         for (std::size_t k = pieces.size(); k-- > 0 && pieces[k].segment == s;) {
-            if (pieces[k].from == 0.0 && pieces[k].to == 1.0) {
+            if (isExactly(pieces[k].from, 0.0) && isExactly(pieces[k].to, 1.0)) {
                 m_stays[i] = pieces[k].goes ? Stays::No : Stays::Whole;
                 return;
             }
@@ -226,7 +232,7 @@ private:
                 pieces[i].goes = goes;
         };
         for (const Run& run : runsOf(pieces, isClosed))
-            if (run.length <= kShort)
+            if (isNothing(run.length, kShort))
                 decide(run, true);
         std::vector<Run> runs = runsOf(pieces, isClosed);
         if (runs.size() == 1 && pieces.front().goes) {
@@ -235,7 +241,7 @@ private:
             return;
         }
         for (const Run& run : runs)
-            if (m_options.wholeOnly || run.doubled <= kShort)
+            if (m_options.wholeOnly || isNothing(run.doubled, kShort))
                 decide(run, false);
         runs = runsOf(pieces, isClosed);
 
@@ -247,7 +253,7 @@ private:
         }
         std::vector<std::vector<Segment>> left;
         DoubledCut lost{index, {}, 0.0};
-        double longest = 0.0;
+        double longest = -1.0; // of none yet, so that the shortest one counts too
         for (const Run& run : runs) {
             if (!pieces[run.begin].goes) {
                 std::vector<Segment> segments = leftOf(index, pieces, run);
@@ -260,7 +266,7 @@ private:
             }
             lost.length += run.length;
             for (std::size_t i = run.begin; i < run.end; ++i)
-                if (pieces[i].length > longest) {
+                if (isMore(pieces[i].length, longest)) {
                     longest = pieces[i].length;
                     lost.at = contour.segments()[pieces[i].segment].pointAt(
                         0.5 * (pieces[i].from + pieces[i].to));
@@ -275,7 +281,7 @@ private:
             contours.push_back(*Contour::fromSegments(std::move(segments), false));
         // One that went round twice is still closed when it goes round once.
         if (isClosed && contours.size() == 1 &&
-            distance(contours.front().start(), contours.front().end()) <= tol::kSamePoint)
+            isSame(contours.front().start(), contours.front().end()))
             if (PathOutcome closed = close(contours.front(), tol::kSamePoint);
                 closed.result == PathResult::Done)
                 contours = {startingAt(contour.start(), closed.contours.front())};
@@ -290,15 +296,14 @@ private:
     }
 
     static bool follows(const std::vector<Segment>& one, const std::vector<Segment>& next) {
-        return distance(one.back().end(), next.front().start()) <= tol::kSamePoint;
+        return isSame(one.back().end(), next.front().start());
     }
 
     // Where it started before, if that is still on it: the tool may go in there.
     static Contour startingAt(Vec2 start, const Contour& closed) {
         std::vector<Segment> segments = closed.segments();
-        const auto first = std::ranges::find_if(segments, [&](const Segment& segment) {
-            return distance(segment.start(), start) <= tol::kSamePoint;
-        });
+        const auto first = std::ranges::find_if(
+            segments, [&](const Segment& segment) { return isSame(segment.start(), start); });
         if (first != segments.end())
             std::ranges::rotate(segments, first);
         return Contour::fromSegments(std::move(segments), true).value_or(closed);
@@ -317,7 +322,7 @@ private:
             const std::size_t s = pieces[i].segment;
             const double from = pieces[i].from;
             double to = pieces[i].to;
-            while (++i < run.end && pieces[i].segment == s && pieces[i].from == to)
+            while (++i < run.end && pieces[i].segment == s && isExactly(pieces[i].from, to))
                 to = pieces[i].to;
             segments.push_back(part(contour.segments()[s], from, to));
             const std::size_t owner = m_firstOwner[index] + s;

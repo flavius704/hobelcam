@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/contour.h"
 
+#include "geom/compare.h"
+
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -25,10 +27,11 @@ std::optional<Contour> Contour::fromSegments(std::vector<Segment> segments, bool
     if (segments.empty())
         return std::nullopt;
     for (std::size_t i = 0; i < segments.size(); ++i) {
-        if (!finite(segments[i]) || (i > 0 && segments[i - 1].end() != segments[i].start()))
+        if (!finite(segments[i]) ||
+            (i > 0 && !isExactly(segments[i - 1].end(), segments[i].start())))
             return std::nullopt;
     }
-    if (closed && segments.back().end() != segments.front().start())
+    if (closed && !isExactly(segments.back().end(), segments.front().start()))
         return std::nullopt;
     return Contour(std::move(segments), closed);
 }

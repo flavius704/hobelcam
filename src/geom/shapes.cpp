@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/shapes.h"
 
+#include "geom/compare.h"
 #include "geom/tolerance.h"
 
 #include <algorithm>
@@ -41,11 +42,11 @@ std::optional<Contour> around(Vec2 centre, int count, double angle, RadiusOf rad
 Vec2 directionDegrees(double degrees) {
     // The remainder is exact, so 90, 450 and -270 all give (0, 1) exactly.
     const double turn = std::remainder(degrees, 360.0);
-    if (turn == 0.0)
+    if (isExactly(turn, 0.0))
         return {1.0, 0.0};
-    if (std::abs(turn) == 90.0)
+    if (isExactly(std::abs(turn), 90.0))
         return {0.0, turn > 0.0 ? 1.0 : -1.0};
-    if (std::abs(turn) == 180.0)
+    if (isExactly(std::abs(turn), 180.0))
         return {-1.0, 0.0};
     const double radians = turn * std::numbers::pi / 180.0;
     return {std::cos(radians), std::sin(radians)};
@@ -53,13 +54,14 @@ Vec2 directionDegrees(double degrees) {
 
 std::optional<Contour> rectangleOutline(Vec2 corner, double width, double height, double radius) {
     if (!finite({corner.x, corner.y, width, height, radius}) || !(width > 0.0) || !(height > 0.0) ||
-        !(radius >= 0.0) || radius > 0.5 * std::min(width, height))
+        !(radius >= 0.0) || isMore(radius, 0.5 * std::min(width, height)))
         return std::nullopt;
+    radius = std::min(radius, 0.5 * std::min(width, height));
     const double left = corner.x;
     const double bottom = corner.y;
     const double right = left + width;
     const double top = bottom + height;
-    if (radius <= tol::kSamePoint) {
+    if (isNothing(radius)) {
         return ContourBuilder(corner)
             .lineTo({right, bottom})
             .lineTo({right, top})
@@ -71,7 +73,7 @@ std::optional<Contour> rectangleOutline(Vec2 corner, double width, double height
     Vec2 at{left + radius, bottom};
     // A side as long as the two radii together has nothing between its arcs.
     const auto side = [&](Vec2 to) {
-        if (distance(at, to) > tol::kSamePoint)
+        if (!isSame(at, to))
             builder.lineTo(to);
         at = to;
     };
@@ -94,7 +96,7 @@ std::optional<Contour> rectangleOutline(Vec2 corner, double width, double height
 std::optional<Contour> ellipseOutline(Vec2 centre, double rx, double ry, const Transform& matrix) {
     if (!finite({centre.x, centre.y, rx, ry}) || !(rx > 0.0) || !(ry > 0.0))
         return std::nullopt;
-    if (rx == ry) {
+    if (isSame(rx, ry)) {
         const auto circle = ContourBuilder({centre.x + rx, centre.y})
                                 .arcTo({centre.x - rx, centre.y}, 1.0)
                                 .arcTo({centre.x + rx, centre.y}, 1.0)
@@ -126,15 +128,15 @@ std::optional<Contour> starOutline(Vec2 centre, double outer, double inner, int 
 }
 
 std::optional<Contour> arcPath(Vec2 centre, double radius, double start, double sweep) {
-    if (!finite({centre.x, centre.y, radius, start, sweep}) || !(radius > 0.0) || sweep == 0.0 ||
-        !(std::abs(sweep) < 360.0))
+    if (!finite({centre.x, centre.y, radius, start, sweep}) || !(radius > 0.0) ||
+        isExactly(sweep, 0.0) || !isExactlyLess(std::abs(sweep), 360.0))
         return std::nullopt;
     const auto pointAt = [&](double degrees) {
         return centre + directionDegrees(degrees) * radius;
     };
     ContourBuilder builder(pointAt(start));
     // A bulge grows without limit towards a full turn; two halves keep it at most 1.
-    if (std::abs(sweep) > 180.0)
+    if (isExactlyLess(180.0, std::abs(sweep)))
         builder.arcTo(pointAt(start + 0.5 * sweep), bulgeOf(0.5 * sweep))
             .arcTo(pointAt(start + sweep), bulgeOf(0.5 * sweep));
     else

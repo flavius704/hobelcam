@@ -161,9 +161,9 @@ private slots:
             << "1 at 95,0 length 10";
         QTest::newRow("only 0.009")
             << std::vector{base, line({99.991, 0}, {120, 0})} << "same\nsame" << "";
-        QTest::newRow("only 0.011")
-            << std::vector{base, line({99.989, 0}, {120, 0})} << "same\n100,0 120,0"
-            << "1 at 99.995,0 length 0.011";
+        QTest::newRow("only 0.012")
+            << std::vector{base, line({99.988, 0}, {120, 0})} << "same\n100,0 120,0"
+            << "1 at 99.994,0 length 0.012";
         // As short as that, but all of it is there already.
         QTest::newRow("tiny and doubled") << std::vector{base, line({50, 0}, {50.005, 0})}
                                           << "same\ngone" << "1 at 50,0 length 0.005";

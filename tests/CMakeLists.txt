@@ -14,6 +14,7 @@ endif()
 add_subdirectory(oracle)
 
 hobel_test(tst_number SOURCES unit/tst_number.cpp DEPENDS hobel_geom)
+hobel_test(tst_compare SOURCES unit/tst_compare.cpp DEPENDS hobel_geom)
 hobel_test(tst_geom SOURCES unit/tst_geom.cpp DEPENDS hobel_geom)
 hobel_test(tst_polynomial SOURCES unit/tst_polynomial.cpp DEPENDS hobel_geom)
 hobel_test(tst_fit SOURCES unit/tst_fit.cpp DEPENDS hobel_geom)

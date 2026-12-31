@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
+#include "geom/compare.h"
 #include "geom/leftover.h"
 #include "geom/tolerance.h"
+#include "geom/transform.h"
 #include "support/test_main.h"
 #include "support/work_timer.h"
 
@@ -124,6 +126,46 @@ private slots:
     }
 
     // Parts along the left and the bottom edge.
+    void theSameElsewhere_data() {
+        QTest::addColumn<std::vector<Contour>>("parts");
+        QTest::newRow("full height") << std::vector{box(0.0, 0.0, 100.1, 140.6)};
+        QTest::newRow("nearly full height") << std::vector{box(10.0, 4.95, 90.1, 130.7)};
+        QTest::newRow("full width") << std::vector{box(4.95, 4.95, 290.3, 40.1)};
+        QTest::newRow("in a corner") << std::vector{box(0.1, 0.3, 90.1, 40.7)};
+        QTest::newRow("in the middle") << std::vector{box(120.1, 40.3, 60.0, 60.0)};
+        QTest::newRow("two") << std::vector{box(10.1, 10.3, 60.1, 50.7),
+                                            box(80.3, 10.3, 60.1, 20.7)};
+    }
+
+    // Where the job lies on the sheet changes the last digits of everything, and nothing else.
+    void theSameElsewhere() {
+        QFETCH(const std::vector<Contour>, parts);
+        const Bounds sheet{{0.0, 0.0}, {300.2, 140.6}};
+        const auto left = [&](Vec2 by) {
+            std::vector<Contour> moved;
+            for (const Contour& part : parts)
+                moved.push_back(part.transformed(Transform::translation(by)));
+            return leftovers(moved, {sheet.min + by, sheet.max + by}, 4.95);
+        };
+        const Leftovers first = left({});
+        for (int i = 1; i < 60; ++i) {
+            const Vec2 by{0.1 * i, 0.7 * i};
+            const Leftovers other = left(by);
+            QCOMPARE(other.isAllFree, first.isAllFree);
+            for (const auto which : {&Leftovers::straight, &Leftovers::cornered}) {
+                const std::optional<Leftover>& a = first.*which;
+                const std::optional<Leftover>& b = other.*which;
+                QCOMPARE(b.has_value(), a.has_value());
+                if (!a)
+                    continue;
+                QCOMPARE(b->line.size(), a->line.size());
+                for (std::size_t n = 0; n < a->line.size(); ++n)
+                    QVERIFY2(isSame(a->line[n] + by, b->line[n], tol::kCurve),
+                             qPrintable(QStringLiteral("moved %1 times, node %2").arg(i).arg(n)));
+            }
+        }
+    }
+
     void turnsOnce() {
         const auto found = leftovers({box(0, 0, 490, 1250), box(0, 0, 2500, 240)}, kSheet, 10);
         QCOMPARE(told(found.straight), str("none"));

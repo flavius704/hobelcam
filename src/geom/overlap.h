@@ -4,6 +4,7 @@
 // Finding segments that run along each other, and those near a place. Only for the other files of
 // this folder.
 
+#include "geom/compare.h"
 #include "geom/goes_on.h"
 #include "geom/segment.h"
 #include "geom/tolerance.h"
@@ -53,7 +54,7 @@ public:
 
     // visit(i) for every box nearer to p than reach(), which may shrink meanwhile.
     template <typename Reach, typename Visit> void near(Vec2 p, Reach reach, Visit visit) const {
-        descend([&](const Bounds& box) { return distanceTo(box, p) < reach(); },
+        descend([&](const Bounds& box) { return isExactlyLess(distanceTo(box, p), reach()); },
                 [&](std::size_t i) {
                     visit(i);
                     return true;
@@ -69,7 +70,7 @@ public:
         std::size_t count = 1;
         while (count > 0) {
             const auto [distance, self] = open[--count];
-            if (distance >= reach())
+            if (isExactlyAtMost(reach(), distance))
                 continue;
             const Node& node = m_nodes[self];
             if (node.right != 0) {
@@ -82,7 +83,7 @@ public:
                 continue;
             }
             for (std::uint32_t i = node.begin; i < node.end; ++i)
-                if (distanceTo(m_boxes[m_order[i]], p) < reach())
+                if (isExactlyLess(distanceTo(m_boxes[m_order[i]], p), reach()))
                     visit(std::size_t(m_order[i]));
         }
     }
@@ -119,7 +120,7 @@ private:
         if (end - begin <= kLeaf ||
             (asking && !asking->mayGoOn(part, kStepsEach * std::size_t(end - begin))))
             return self;
-        const bool byX = middles.width() >= middles.height();
+        const bool byX = isExactlyAtMost(middles.height(), middles.width());
         const auto middle = [&](std::uint32_t i) {
             const Vec2 p = midpoint(m_boxes[i].min, m_boxes[i].max);
             return std::pair(byX ? p.x : p.y, i); // the same on every system

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/corner.h"
 
+#include "geom/compare.h"
 #include "geom/intersect.h"
 #include "geom/order.h"
 #include "geom/overlap.h"
@@ -100,7 +101,7 @@ struct Swept {
         const double span = dot(spine, spine);
         const double s = span > 0.0 ? std::clamp(dot(p - a, spine) / span, 0.0, 1.0) : 0.0;
         const double d = distance(p, a + spine * s) - r;
-        return d < -tol::kSamePoint ? -1 : d > tol::kSamePoint ? 1 : 0;
+        return isLess(d, 0.0) ? -1 : isMore(d, 0.0) ? 1 : 0;
     }
 };
 
@@ -112,14 +113,14 @@ std::vector<Exit> meetingsAlong(const Segment& edge, const std::vector<Segment>&
     std::vector<Exit> all;
     for (std::size_t piece = 0; piece < shape.size(); ++piece)
         for (const Meeting& meeting : meetings(edge, shape[piece]))
-            if (distance(meeting.point, p) > tol::kSamePoint)
+            if (!isSame(meeting.point, p))
                 all.push_back({meeting.ta, meeting.point, {piece, meeting.tb}});
     std::stable_sort(all.begin(), all.end(), [atEnd](const Exit& x, const Exit& y) {
         return atEnd ? x.t > y.t : x.t < y.t;
     });
     std::vector<Exit> once;
     for (const Exit& exit : all)
-        if (once.empty() || distance(once.back().point, exit.point) > tol::kSamePoint)
+        if (once.empty() || !isSame(once.back().point, exit.point))
             once.push_back(exit);
     return once;
 }
@@ -148,7 +149,7 @@ std::optional<Vec2> atDistance(const Segment& edge, Vec2 p, double r, bool atEnd
 std::vector<Segment> chained(const std::vector<Segment>& pieces, Vec2 start, Vec2 end) {
     std::vector<Segment> kept;
     for (const Segment& piece : pieces)
-        if (distance(piece.start(), piece.end()) > tol::kSamePoint)
+        if (!isSame(piece.start(), piece.end()))
             kept.push_back(piece);
     std::vector<Segment> result;
     Vec2 at = start;
@@ -187,7 +188,7 @@ std::vector<Segment> outsidePart(const std::vector<Segment>& shape, Place from, 
 }
 
 bool samePlace(Vec2 p, Vec2 q) {
-    return distance(p, q) <= tol::kSamePoint;
+    return isSame(p, q);
 }
 
 // The line or circle a line or arc lies on, moved sideways: a fillet's centre lies
@@ -208,7 +209,7 @@ std::optional<Carrier> movedLeft(const Segment& edge, double by) {
     }
     // The left of a counter-clockwise arc is toward its centre.
     const double radius = edge.sweep() > 0.0 ? edge.radius() - by : edge.radius() + by;
-    if (radius < tol::kSamePoint)
+    if (isNothing(radius))
         return std::nullopt;
     return Carrier{true, edge.centre(), {}, radius};
 }
@@ -225,9 +226,9 @@ Places meet(const Carrier& line, const Carrier& circle) {
     const Vec2 foot = line.point + line.direction * dot(circle.point - line.point, line.direction);
     const double off = distance(foot, circle.point);
     Places places;
-    if (std::abs(off - circle.radius) < tol::kSamePoint)
+    if (isSame(off, circle.radius))
         places.touch = foot;
-    if (off > circle.radius)
+    if (isExactlyLess(circle.radius, off))
         return places;
     const double half = std::sqrt((circle.radius - off) * (circle.radius + off));
     places.crossings = {foot - line.direction * half, foot + line.direction * half};
@@ -237,7 +238,7 @@ Places meet(const Carrier& line, const Carrier& circle) {
 Places meetCarriers(const Carrier& a, const Carrier& b) {
     if (!a.circle && !b.circle) {
         const double across = cross(a.direction, b.direction);
-        if (across == 0.0)
+        if (isExactly(across, 0.0))
             return {};
         return {{}, {a.point + a.direction * (cross(b.point - a.point, b.direction) / across)}};
     }
@@ -247,15 +248,15 @@ Places meetCarriers(const Carrier& a, const Carrier& b) {
         return meet(b, a);
     const Vec2 between = b.point - a.point;
     const double span = length(between);
-    if (span < tol::kSamePoint) // the same circle, or one well inside the other
+    if (isNothing(span)) // the same circle, or one well inside the other
         return {};
     const Vec2 along = between / span;
     const double sum = a.radius + b.radius;
     const double difference = std::abs(a.radius - b.radius);
     Places places;
-    if (std::abs(span - sum) < tol::kSamePoint || std::abs(span - difference) < tol::kSamePoint) {
+    if (isSame(span, sum) || isSame(span, difference)) {
         // Only if a lies inside b does it touch b on the side away from b's centre.
-        const bool within = a.radius < b.radius && span < b.radius;
+        const bool within = isExactlyLess(a.radius, b.radius) && isExactlyLess(span, b.radius);
         places.touch = a.point + along * (within ? -a.radius : a.radius);
     }
     if (span > sum || span < difference)
@@ -276,7 +277,7 @@ std::optional<double> touching(const Segment& edge, Vec2 centre, double by) {
     } else {
         const Vec2 out = centre - edge.centre();
         const double away = length(out);
-        if (away == 0.0)
+        if (isExactly(away, 0.0))
             return std::nullopt;
         foot = edge.centre() + out * (edge.radius() / away);
     }
@@ -313,7 +314,7 @@ Fitted fitCarriers(const Segment& in, const Segment& out, double by) {
         const auto onOut = touching(out, centre, by);
         if (!onIn || !onOut)
             return;
-        if (best && distance(best->centre, corner) <= distance(centre, corner))
+        if (best && isExactlyAtMost(distance(best->centre, corner), distance(centre, corner)))
             return;
         best = Fit{centre, *onIn, *onOut};
     };
@@ -347,7 +348,7 @@ double distanceTo(const Segment& edge, Vec2 p) {
 
 // Whether the disc that touches the edge at t has nothing of the edge inside.
 bool sits(const Segment& edge, double t, double by) {
-    return distanceTo(edge, beside(edge, t, by)) >= std::abs(by) - tol::kSamePoint;
+    return isAtLeast(distanceTo(edge, beside(edge, t, by)), std::abs(by));
 }
 
 // No less than the way of the centre of a disc of radius r that rolls along the edge from t0 to
@@ -365,7 +366,7 @@ double pathOfCentre(const Segment& edge, double t0, double t1, double r) {
     for (std::size_t i = 1; i < points.size(); ++i) {
         const Vec2 side = points[i] - points[i - 1];
         const double size = length(side);
-        if (size == 0.0)
+        if (isExactly(size, 0.0))
             continue;
         if (way > 0.0)
             turn += std::abs(std::atan2(cross(last, side), dot(last, side)));
@@ -429,14 +430,14 @@ Fitted roll(const Segment& in, const Segment& out, double by) {
         for (int k = 0; k < std::numeric_limits<double>::digits; ++k) {
             const double a = low + (high - low) / 3.0;
             const double b = high - (high - low) / 3.0;
-            const bool rises = gap(a) < gap(b);
+            const bool rises = isExactlyLess(gap(a), gap(b));
             (rises ? low : high) = rises ? a : b;
         }
         const double top = 0.5 * (low + high);
         const double gapTop = gap(top);
         if (gapTop >= 0.0)
             return fitAt(between(at[0], top));
-        return gapTop > -tol::kSamePoint ? fitAt(top) : std::nullopt;
+        return isAtLeast(gapTop, 0.0) ? fitAt(top) : std::nullopt;
     };
 
     // The gap changes by no more than the centre moves. So if it has the same sign at two places,
@@ -461,8 +462,9 @@ Fitted roll(const Segment& in, const Segment& out, double by) {
             }
             const double path = pathOfCentre(track, onTrack(at[2]), onTrack(next), r);
             const bool isSame = (gaps[2] < 0.0) == (gapNext < 0.0);
-            if ((isSame && path + 2.0 * tol::kSamePoint < std::abs(gaps[2]) + std::abs(gapNext)) ||
-                path <= r * kSmallestPart || step <= kSmallestStep)
+            if ((isSame &&
+                 isLess(path, std::abs(gaps[2]) + std::abs(gapNext), 2.0 * tol::kSamePoint)) ||
+                isExactlyAtMost(path, r * kSmallestPart) || step <= kSmallestStep)
                 break;
         }
         at = {at[1], at[2], next};
@@ -476,7 +478,7 @@ Fitted roll(const Segment& in, const Segment& out, double by) {
     gaps = {gaps[1], gaps[2], gaps[2]};
     if (const auto fit = fitAround())
         return {CornerResult::Treated, *fit};
-    if (std::abs(gaps[2]) < tol::kSamePoint) // the track is used up exactly
+    if (isNothing(std::abs(gaps[2]))) // the track is used up exactly
         if (const auto fit = fitAt(1.0))
             return {CornerResult::Treated, *fit};
     // Where even the far end is too bent for the disc, a longer edge would not help.
@@ -524,14 +526,15 @@ public:
         const double whole = wholeDistance();
         switch (m_edge.kind()) {
         case Segment::Kind::Line:
-            if (whole < away)
+            if (isExactlyLess(whole, away))
                 return {};
             return m_whole * (away / whole);
         case Segment::Kind::Arc: {
             // It gets as far as its end does, or from half a circle on as the circle is wide.
             const double half = 0.5 * std::abs(m_edge.sweep());
             const double wide = 2.0 * m_edge.radius();
-            if (away > whole && (half <= 0.5 * std::numbers::pi || away > wide))
+            if (isExactlyLess(whole, away) &&
+                (isExactlyAtMost(half, 0.5 * std::numbers::pi) || isExactlyLess(wide, away)))
                 return {};
             const double turn = half - std::min(half, std::asin(std::min(1.0, away / wide)));
             return rotated(m_whole * (away / whole), std::copysign(turn, -m_edge.sweep()));
@@ -607,7 +610,7 @@ double sideOfTip(const Segment& in, const Segment& out) {
         const auto on = wayOn.at(away);
         if (back && on) {
             const double apart = cross(*on, *back) / away;
-            if (std::abs(apart) > tol::kSamePoint)
+            if (isSomething(std::abs(apart)))
                 return apart;
             away *= 1.25; // larger steps miss a side that is only taken for a short way
             continue;
@@ -621,7 +624,7 @@ double sideOfTip(const Segment& in, const Segment& out) {
             end = std::min(end, wayOn.wholeDistance());
         const auto lastBack = wayBack.at(end);
         const auto lastOn = wayOn.at(end);
-        if (end <= tol::kSamePoint || !lastBack || !lastOn)
+        if (isNothing(end) || !lastBack || !lastOn)
             return 0.0;
         return cross(*lastOn, *lastBack);
     }
@@ -662,7 +665,7 @@ double turnBetween(const Segment& in, const Segment& out) {
     // the edges are as soon as they can be told apart. Not where the tip is wider, though: there
     // the directions are sure, and next to the corner a handle that does not count can still lead.
     const bool isStraight = in.kind() == Segment::Kind::Line && out.kind() == Segment::Kind::Line;
-    if (isStraight || std::abs(turn) < std::numbers::pi - kSharpTip)
+    if (isStraight || isExactlyLess(std::abs(turn), std::numbers::pi - kSharpTip))
         return turn;
     return turn * sideOfTip(in, out) < 0.0 ? -turn : turn;
 }
@@ -679,7 +682,7 @@ struct Passage {
 bool changesSides(const Passage& a, const Passage& b) {
     for (const Vec2 mine : {a.back, a.on})
         for (const Vec2 theirs : {b.back, b.on})
-            if (distance(mine, theirs) <= tol::kCurve)
+            if (isSame(mine, theirs, tol::kCurve))
                 return false;
     // Counter-clockwise from a.back, 0 up to a full turn.
     const auto angle = [&a](Vec2 direction) {
@@ -687,7 +690,7 @@ bool changesSides(const Passage& a, const Passage& b) {
         return by < 0.0 ? by + 2.0 * std::numbers::pi : by;
     };
     const double on = angle(a.on);
-    return (angle(b.back) < on) != (angle(b.on) < on);
+    return (isExactlyLess(angle(b.back), on)) != isExactlyLess(angle(b.on), on);
 }
 
 // How a contour that ends where it starts passes through a point of segment i.
@@ -719,7 +722,7 @@ double angleSeen(const Segment& segment, Vec2 from, int splits = 60) {
     // From beside a box, what is in it covers less than half a turn. The box of a slanting
     // line says nothing, but the line covers less than that from everywhere.
     if (isBeside || segment.kind() == Segment::Kind::Line || splits == 0 ||
-        distance(box.min, box.max) <= tol::kCurve) {
+        isSame(box.min, box.max, tol::kCurve)) {
         const Vec2 a = segment.start() - from;
         const Vec2 b = segment.end() - from;
         return std::atan2(cross(a, b), dot(a, b));
@@ -737,7 +740,8 @@ bool staysBeside(const Segment& a, const Segment& b) {
     const double gap = tol::kSamePoint * length(along);
     const double from = cross(along, b.start() - a.start());
     const double to = cross(along, b.end() - a.start());
-    return (from > gap && to > gap) || (from < -gap && to < -gap);
+    return (isExactlyLess(gap, from) && isExactlyLess(gap, to)) ||
+           (isExactlyLess(from, -gap) && isExactlyLess(to, -gap));
 }
 
 // Whether a contour that ends where it starts crosses itself. Touching itself is not enough.
@@ -766,7 +770,7 @@ bool crossesItself(const std::vector<Segment>& segments, const detail::BoxTree& 
             // next, also across a tiny one, or where the contour turns back in a sharp
             // tip, the two meet near there without crossing.
             const double between = along(j, meeting.tb) - along(i, meeting.ta);
-            if (std::min(between, total - between) <= 2.0 * tol::kCurve)
+            if (isNothing(std::min(between, total - between), 2.0 * tol::kCurve))
                 continue;
             if (changesSides(passageAt(segments, i, meeting.ta),
                              passageAt(segments, j, meeting.tb)))
@@ -917,7 +921,7 @@ void Corners::look(std::size_t vertex, bool chosen) {
     const double turn = turnBetween(in, out);
     if (m_method.replaces()) {
         // Numbers written with few digits bend smooth joins a little.
-        if (!chosen && std::abs(turn) <= tol::kSmooth)
+        if (!chosen && isNothing(std::abs(turn), tol::kSmooth))
             return;
         const CornerResult result = replace(vertex, turn);
         // A vertex too smooth to treat is no corner, and only reported if chosen.
@@ -926,7 +930,7 @@ void Corners::look(std::size_t vertex, bool chosen) {
         return;
     }
     const double angle = std::numbers::pi - turn;
-    if (!(turn > 0.0 && angle <= m_options.largestAngle + tol::kSameAngle)) {
+    if (!(turn > 0.0 && isAngleAtMost(angle, m_options.largestAngle))) {
         if (chosen)
             reports.push_back({vertex, CornerResult::Reachable});
         return;
@@ -951,7 +955,7 @@ CornerResult Corners::treat(std::size_t vertex, double angle) {
     Vec2 centre;
     Swept swept;
     if (m_method.kind == Method::Kind::Tbone) {
-        if (std::abs(angle - std::numbers::pi / 2.0) > m_method.largestDeviation + tol::kSameAngle)
+        if (isAngleMore(std::abs(angle - std::numbers::pi / 2.0), m_method.largestDeviation))
             return CornerResult::NotRightAngle;
         const double keyIn = fitness(in, dIn, m_method, true, n == 1);
         const double keyOut = fitness(out, dOut, m_method, false, n == 1);
@@ -961,7 +965,7 @@ CornerResult Corners::treat(std::size_t vertex, double angle) {
         const bool isByDirection = !m_method.near && (m_method.edge == TboneEdge::Horizontal ||
                                                       m_method.edge == TboneEdge::Vertical);
         const double same = isByDirection ? tol::kSameAngle : tol::kSamePoint;
-        if (std::abs(keyIn - keyOut) > same)
+        if (!isSame(keyIn, keyOut, same))
             centreOnIn = keyIn > keyOut;
         else if (onIn && onOut)
             // Decided by the place, not by the direction of travel, so that a
@@ -983,7 +987,7 @@ CornerResult Corners::treat(std::size_t vertex, double angle) {
         // edges. The slot's sides run past the edges for r·(cot(θ/2) − 1), which is
         // not positive from 90 degrees on; when it is below kSamePoint the slot is
         // the disc, and its tiny sides would only give doubtful crossings.
-        if (r * (1.0 / std::tan(angle / 2.0) - 1.0) > tol::kSamePoint) {
+        if (isSomething(r * (1.0 / std::tan(angle / 2.0) - 1.0))) {
             shape = slot(corner, bisector, r, reach);
             swept = {corner + bisector * r, corner + bisector * reach, r};
         } else {
@@ -1100,7 +1104,7 @@ bool Corners::smooth(double turn) const {
     const double moved = m_method.kind == Method::Kind::Fillet
                              ? m_options.radius * std::tan(half) * std::tan(0.5 * half)
                              : m_options.radius * std::sin(half);
-    return moved < tol::kSamePoint;
+    return isNothing(moved);
 }
 
 // Fillet and chamfer: the corner and the ends of its edges give way to one new
@@ -1195,7 +1199,8 @@ CornerResult Corners::replace(std::size_t vertex, double turn) {
     const bool inUsedUp = inRoom == Room::UsedUp;
     const bool outUsedUp = outRoom == Room::UsedUp;
     if (m_returns && (inUsedUp || outUsedUp)) {
-        const bool nothingLeft = area <= tol::kCurve * distance(piece.start(), piece.end());
+        const bool nothingLeft =
+            isNothing(area, tol::kCurve * distance(piece.start(), piece.end()));
         const bool intoCorner = runsIntoCorner(vertex, turn, piece, inUsedUp, outUsedUp);
         // Looking for a crossing takes long, and mostly both say the same.
         if (nothingLeft != intoCorner && !m_crossesItself)
@@ -1227,7 +1232,7 @@ bool Corners::runsIntoCorner(std::size_t vertex, double turn, const Segment& pie
         const double corner = side * std::atan2(cross(cut, edge), dot(cut, edge));
         const double by = side * std::atan2(cross(cut, rest), dot(cut, rest));
         // A fillet goes on in the direction of the edge, and there is nothing between.
-        return by > tol::kSamePoint && by < corner + tol::kSamePoint;
+        return isSomething(by) && isAtMost(by, corner);
     };
     const double side = turn > 0.0 ? 1.0 : -1.0;
     if (inUsedUp) {
@@ -1278,7 +1283,7 @@ bool Corners::passesThroughCorner(std::size_t vertex, double tIn, double tOut,
     const auto isAtAnEnd = [&](Vec2 p) {
         const double least =
             std::min({distance(p, corner), distance(p, piece.start()), distance(p, piece.end())});
-        return least <= 2.0 * tol::kCurve;
+        return isNothing(least, 2.0 * tol::kCurve);
     };
     const auto crosses = [&](std::size_t j, std::size_t edge, double from, double to) {
         if (staysBeside(m_segments[edge], m_segments[j]))
@@ -1297,9 +1302,9 @@ bool Corners::passesThroughCorner(std::size_t vertex, double tIn, double tOut,
         double seen = 0.0;
         for (const Segment& side : outline)
             seen += angleSeen(side, p);
-        return std::abs(seen) > std::numbers::pi &&
+        return isExactlyLess(std::numbers::pi, std::abs(seen)) &&
                std::none_of(outline.begin(), outline.end(), [&](const Segment& side) {
-                   return distance(side.pointAt(nearestParameter(side, p)), p) <= tol::kCurve;
+                   return isSame(side.pointAt(nearestParameter(side, p)), p, tol::kCurve);
                });
     };
     bool found = false;
@@ -1331,7 +1336,7 @@ Corners::Room Corners::room(std::size_t segment, double start, double end) const
     const Segment& s = m_segments[segment];
     const auto [low, high] = std::minmax(start, end);
     // Both ends of a loop are one place too, but not all of it is used up.
-    if (low == high || part(s, low, high).length() <= tol::kSamePoint)
+    if (isExactly(low, high) || isNothing(part(s, low, high).length()))
         return Room::UsedUp;
     return start < end ? Room::Some : Room::TooLittle;
 }
@@ -1411,10 +1416,11 @@ CornerOutcome process(const Contour& contour, const CornerOptions& options, Meth
                       const GoesOn& goesOn) {
     CornerOutcome outcome{contour, {}};
     const std::size_t n = contour.segments().size();
-    const bool valid = options.radius > tol::kSamePoint &&
-                       (method.replaces() ||
-                        (options.largestAngle > 0.0 && options.largestAngle < std::numbers::pi)) &&
-                       !(method.kind == Method::Kind::Tbone && !(method.largestDeviation >= 0.0));
+    const bool valid =
+        isSomething(options.radius) &&
+        (method.replaces() ||
+         (options.largestAngle > 0.0 && isExactlyLess(options.largestAngle, std::numbers::pi))) &&
+        !(method.kind == Method::Kind::Tbone && !(method.largestDeviation >= 0.0));
     assert(valid);
     if (!valid)
         return outcome;

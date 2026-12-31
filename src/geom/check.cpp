@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/check.h"
 
+#include "geom/compare.h"
 #include "geom/intersect.h"
 #include "geom/overlap.h"
 
@@ -30,7 +31,7 @@ std::optional<std::pair<double, double>> loopOf(const Segment& cubic) {
     const Vec2 b = (p0 - cubic.control1() * 2.0 + cubic.control2()) * 3.0;
     const Vec2 c = (cubic.control1() - p0) * 3.0;
     const double area = cross(a, b);
-    if (area == 0.0) // a parabola or straight
+    if (isExactly(area, 0.0)) // a parabola or straight
         return {};
     const double u = cross(c, a) / area;
     const double v = u * u + cross(c, b) / area;
@@ -43,20 +44,20 @@ std::optional<std::pair<double, double>> loopOf(const Segment& cubic) {
     if (!(s >= 0.0 && t <= 1.0))
         return {};
     // The area of a straight one is often not 0 but rounding, and so are s and t then.
-    if (distance(cubic.pointAt(s), cubic.pointAt(t)) > kSame)
+    if (!isSame(cubic.pointAt(s), cubic.pointAt(t), kSame))
         return {};
     return std::pair(s, t);
 }
 
 // Whether every corner of the two is as near, so that all between them is, too.
 bool areSame(const Segment& a, const Segment& b) {
-    if (a.kind() != b.kind() || distance(a.start(), b.start()) > kSame ||
-        distance(a.end(), b.end()) > kSame)
+    if (a.kind() != b.kind() || !isSame(a.start(), b.start(), kSame) ||
+        !isSame(a.end(), b.end(), kSame))
         return false;
     if (a.kind() == Segment::Kind::Arc)
-        return distance(a.pointAt(0.5), b.pointAt(0.5)) <= kSame;
-    return a.kind() == Segment::Kind::Line || (distance(a.control1(), b.control1()) <= kSame &&
-                                               distance(a.control2(), b.control2()) <= kSame);
+        return isSame(a.pointAt(0.5), b.pointAt(0.5), kSame);
+    return a.kind() == Segment::Kind::Line ||
+           (isSame(a.control1(), b.control1(), kSame) && isSame(a.control2(), b.control2(), kSame));
 }
 
 class Checker {
@@ -155,7 +156,7 @@ private:
             if (!asks(i, ends.size(), 0.0, 0.1))
                 return false;
             // One with exactly this gap counts.
-            double nearest = m_options.gap + tol::kSamePoint;
+            double nearest = upTo(m_options.gap);
             std::optional<std::size_t> other;
             tree.near(
                 ends[i].point, [&] { return nearest; },
@@ -178,7 +179,7 @@ private:
     }
 
     bool tinyOnes() {
-        const double smallest = m_options.smallest - tol::kSamePoint;
+        const double smallest = downTo(m_options.smallest);
         for (std::size_t c = 0; c < m_contours.size(); ++c) {
             if (!asks(c, m_contours.size(), 0.1, 0.15))
                 return false;
@@ -187,10 +188,10 @@ private:
             for (std::size_t s = 0; s < segments.size(); ++s) {
                 // The length of a cubic takes long, and this rules out nearly all.
                 const Bounds& box = m_segments.box(m_firstOwner[c] + s);
-                if (std::max(box.width(), box.height()) >= smallest)
+                if (isExactlyAtMost(smallest, std::max(box.width(), box.height())))
                     continue;
                 const double size = segments[s].length();
-                if (size >= smallest)
+                if (isExactlyAtMost(smallest, size))
                     continue;
                 if (tiny.count++ == 0) {
                     tiny.at = segments[s].start();
@@ -238,7 +239,7 @@ private:
             std::vector<std::size_t> earlier;
             tree.at(grown({whole[c].min, whole[c].min}, kSame), [&](std::size_t other) {
                 if (other < c && m_original[other] == other &&
-                    distance(whole[c].max, whole[other].max) <= 2.0 * kSame)
+                    isSame(whole[c].max, whole[other].max, 2.0 * kSame))
                     earlier.push_back(other);
                 return true;
             });
@@ -262,7 +263,7 @@ private:
         const Contour& b = *m_contours[two];
         if (a.closed() != b.closed())
             return false;
-        const auto meet = [](Vec2 p, Vec2 q) { return distance(p, q) <= kSame; };
+        const auto meet = [](Vec2 p, Vec2 q) { return isSame(p, q, kSame); };
         if (!a.closed() && !(meet(a.start(), b.start()) && meet(a.end(), b.end())) &&
             !(meet(a.start(), b.end()) && meet(a.end(), b.start())))
             return false;
@@ -354,8 +355,8 @@ private:
             contour.closed() && a.segment == 0 && b.segment + 1 == contour.segments().size();
         for (const Meeting& meeting : meetings(segment(a), segment(b)))
             // Nearly all there are, so they are not kept even for a while.
-            if (!(follows && meeting.ta == 1.0 && meeting.tb == 0.0) &&
-                !(closes && meeting.ta == 0.0 && meeting.tb == 1.0))
+            if (!(follows && isExactly(meeting.ta, 1.0) && isExactly(meeting.tb, 0.0)) &&
+                !(closes && isExactly(meeting.ta, 0.0) && isExactly(meeting.tb, 1.0)))
                 found.push_back(
                     {a.contour, a.segment, b.segment, meeting.ta, meeting.tb, meeting.point});
     }
@@ -447,7 +448,7 @@ private:
             chain.covered += std::max(0.0, to - std::max(from, chain.to));
             chain.to = std::max(chain.to, to);
             chain.length += each.stretch.length;
-            if (each.stretch.length > chain.longest) {
+            if (isExactlyLess(chain.longest, each.stretch.length)) {
                 chain.longest = each.stretch.length;
                 chain.middle = contour.segments()[each.segment].pointAt(
                     0.5 * (each.stretch.from + each.stretch.to));
@@ -463,10 +464,10 @@ private:
         for (std::size_t i = 0; i < chains.size(); ++i) {
             const Chain& chain = chains[i];
             const bool isAtStart = goesRound && (i == 0 || i + 1 == chains.size());
-            if ((isAtStart ? atStart : chain.covered) <= tol::kJoinGap)
+            if (isAtMost((isAtStart ? atStart : chain.covered), tol::kJoinGap))
                 continue;
             all.size += chain.length;
-            if (chain.longest > longest) {
+            if (isExactlyLess(longest, chain.longest)) {
                 longest = chain.longest;
                 all.at = chain.middle;
             }
@@ -501,7 +502,7 @@ private:
         const double whole = starts.back();
         const auto wayTo = [&](std::uint32_t s, double t) {
             const double way = along(contour, starts, s, t);
-            return contour.closed() && whole - way <= tol::kSamePoint ? 0.0 : way;
+            return contour.closed() && isNothing(whole - way) ? 0.0 : way;
         };
         struct Place {
             double from, to;
@@ -516,7 +517,7 @@ private:
                 std::minmax({wayTo(each.segmentA, each.ta), wayTo(each.segmentB, each.tb)});
             const double back = whole - (to - from);
             // The ends of an open contour at the same place are a gap, as those nearby are.
-            if (to - from > kSame && back > kSame)
+            if (isMore(to, from, kSame) && isSomething(back, kSame))
                 places.push_back({from, to, each.point});
         }
         std::ranges::sort(places, {}, [](const Place& p) { return std::pair(p.from, p.to); });
@@ -524,7 +525,7 @@ private:
         for (const Place& place : places) {
             bool isNew = true;
             for (std::size_t k = kept.size(); k-- > 0 && place.from - kept[k].from <= kSame;)
-                isNew = isNew && std::abs(place.to - kept[k].to) > kSame;
+                isNew = isNew && !isSame(place.to, kept[k].to, kSame);
             if (isNew)
                 kept.push_back(place);
         }
