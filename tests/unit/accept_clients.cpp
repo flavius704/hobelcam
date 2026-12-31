@@ -572,6 +572,7 @@ public:
         environment.insert(u"XDG_RUNTIME_DIR"_s, folder.path(u"run"_s));
         environment.insert(u"XDG_STATE_HOME"_s, folder.path(u"state"_s));
         environment.insert(u"HOME"_s, folder.path(u"home"_s));
+        environment.insert(u"HOBEL_TEST_FOLDERS"_s, u"1"_s); // or macOS takes the user's own
         for (const QString& name : {u"XDG_CONFIG_HOME"_s, u"XDG_CACHE_HOME"_s, u"XDG_DATA_HOME"_s})
             environment.remove(name);
         m_process.setProcessEnvironment(environment);
