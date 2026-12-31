@@ -396,6 +396,103 @@ private slots:
         }
     }
 
+    // The numbers typed are those on the sheet and the command gets those from before the matrix.
+    // Whatever was lost on the way there, half the side stays allowed.
+    void halfTheSideInEverySize() {
+        const auto accepted = [](Desk& desk, const ShapeNumbers::Call& call) {
+            QJsonObject args = call.args;
+            args.insert(str("object"), desk.id());
+            const auto reply = desk.session.run(call.command, args, Author::Cli);
+            return reply ? str("accepted") : reply.error().message;
+        };
+        for (const double scale : {1e-3, 0.0254, 1.0 / 3.0, 0.7, 1.0, 25.4, 777.7, 1e4, 1e5}) {
+            for (int i = 0; i < 24; ++i) {
+                const double side = (3.0 + 7.3 * i) / scale;
+                const QString steps =
+                    QStringLiteral(R"(transform.rotate {"angle":%1}|transform.scale {"x":%2}|)"
+                                   R"(transform.mirror {"angle":%3}|transform.rotate {"angle":%4})")
+                        .arg(15 * i + 0.1)
+                        .arg(scale, 0, 'g', 17)
+                        .arg(7 * i)
+                        .arg(-11.3 * i);
+                Desk desk(qPrintable(QStringLiteral(R"({"draw":"draw.rectangle","corner":[1,2],)"
+                                                    R"("size":[%1,%2]})")
+                                         .arg(side, 0, 'g', 17)
+                                         .arg(1.5 * side, 0, 'g', 17)),
+                          steps);
+                QString why;
+                auto shape = desk.numbers();
+                QVERIFY(shape);
+                // Beside the side as it is, and together with a new one.
+                for (const double width : {side * scale, 0.1 * i + 6.35, 1.0 / (i + 1), 41.7}) {
+                    Typed numbers(3);
+                    numbers[0] = width;
+                    numbers[1] = 1.5 * width;
+                    numbers[2] = 0.5 * width;
+                    const auto call = shape->call(numbers, std::nullopt, why);
+                    QVERIFY2(call, qPrintable(why));
+                    QCOMPARE(accepted(desk, *call), str("accepted"));
+                    shape = desk.numbers();
+                    QVERIFY(std::abs(*shape->numbers()[0].value - width) < 1e-6);
+                    QVERIFY(std::abs(*shape->numbers()[2].value - 0.5 * width) < 1e-6);
+                }
+            }
+        }
+    }
+
+    // Half of 2.116667 with six digits is the same length on the sheet, and more is told and not
+    // cut off, whatever the matrix did to the sizes before.
+    void cornersInEverySize_data() {
+        QTest::addColumn<double>("scale");
+        QTest::newRow("as drawn") << 1.0;
+        QTest::newRow("made smaller") << 1e-3;
+        QTest::newRow("made larger") << 1e5;
+    }
+    void cornersInEverySize() {
+        QFETCH(double, scale);
+        Desk desk(qPrintable(QStringLiteral(R"({"draw":"draw.rectangle","corner":[1,2],)"
+                                            R"("size":[%1,%1]})")
+                                 .arg(2.116667 / scale, 0, 'g', 17)),
+                  QStringLiteral(R"(transform.scale {"x":%1})").arg(scale, 0, 'g', 17));
+        const auto shape = desk.numbers();
+        QVERIFY(shape);
+        QString why;
+        QVERIFY(!shape->call(typed(*shape, "radius 1.05834"), std::nullopt, why));
+        QVERIFY(why.contains(str("half")));
+        const auto call = shape->call(typed(*shape, "radius 1.058334"), std::nullopt, why);
+        QVERIFY2(call, qPrintable(why));
+        desk.change(*call);
+        QVERIFY(std::abs(*desk.numbers()->numbers()[2].value - 1.058334) < 1e-6);
+    }
+
+    // The part that a star's inner radius is of the outer one stays, up to the largest there is.
+    void starsInEverySize() {
+        for (const double scale : {1e-3, 0.0254, 1.0 / 3.0, 1.0, 25.4, 1e4, 1e5}) {
+            Desk desk(qPrintable(QStringLiteral(R"({"draw":"draw.star","centre":[1,2],"outer":%1,)"
+                                                R"("inner":%2,"tips":5})")
+                                     .arg(10.0 / scale, 0, 'g', 17)
+                                     .arg(4.0 / scale, 0, 'g', 17)),
+                      QStringLiteral(R"(transform.scale {"x":%1}|transform.rotate {"angle":33})")
+                          .arg(scale, 0, 'g', 17));
+            QString why;
+            for (const double inner : {99.0, 1.0, 98.999999, 99.0}) {
+                for (const double outer : {0.01, 6.35, 41.7, 1000.0}) {
+                    const auto shape = desk.numbers();
+                    QVERIFY(shape);
+                    Typed numbers(shape->numbers().size());
+                    numbers[0] = outer;
+                    numbers[1] = inner;
+                    const auto call = shape->call(numbers, std::nullopt, why);
+                    QVERIFY2(call, qPrintable(why));
+                    desk.change(*call);
+                    const auto now = desk.numbers();
+                    QVERIFY(std::abs(*now->numbers()[0].value - outer) < 1e-6);
+                    QVERIFY(std::abs(*now->numbers()[1].value - inner) < 1e-6);
+                }
+            }
+        }
+    }
+
     void whyThereAreNone() {
         QString why;
         Desk path(R"({"draw":"draw.line","from":[0,0],"to":[10,0]})");

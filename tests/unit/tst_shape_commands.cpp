@@ -794,6 +794,58 @@ private slots:
                  str("out_of_range@radius"));
     }
 
+    // docs/limits.md: lengths count as the same up to 0.000001 mm. That is a length on the sheet,
+    // whatever a matrix did to the sizes before.
+    void theSameLengthOnTheSheet_data() {
+        QTest::addColumn<double>("scale");
+        QTest::newRow("as drawn") << 1.0;
+        QTest::newRow("made smaller") << 1e-3;
+        QTest::newRow("made larger") << 1e5;
+    }
+    void theSameLengthOnTheSheet() {
+        QFETCH(double, scale);
+        const auto said = [&](double side, double radius, double outer, double inner) {
+            Drawing d;
+            d.rectangle(0, 0, side / scale, side / scale);
+            const QString made = d.run("draw.star", {{str("on"), str("l1")},
+                                                     {str("centre"), QJsonArray{0, 0}},
+                                                     {str("outer"), outer / scale},
+                                                     {str("inner"), 0.5 * inner / scale},
+                                                     {str("tips"), 5}});
+            const QString scaled = d.on("transform.scale", "all",
+                                        {{str("x"), scale}, {str("about"), QJsonArray{0, 0}}});
+            if (made != u"accepted" || scaled != u"accepted")
+                return made + u' ' + scaled;
+            return d.run("shape.rectangle",
+                         {{str("object"), str("v1")}, {str("radius"), radius / scale}}) +
+                   u' ' +
+                   d.run("shape.star", {{str("object"), str("v2")}, {str("inner"), inner / scale}});
+        };
+        // A side and its half, both written with six digits.
+        QCOMPARE(said(2.116667, 1.058334, 10, 9.9999995), str("accepted out_of_range@inner"));
+        QCOMPARE(said(10, 5.000002, 10, 9.999998), str("out_of_range@radius accepted"));
+    }
+    void theSameLengthWhereItIsDrawn() {
+        Drawing d;
+        const auto round = [&](double radius) {
+            return d.run("draw.rectangle", {{str("on"), str("l1")},
+                                            {str("corner"), QJsonArray{0, 0}},
+                                            {str("size"), QJsonArray{2.116667, 9}},
+                                            {str("radius"), radius}});
+        };
+        ACCEPTED(round(1.058334));
+        QCOMPARE(round(1.058336), str("out_of_range@radius"));
+        const auto star = [&](double inner) {
+            return d.run("draw.star", {{str("on"), str("l1")},
+                                       {str("centre"), QJsonArray{0, 0}},
+                                       {str("outer"), 10},
+                                       {str("inner"), inner},
+                                       {str("tips"), 5}});
+        };
+        QCOMPARE(star(9.9999995), str("out_of_range@inner"));
+        ACCEPTED(star(9.999998));
+    }
+
     // The nesting is read from every contour chosen, whatever objects they are in.
     void nestingWithinOneObject() {
         Drawing d;
