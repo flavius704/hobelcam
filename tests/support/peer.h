@@ -8,12 +8,14 @@
 #include "proto/view.h"
 #include "support/work_timer.h"
 
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLocalSocket>
 #include <QProcess>
 #include <QTest>
+#include <QTimer>
 
 #include <algorithm>
 #include <deque>
@@ -115,12 +117,20 @@ public:
     }
 
     template <typename Condition> bool until(Condition condition, int ms = kPatience) {
-        return QTest::qWaitFor(
-            [&] {
-                pump();
-                return condition();
-            },
-            ms);
+        // QTest::qWaitFor() sleeps between two looks. A long message then comes in pieces of the
+        // size of the system's buffer, one in ten milliseconds, and on macOS that is 8 KiB.
+        QTimer look;
+        look.start(10);
+        const QDeadlineTimer end(ms);
+        while (true) {
+            pump();
+            if (condition())
+                return true;
+            if (end.hasExpired())
+                return false;
+            QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        }
     }
 
     void raw(const QByteArray& payload) {
