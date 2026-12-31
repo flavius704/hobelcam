@@ -323,6 +323,7 @@ private:
                     tellNotes(std::get<QJsonObject>(outcome));
                 return m_isRecovery ? saved : ending(std::move(saved), true);
             }
+            tellNotes(std::get<QJsonObject>(saved).value(u"value").toObject());
         }
         if (m_isRecovery && !isLoader && !m_isSettled)
             tellRecovered();

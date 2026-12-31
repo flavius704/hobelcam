@@ -36,6 +36,14 @@ Field savedTo() {
     return Field::text("path", "The file that was written.").require();
 }
 
+Field aboutSaving() {
+    return Field::of(ValueType::Object, "notes",
+                     "What the person should know about the saved file: code and message. With "
+                     "rights_not_kept the system did not let it keep all the access rights of the "
+                     "file that it replaced. Absent if there is nothing.")
+        .many();
+}
+
 } // namespace
 
 Project newProject(QString name, Size size) {
@@ -104,7 +112,7 @@ std::vector<Command> detail::fileCommands() {
         {overwrite(), Field::of(ValueType::OutputFile, "path",
                                 "The path the project is believed to have. It is never renamed: "
                                 "with another path nothing is saved.")},
-        {savedTo()},
+        {savedTo(), aboutSaving()},
         "Refused with file_changed if another program changed or removed the file since it was "
         "opened or saved, with already_exists if the first save finds a file there, with "
         "path_changed if the project has another path, and with no_path if it has none yet: "
@@ -113,7 +121,7 @@ std::vector<Command> detail::fileCommands() {
         "project.save-as", "Save the project to another file and go on with that one.", kProject,
         {Field::of(ValueType::OutputFile, "path", "The new file, as an absolute path.").require(),
          overwrite()},
-        {savedTo()},
+        {savedTo(), aboutSaving()},
         "The old file stays as it was last saved. Refused with already_exists if there is a "
         "file, and with busy if another program has that project open."));
     all.push_back(declareForHost(
@@ -126,7 +134,7 @@ std::vector<Command> detail::fileCommands() {
              .orElse(QJsonArray()),
          Field::of(ValueType::OutputFile, "path",
                    "With save: the path the project is believed to have, as for project.save.")},
-        {},
+        {aboutSaving()},
         "Only for the client that owns the session. Refused with clients_attached or "
         "unsaved_changes unless the arguments allow for them. Both list the other clients and "
         "what they are doing. Commands that are running or waiting are cancelled."));

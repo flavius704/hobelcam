@@ -416,6 +416,8 @@ void MainWindow::openPassed(const QStringList& files, const QString& token) {
         openProject(file);
     if (!token.isEmpty())
         qputenv("XDG_ACTIVATION_TOKEN", token.toUtf8());
+    // Already closed, if a message that belongs to no window keeps the program running.
+    show();
     setWindowState(windowState() & ~Qt::WindowMinimized);
     raise();
     activateWindow();

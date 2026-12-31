@@ -122,6 +122,39 @@ std::error_code move(const QString& from, const QString& to, DWORD how,
         kToMove, [&] { return ::MoveFileExW(old.c_str(), place.c_str(), how); }, mayStill);
 }
 
+// What the system knows about a file. Empty if it does not tell, and then GetLastError() says why.
+// Starts at a whole number, as a list of rights has to.
+std::vector<DWORD> rightsOf(const std::filesystem::path& file, SECURITY_INFORMATION which) {
+    DWORD size = 0;
+    (void)::GetFileSecurityW(file.c_str(), which, nullptr, 0, &size);
+    if (size == 0)
+        return {};
+    std::vector<DWORD> rights(size / sizeof(DWORD) + 1);
+    if (!::GetFileSecurityW(file.c_str(), which, rights.data(), size, &size))
+        rights.clear();
+    return rights;
+}
+
+// Whoever owns a file may change its rights, also if they allow nothing else.
+bool allowAllToOwner(const std::filesystem::path& file) {
+    std::vector<DWORD> known = rightsOf(file, OWNER_SECURITY_INFORMATION);
+    PSID owner = nullptr;
+    BOOL isDefault = FALSE;
+    if (known.empty() || !::GetSecurityDescriptorOwner(known.data(), &owner, &isDefault) || !owner)
+        return false;
+    const DWORD size =
+        DWORD(sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE)) + ::GetLengthSid(owner); // a bit more
+    std::vector<DWORD> room(size / sizeof(DWORD) + 1);
+    auto* list = reinterpret_cast<ACL*>(room.data());
+    SECURITY_DESCRIPTOR rights;
+    return ::InitializeAcl(list, DWORD(room.size() * sizeof(DWORD)), ACL_REVISION) &&
+           ::AddAccessAllowedAce(list, ACL_REVISION, FILE_ALL_ACCESS, owner) &&
+           ::InitializeSecurityDescriptor(&rights, SECURITY_DESCRIPTOR_REVISION) &&
+           ::SetSecurityDescriptorDacl(&rights, TRUE, list, FALSE) &&
+           ::SetSecurityDescriptorControl(&rights, SE_DACL_PROTECTED, SE_DACL_PROTECTED) &&
+           ::SetFileSecurityW(file.c_str(), DACL_SECURITY_INFORMATION, &rights);
+}
+
 // Whether somebody gave or refused something for this file, and not for its folder.
 bool isAnyOwn(PSECURITY_DESCRIPTOR rights) {
     SECURITY_DESCRIPTOR_CONTROL control = 0;
@@ -217,16 +250,17 @@ bool moveToFreeName(const QString& from, const QString& to) {
 #endif
 }
 
-void takeRights(const QString& from, QFileDevice& to) {
+bool takeRights(const QString& from, QFileDevice& to) {
 #ifdef Q_OS_WIN
-    const std::filesystem::path old = doc::systemPath(from);
-    DWORD size = 0;
-    (void)::GetFileSecurityW(old.c_str(), DACL_SECURITY_INFORMATION, nullptr, 0, &size);
-    std::vector<DWORD> room(size / sizeof(DWORD) + 1); // a list of rights starts at a whole number
-    if (size == 0 ||
-        !::GetFileSecurityW(old.c_str(), DACL_SECURITY_INFORMATION, room.data(), size, &size) ||
-        !isAnyOwn(room.data()))
-        return;
+    const std::filesystem::path made = doc::systemPath(to.fileName());
+    const std::filesystem::path before = doc::systemPath(from);
+    std::vector<DWORD> room = rightsOf(before, DACL_SECURITY_INFORMATION);
+    if (room.empty())
+        // Some disks know no rights. But a file that does not show them has some of its own.
+        return ::GetLastError() != ERROR_ACCESS_DENIED;
+    if (!isAnyOwn(room.data()))
+        return true;
+    const std::vector<DWORD> old = room;
     // Without this the system forgets that the others follow the folder.
     SECURITY_DESCRIPTOR_CONTROL control = 0;
     DWORD revision = 0;
@@ -234,27 +268,34 @@ void takeRights(const QString& from, QFileDevice& to) {
         (control & SE_DACL_AUTO_INHERITED))
         (void)::SetSecurityDescriptorControl(room.data(), SE_DACL_AUTO_INHERIT_REQ,
                                              SE_DACL_AUTO_INHERIT_REQ);
-    (void)::SetFileSecurityW(doc::systemPath(to.fileName()).c_str(), DACL_SECURITY_INFORMATION,
-                             room.data());
+    // Some servers call all rights a file's own, also those that every new file there has.
+    return ::SetFileSecurityW(made.c_str(), DACL_SECURITY_INFORMATION, room.data()) ||
+           rightsOf(made, DACL_SECURITY_INFORMATION) == old;
 #else
     struct stat old{};
     struct stat made{};
     const std::filesystem::path name = doc::systemPath(from);
     const int file = to.handle();
-    if (::stat(name.c_str(), &old) != 0 || ::fstat(file, &made) != 0)
-        return;
+    if (::stat(name.c_str(), &old) != 0)
+        return true; // it is gone
+    if (::fstat(file, &made) != 0)
+        return false;
     // Only somebody who belongs to a group can give a file to it. Another one gets no more than
     // everybody.
     const bool isSameGroup =
         made.st_gid == old.st_gid || ::fchown(file, static_cast<uid_t>(-1), old.st_gid) == 0;
     mode_t mode = old.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO);
+    const mode_t whole = mode;
+    bool isListKept = true;
     const auto closeToGroup = [&] { mode &= ~mode_t{S_IRWXG} | ((mode & S_IRWXO) << 3); };
 #ifdef Q_OS_LINUX
     if (AccessList list(name); list.isThere()) {
+        const unsigned ofGroup = list.ofGroup();
         if (!isSameGroup)
             list.closeToGroup();
         if (list.giveTo(file))
-            return;
+            return list.ofGroup() == ofGroup;
+        isListKept = false;
         // With a list these permissions say what the most is that anybody on it may do.
         mode = (mode & ~mode_t{S_IRWXG}) | (mode & (list.ofGroup() << 3));
     }
@@ -263,6 +304,9 @@ void takeRights(const QString& from, QFileDevice& to) {
     if (!isSameGroup)
         closeToGroup();
     (void)::fchmod(file, mode);
+    // Some disks refuse that, but give the same permissions to all files.
+    return isListKept && ::fstat(file, &made) == 0 &&
+           (made.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == whole;
 #endif
 }
 
@@ -275,6 +319,14 @@ bool removeFile(const QString& path) {
            failed.value() == ERROR_PATH_NOT_FOUND;
 #else
     return ::unlink(QFile::encodeName(path).constData()) == 0 || errno == ENOENT;
+#endif
+}
+
+bool removeOwnFile(const QString& path) {
+#ifdef Q_OS_WIN
+    return removeFile(path) || (allowAllToOwner(doc::systemPath(path)) && removeFile(path));
+#else
+    return removeFile(path); // the rights of the folder decide
 #endif
 }
 

@@ -24,6 +24,7 @@
 #include "shell/working_copy.h"
 #include "support/peer.h"
 #include "support/process_control.h"
+#include "support/sandbox.h"
 #include "support/small_pdf.h"
 #include "support/waiting.h"
 #include "support/widget_test_main.h"
@@ -31,6 +32,7 @@
 
 #include <QAbstractButton>
 #include <QAction>
+#include <QApplication>
 #include <QBuffer>
 #include <QCheckBox>
 #include <QClipboard>
@@ -1174,6 +1176,188 @@ private slots:
     }
 
 #ifdef Q_OS_LINUX
+    // A save that loses rights says so once. The window can be gone by then.
+    void rightsThatAreLost_data() {
+        QTest::addColumn<bool>("isClosing");
+        QTest::newRow("Save") << false;
+        QTest::newRow("Save at the end") << true;
+    }
+    void rightsThatAreLost() {
+        QFETCH(const bool, isClosing);
+        const QString program = test::sandboxed(str(HOBEL_PROGRAM), m_dir->path());
+        if (program.isEmpty())
+            QSKIP("This system allows no sandbox.");
+        makeFile("a.hbl");
+        if (!test::letStrangerWrite(file("a.hbl")))
+            QSKIP("This disk has no access lists.");
+        const auto told = [] {
+            QPointer<QMessageBox> found;
+            for (QWidget* each : QApplication::topLevelWidgets())
+                if (auto* box = qobject_cast<QMessageBox*>(each);
+                    box && box->isVisible() && box->text().contains(str("access rights")))
+                    found = box;
+            return found;
+        };
+        MainWindow window({proto::Registry::open().value(), program, {}});
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        if (isClosing) {
+            window.close();
+            QVERIFY(press(question(window), "Save"));
+            QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+        } else {
+            action(window, "Save")->trigger();
+        }
+        QVERIFY(until([&] { return !told().isNull(); }));
+        const QPointer<QMessageBox> box = told();
+        QVERIFY(box->text().contains(str("a.hbl")));
+        QVERIFY(press(box, "OK"));
+        QVERIFY(until([&] { return !box; }));
+        if (isClosing)
+            return;
+        QVERIFY(draw(window, 0, 200));
+        action(window, "Save")->trigger();
+        QVERIFY(until([&] { return !window.project(0)->client().hasUnsaved(); }));
+        QTest::qWait(50);
+        QVERIFY(!told());
+    }
+
+    // ---- Review of M1-121
+
+    static QPointer<QMessageBox> rightsBox() {
+        for (QWidget* each : QApplication::topLevelWidgets())
+            if (auto* box = qobject_cast<QMessageBox*>(each);
+                box && box->isVisible() && box->text().contains(str("access rights")))
+                return box;
+        return {};
+    }
+
+    // Saved, and closed before the answer is there. It is said only once, so not in a box that goes
+    // with the window.
+    void rightsAreLostAndTheWindowGoes() {
+        const QString program = test::sandboxed(str(HOBEL_PROGRAM), m_dir->path());
+        if (program.isEmpty())
+            QSKIP("This system allows no sandbox.");
+        makeFile("a.hbl");
+        if (!test::letStrangerWrite(file("a.hbl")))
+            QSKIP("This disk has no access lists.");
+        MainWindow window({proto::Registry::open().value(), program, {}});
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        action(window, "Save")->trigger();
+        window.close();
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+        QTest::qWait(50);
+        const QPointer<QMessageBox> box = rightsBox();
+        QVERIFY(box);
+        QVERIFY(press(box, "OK"));
+    }
+
+    // The box is there and the window is not. The program goes with the box and not before, and
+    // what is opened meanwhile is seen.
+    void rightsBoxOutlivesTheWindow_data() {
+        QTest::addColumn<bool>("isWantedAgain");
+        QTest::newRow("nothing else") << false;
+        QTest::newRow("another file is opened") << true;
+    }
+    void rightsBoxOutlivesTheWindow() {
+        QFETCH(const bool, isWantedAgain);
+        const QString program = test::sandboxed(str(HOBEL_PROGRAM), m_dir->path());
+        if (program.isEmpty())
+            QSKIP("This system allows no sandbox.");
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        if (!test::letStrangerWrite(file("a.hbl")))
+            QSKIP("This disk has no access lists.");
+        MainWindow window({proto::Registry::open().value(), program, {}});
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        bool isBoxThere = false;
+        bool isPressed = false;
+        // As in the program, whose loop ends with the last window.
+        QTimer::singleShot(0, &window, [&] {
+            window.close();
+            if (!press(question(window), "Save") ||
+                !until([&] { return window.projectCount() == 0 && !window.isVisible(); }))
+                return QApplication::exit(1);
+            QTest::qWait(300);
+            isBoxThere = !rightsBox().isNull();
+            if (isWantedAgain) {
+                window.openPassed({file("b.hbl")}, {});
+                return QApplication::exit(2);
+            }
+            isPressed = isBoxThere && press(rightsBox(), "OK");
+        });
+        QTimer::singleShot(60000, &window, [] { QApplication::exit(3); });
+        QCOMPARE(QApplication::exec(), isWantedAgain ? 2 : 0);
+        QVERIFY(isBoxThere);
+        QCOMPARE(isPressed, !isWantedAgain);
+        if (isWantedAgain) {
+            QVERIFY(press(rightsBox(), "OK"));
+            QVERIFY(shows(window, 0));
+            QVERIFY2(window.isVisible(), "opened in a window that nobody sees");
+        }
+    }
+
+    static bool isAskingAboutACrash(const ProjectTab* tab) {
+        const auto* message = tab->findChild<QLabel*>(str("message"));
+        return message && message->text().contains(str("before a crash"));
+    }
+
+    // The same with a file that a crash has left with unsaved work. Nobody saw it, so it has to be
+    // there the next time.
+    void unsavedWorkBehindTheRightsBox() {
+        const QString program = test::sandboxed(str(HOBEL_PROGRAM), m_dir->path());
+        if (program.isEmpty())
+            QSKIP("This system allows no sandbox.");
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        if (!test::letStrangerWrite(file("a.hbl")))
+            QSKIP("This disk has no access lists.");
+        const Hosts at{proto::Registry::open().value(), program, {}};
+        std::size_t objects = 0;
+        {
+            MainWindow first(at);
+            first.show();
+            first.openProject(file("b.hbl"));
+            QVERIFY(shows(first, 0) && draw(first, 0));
+            objects = objectsIn(first.project(0)->client());
+            QVERIFY(objects > 0 && killHost(first.project(0)));
+        }
+        {
+            MainWindow window(at);
+            window.show();
+            window.openProject(file("a.hbl"));
+            QVERIFY(shows(window, 0) && draw(window, 0));
+            QTimer::singleShot(0, &window, [&] {
+                window.close();
+                if (!press(question(window), "Save") ||
+                    !until([&] { return window.projectCount() == 0 && !window.isVisible(); }) ||
+                    !until([&] { return !rightsBox().isNull(); }))
+                    return QApplication::exit(1);
+                window.openPassed({file("b.hbl")}, {});
+                if (!until([&] { return isAskingAboutACrash(window.project(0)); }))
+                    return QApplication::exit(2);
+                press(rightsBox(), "OK");
+                if (window.isVisible())
+                    QApplication::exit(0);
+            });
+            QTimer::singleShot(60000, &window, [] { QApplication::exit(3); });
+            QCOMPARE(QApplication::exec(), 0);
+        }
+        MainWindow again(at);
+        again.show();
+        again.openProject(file("b.hbl"));
+        QVERIFY(until([&] { return isAskingAboutACrash(again.project(0)); }));
+        QVERIFY(press(again.project(0), "Recover"));
+        QVERIFY(shows(again, 0));
+        QCOMPARE(objectsIn(again.project(0)->client()), objects);
+        QVERIFY(again.project(0)->client().hasUnsaved());
+    }
+
     // It does not matter which program started the host.
     void stopsTheHostOfAnother() {
         makeFile("a.hbl");

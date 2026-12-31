@@ -242,7 +242,14 @@ std::optional<Error> Store::save(const SaveTo& to, const doc::Project& project,
     }
     if (auto error = checkDestination(to))
         return error;
-    if (auto error = commit(staged.hash()))
+    QJsonArray notes;
+    if (!staged.areRightsKept())
+        notes.append(
+            QJsonObject{{text("code"), text("rights_not_kept")},
+                        {text("message"),
+                         text("The file has been saved, but the system did not let it keep all "
+                              "the access rights it had. Check who may open it.")}});
+    if (auto error = commit(staged.hash(), notes))
         return error;
     std::optional<Error> changed;
     if (const auto error = staged.replace([&] {

@@ -6,6 +6,7 @@
 #include "hobel/typed_call.h"
 #include "io/staged_file.h"
 #include "support/peer.h"
+#include "support/sandbox.h"
 #include "support/small_pdf.h"
 #include "support/test_parts.h"
 #include "support/work_timer.h"
@@ -151,10 +152,11 @@ class CommandLineTest : public QObject {
     }
 
     // `hobel` as a shell starts it, in the directory with the files.
-    Ran hobel(const QStringList& typed, const QByteArray& input = {}) const {
+    Ran hobel(const QStringList& typed, const QByteArray& input = {},
+              const QString& program = str(HOBEL_PROGRAM)) const {
         QProcess process;
         process.setWorkingDirectory(m_dir->path());
-        process.start(str(HOBEL_PROGRAM), typed);
+        process.start(program, typed);
         process.write(input);
         process.closeWriteChannel();
         if (!process.waitForFinished(kLong) || process.exitStatus() != QProcess::NormalExit)
@@ -1210,6 +1212,40 @@ private slots:
     }
 
 #ifdef Q_OS_LINUX
+    // Each time that it happens, and never else.
+    void rightsThatAreLost() {
+        const QString program = test::sandboxed(str(HOBEL_PROGRAM), m_dir->path());
+        if (program.isEmpty())
+            QSKIP("This system allows no sandbox.");
+        makeProject("job.hbl");
+        if (!test::letStrangerWrite(file("job.hbl")))
+            QSKIP("This disk has no access lists.");
+        const QStringList adding = words({"layer", "add", "job.hbl", "--sheet", "s1"});
+        Ran ran = hobel(adding, {}, program);
+        QCOMPARE(ran.exit, 0);
+        QVERIFY2(ran.err.contains("access rights"), ran.err.constData());
+        ran = hobel(adding, {}, program);
+        QCOMPARE(ran.exit, 0);
+        QCOMPARE(ran.err, QByteArray());
+
+        // Asked for by name, it is part of the result.
+        const QStringList saving = words({"project", "save", "job.hbl"});
+        QVERIFY(test::letStrangerWrite(file("job.hbl")));
+        ran = hobel(saving, {}, program);
+        QCOMPARE(ran.exit, 0);
+        QVERIFY2((ran.out + ran.err).contains("access rights"), (ran.out + ran.err).constData());
+        QVERIFY(test::letStrangerWrite(file("job.hbl")));
+        ran = hobel(saving + words({"--json"}), {}, program);
+        const QJsonArray notes = ran.json().value(str("notes")).toArray();
+        QCOMPARE(notes.size(), 1);
+        QCOMPARE(notes[0][str("code")].toString(), str("rights_not_kept"));
+        QVERIFY(!hobel(saving + words({"--json"}), {}, program).json().contains(str("notes")));
+
+        // Outside the sandbox they are kept.
+        QVERIFY(test::letStrangerWrite(file("job.hbl")));
+        QVERIFY(!ask(saving).contains(str("notes")));
+    }
+
     // A terminal sends Ctrl+C to the program and to its host, but the converter is in a group of
     // its own and would go on for minutes.
     void converterEndsToo() {
