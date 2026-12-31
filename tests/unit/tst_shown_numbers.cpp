@@ -465,6 +465,57 @@ private slots:
         QVERIFY(std::abs(*desk.numbers()->numbers()[2].value - 1.058334) < 1e-6);
     }
 
+    // A stretched or slanted rectangle has no radius to type, but its sides can still become too
+    // short for the one it has. The command takes whatever the window lets through.
+    void cornersOfStretchedRectangles() {
+        int taken = 0;
+        int refused = 0;
+        for (const double x : {1e-3, 0.3, 1.0, 25.4, 1e4}) {
+            for (const double y : {1e-3, 0.7, 1.0, 777.7, 1e5}) {
+                for (const int slant : {0, 20, -75}) {
+                    for (const double off : {-1.0, 0.0, 0.5, 0.9, 1.1, 2.0, 1000.0}) {
+                        Desk desk(R"({"draw":"draw.rectangle","corner":[1,2],"size":[20,30],)"
+                                  R"("radius":5})",
+                                  QStringLiteral(R"(transform.scale {"x":%1,"y":%2}|)"
+                                                 R"(transform.rotate {"angle":33}|)"
+                                                 R"(transform.skew {"x":%3})")
+                                      .arg(x, 0, 'g', 17)
+                                      .arg(y, 0, 'g', 17)
+                                      .arg(slant));
+                        const auto& path =
+                            std::get<doc::Path>(desk.objects().objects.back()->content);
+                        double grows = 0.0;
+                        for (int i = 0; i < 7200; ++i)
+                            grows = std::max(grows, geom::length(path.matrix.applyToVector(
+                                                        geom::directionDegrees(i / 40.0))));
+                        const auto shape = desk.numbers();
+                        QVERIFY(shape);
+                        // The radius would have to shrink by this.
+                        const double less = off * 1e-6 / grows;
+                        Typed numbers(3);
+                        numbers[0] = (10.0 - 2.0 * less) / 20.0 * *shape->numbers()[0].value;
+                        QString why;
+                        const auto call = shape->call(numbers, std::nullopt, why);
+                        QCOMPARE(call.has_value(), off < 1.0);
+                        if (!call) {
+                            ++refused;
+                            QVERIFY(why.contains(str("too small for the corners")));
+                            continue;
+                        }
+                        ++taken;
+                        desk.change(*call);
+                        const auto& now = std::get<doc::RectangleShape>(
+                            std::get<doc::Path>(desk.objects().objects.back()->content).live);
+                        QVERIFY(now.radius <= 0.5 * now.width);
+                        QVERIFY((5.0 - now.radius) * grows < 1e-6);
+                    }
+                }
+            }
+        }
+        QCOMPARE(taken, 300);
+        QCOMPARE(refused, 225);
+    }
+
     // The part that a star's inner radius is of the outer one stays, up to the largest there is.
     void starsInEverySize() {
         for (const double scale : {1e-3, 0.0254, 1.0 / 3.0, 1.0, 25.4, 1e4, 1e5}) {
