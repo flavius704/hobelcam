@@ -422,6 +422,8 @@ class WindowTest : public QObject {
     };
 
     static void line(Workshop& shop, geom::Vec2 from, geom::Vec2 to) {
+        // What was done before may not be shown yet, and would be counted.
+        QVERIFY(shop.settles());
         const std::size_t before = objectsIn(shop.project());
         QCOMPARE(run(shop.project(), "draw.line",
                      obj({{"on", layerIds(shop)[0]},
@@ -467,6 +469,7 @@ class WindowTest : public QObject {
     };
 
     static void rectangleAt(Workshop& shop, geom::Vec2 corner, double width, double height) {
+        QVERIFY(shop.settles());
         const std::size_t before = objectsIn(shop.project());
         QCOMPARE(run(shop.project(), "draw.rectangle",
                      obj({{"on", layerIds(shop)[0]},
@@ -18408,6 +18411,7 @@ private slots:
         QJsonArray list;
         for (const geom::Vec2 point : points)
             list.append(QJsonArray{point.x, point.y});
+        QVERIFY(shop.settles());
         const std::size_t before = objectsIn(shop.project());
         QCOMPARE(run(shop.project(), "draw.polyline",
                      obj({{"on", layerIds(shop)[0]}, {"points", list}, {"closed", isClosed}})),
