@@ -61,9 +61,9 @@ more: up to where a shape made of curves is about 0.000003 mm wide.
 ## In the source
 
 `src/geom/tolerance.h` has every tolerance once, with the reason for its size. `src/geom/compare.h`
-is the only place that decides with them what is equal, "at most" or "less than". The compiler
-refuses `==` between decimal numbers in the program. No header but `tolerance.h` may give a
-tolerance a name, and the source rules
+is the only place that decides with them what is equal, "at most" or "less than". GCC, which Linux
+and Windows build with, refuses `==` between decimal numbers in the program. No header but
+`tolerance.h` may give a tolerance a name, and the source rules
 (`tests/source_rules.cmake`) refuse a tolerance used in a comparison anywhere else, and in the code
 that works on drawings also `<`, `<=`, `>` and `>=` beside a length or an angle. They know lengths
 and angles by their names (`length`, `distance`, `radius`, `width`, `height`, `angle` and the like),

@@ -12,9 +12,11 @@ target_compile_definitions(hobel_flags INTERFACE QT_NO_CAST_FROM_ASCII QT_NO_CAS
 # The program itself may not ask whether two decimal numbers are equal with == or !=, because two
 # ways to work out the same length differ in the last digit. src/geom/compare.h is there for that.
 # Tests may: they often ask for exactly the number that was put in.
+# Only GCC is asked, which Linux and Windows build with. Clang also objects to every operator==
+# that is "= default", where nobody wrote a comparison.
 add_library(hobel_program_flags INTERFACE)
 target_link_libraries(hobel_program_flags INTERFACE hobel_flags)
-target_compile_options(hobel_program_flags INTERFACE -Wfloat-equal)
+target_compile_options(hobel_program_flags INTERFACE $<$<CXX_COMPILER_ID:GNU>:-Wfloat-equal>)
 if(HOBEL_SANITIZE)
   target_compile_options(hobel_flags INTERFACE
     -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
