@@ -10,20 +10,25 @@
 #include "shell/tool_icon.h"
 #include "shell/unsaved_dialog.h"
 
+#include <QAbstractSpinBox>
 #include <QAction>
 #include <QActionGroup>
 #include <QCloseEvent>
 #include <QCoreApplication>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSettings>
 #include <QStackedWidget>
 #include <QStatusBar>
 #include <QTabWidget>
+#include <QTextEdit>
 #include <QToolBar>
 #include <QVBoxLayout>
 
@@ -95,6 +100,24 @@ MainWindow::MainWindow(Hosts hosts, QWidget* parent)
     showCurrent();
 }
 
+bool MainWindow::event(QEvent* event) {
+    // Whoever types means the text, also with those keys that a field knows nothing to do with.
+    if (event->type() == QEvent::ShortcutOverride) {
+        const QWidget* field = focusWidget();
+        const bool isTyping =
+            qobject_cast<const QLineEdit*>(field) || qobject_cast<const QAbstractSpinBox*>(field) ||
+            qobject_cast<const QTextEdit*>(field) || qobject_cast<const QPlainTextEdit*>(field);
+        const QKeySequence keys(static_cast<const QKeyEvent*>(event)->keyCombination());
+        const auto isIt = [&](const QAction* action) { return action->shortcuts().contains(keys); };
+        if (isTyping && (isIt(m_cut) || isIt(m_copy) || isIt(m_duplicate) ||
+                         std::ranges::any_of(m_paste, isIt))) {
+            event->accept();
+            return true;
+        }
+    }
+    return QMainWindow::event(event);
+}
+
 void MainWindow::makeMenus() {
     const auto add = [this](QMenu* menu, const QString& title, const QKeySequence& keys,
                             auto&& action) {
@@ -156,7 +179,32 @@ void MainWindow::makeMenus() {
     m_undo = add(edit, tr("&Undo"), QKeySequence::Undo, withProject(&ProjectTab::undo));
     m_redo = add(edit, tr("&Redo"), QKeySequence::Redo, withProject(&ProjectTab::redo));
     edit->addSeparator();
-    m_delete = add(edit, tr("&Delete"), QKeySequence::Delete,
+    const auto withClipboard = [this](auto&& action) {
+        return [this, action] {
+            if (ProjectTab* tab = currentProject())
+                action(*tab, m_clipboard);
+        };
+    };
+    using PasteTo = ProjectTab::PasteTo;
+    m_cut = add(edit, tr("Cu&t"), QKeySequence::Cut,
+                withClipboard([](ProjectTab& tab, Clipboard& on) { tab.cutSelected(on); }));
+    m_copy = add(edit, tr("&Copy"), QKeySequence::Copy,
+                 withClipboard([](ProjectTab& tab, Clipboard& on) { tab.copySelected(on); }));
+    const auto addPaste = [&](const QString& title, const QKeySequence& keys, PasteTo to) {
+        m_paste.push_back(add(edit, title, keys, withClipboard([to](ProjectTab& tab, Clipboard& from) {
+                                  tab.paste(from, to);
+                              })));
+    };
+    addPaste(tr("&Paste"), QKeySequence::Paste, PasteTo::ActiveLayer);
+    addPaste(tr("Paste at Po&inter"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_V),
+             PasteTo::Pointer);
+    addPaste(tr("Paste to Its &Layers"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_V),
+             PasteTo::ItsLayers);
+    // Duplicate, the first of them, is where everybody looks for it.
+    addTools(edit, arrangeTools().first(1));
+    m_duplicate = m_path.back().first;
+    connect(&m_clipboard, &Clipboard::changed, this, &MainWindow::showCurrent);
+    m_delete = add(edit, tr("D&elete"), QKeySequence::Delete,
                    withCanvas([](Canvas& canvas) { canvas.removeSelected(); }));
     m_selectAll = add(edit, tr("Select &All"), QKeySequence::SelectAll,
                       withCanvas([](Canvas& canvas) { canvas.selectAll(); }));
@@ -190,7 +238,7 @@ void MainWindow::makeMenus() {
                             withProject(&ProjectTab::moveSelectedDown)));
 
     arrange->addSeparator();
-    addTools(arrange, arrangeTools());
+    addTools(arrange, arrangeTools().subspan(1));
     QMenu* transform = menuBar()->addMenu(tr("&Transform"));
     // The bar has it too.
     transform->addAction(m_transform);
@@ -475,6 +523,10 @@ void MainWindow::showCurrent() {
         action->setEnabled(isReady);
     // What is selected is the object from before, and nobody has that in mind now.
     m_delete->setEnabled(isReady && !tab->isDrawing());
+    m_cut->setEnabled(isReady && !tab->isDrawing() && tab->hasSelection());
+    m_copy->setEnabled(isReady && tab->hasSelection());
+    for (QAction* action : m_paste)
+        action->setEnabled(isReady && m_clipboard.hasDrawing());
     for (QAction* action : {m_zoomIn, m_zoomOut, m_fit})
         action->setEnabled(isReady);
     for (const auto& [action, tool] : m_tools) {

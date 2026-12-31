@@ -34,6 +34,7 @@ class QVBoxLayout;
 namespace hobel::shell {
 
 class Canvas;
+class Clipboard;
 class CheckPanel;
 class DrawPanel;
 class ImportDialog;
@@ -76,6 +77,11 @@ public:
     // Of the sheet that is shown. Both ask where to.
     void exportSheet();
     void exportSelected();
+    // The selected objects of the sheet that is shown. The clipboard must live longer.
+    void copySelected(Clipboard& clipboard);
+    void cutSelected(Clipboard& clipboard);
+    enum class PasteTo { ActiveLayer, Pointer, ItsLayers };
+    void paste(Clipboard& clipboard, PasteTo to);
     void undo();
     void redo();
     // Null while there is no picture.
@@ -179,13 +185,25 @@ private:
     void askImport(const QString& path);
     void openImport(const QString& path);
     void showImported();
+    IdSet newSince(const proto::View& before) const; // on the sheet that is shown
     struct Export {
         QString what; // for the person
         QJsonObject args;
     };
+    // Those on the sheet, also what is hidden or locked, and how a command takes them.
+    struct Taken {
+        std::vector<doc::Id> ids;
+        QString objects;
+        QString locked; // the name of a layer that holds one of them and is
+    };
+    Taken takenBy(const Aim& aim) const;
+    void takeTo(Clipboard& clipboard, bool isCut);
+    void pasted(const QJsonObject& value);
     void askExport(Export wanted, const QString& name);
     void exportTo(const QString& path, bool overwrite, const Export& wanted);
     void exported(const QString& path, const QJsonObject& value);
+    // What a command has to say about what it did. `about` stands above it.
+    void tellMore(const QString& done, const QString& about, const QJsonObject& value);
     void runPathTool(const PathTool& tool, QJsonObject args);
     // `leftOut` is to be said with it.
     void pathDone(const PathTool& tool, const Selection& before, const QJsonObject& result,
@@ -434,6 +452,8 @@ private:
         Selection before;
         Coming coming;
         bool isCutShort = false; // some of the ids can be gone, as a result names only so many
+        // Set if the ids are only the first of what is new since this picture.
+        proto::ViewPtr known = nullptr;
     };
     std::optional<Broken> m_broken;
     std::vector<std::weak_ptr<Aim>> m_aims; // of orders that wait

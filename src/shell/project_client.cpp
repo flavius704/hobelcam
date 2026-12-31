@@ -35,7 +35,7 @@ bool isHistory(const QString& name) {
 bool isQuestion(const QString& name) {
     return name.startsWith(u"query.") || name.startsWith(u"selection.") ||
            name.startsWith(u"view.") || name == u"project.check" || name == u"project.info" ||
-           name == u"project.history";
+           name == u"project.history" || name == u"svg.copy";
 }
 
 // Whether a person would think of undoing it.

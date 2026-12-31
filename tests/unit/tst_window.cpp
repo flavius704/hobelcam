@@ -54,6 +54,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QPointer>
@@ -4556,6 +4557,197 @@ private slots:
                 for (const geom::Contour& contour : one->contours)
                     all.include(contour.bounds());
         return str("%1,%2 %3,%4").arg(all.min.x).arg(all.min.y).arg(all.max.x).arg(all.max.y);
+    }
+
+    // Waits for `count` objects in all, everything answered and shown.
+    static bool has(Workshop& shop, std::size_t count) {
+        return until([&] { return objectsIn(shop.project()) == count; }) && shop.settles();
+    }
+    static void onClipboard(const QString& text) { QApplication::clipboard()->setText(text); }
+
+    void copiesAndPastes() {
+        onClipboard({});
+        Workshop shop(2);
+        for (const char* paste : {"Paste", "Paste at Pointer", "Paste to Its Layers"})
+            QVERIFY(!action(shop.window, paste)->isEnabled());
+        shop.click({590, 390});
+        QVERIFY(until([&] { return !action(shop.window, "Copy")->isEnabled(); }));
+        QVERIFY(!action(shop.window, "Cut")->isEnabled());
+
+        action(shop.window, "Select All")->trigger();
+        QVERIFY(until([&] { return action(shop.window, "Copy")->isEnabled(); }));
+        shop.key(Qt::Key_C, Qt::ControlModifier);
+        // At once, before the copy is there.
+        shop.key(Qt::Key_V, Qt::ControlModifier);
+        QVERIFY(has(shop, 4));
+        QVERIFY(until([&] { return shop.selected() == QStringList({str("v3"), str("v4")}); }));
+        QVERIFY(shop.messages.contains(str("2 object(s) pasted.")));
+        const QString text = QApplication::clipboard()->text();
+        QVERIFY(text.contains(str("<svg")));
+        QCOMPARE(
+            QString::fromUtf8(QApplication::clipboard()->mimeData()->data(str("image/svg+xml"))),
+            text);
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(has(shop, 2));
+    }
+
+    void cutsToAnotherLayer() {
+        onClipboard({});
+        Workshop shop(2);
+        const auto before = contoursOf(shop, 0);
+        run(shop.project(), "layer.add", obj({{"sheet", "s1"}, {"name", "Second"}}));
+        QVERIFY(shop.settles());
+        const QStringList layers = layerIds(shop);
+        QCOMPARE(layers.size(), 2);
+        shop.click({10, 25});
+        QVERIFY(until([&] { return action(shop.window, "Cut")->isEnabled(); }));
+        shop.key(Qt::Key_X, Qt::ControlModifier);
+        QVERIFY(has(shop, 1));
+        run(shop.project(), "layer.set-active", obj({{"id", layers[1]}}));
+        QVERIFY(shop.settles());
+        shop.key(Qt::Key_V, Qt::ControlModifier);
+        QVERIFY(has(shop, 2));
+        const proto::ViewSheet& sheet = shop.project().view()->sheets[0];
+        QCOMPARE(sheet.layers[1].drawables.size(), std::size_t(1));
+        QCOMPARE(sheet.activeLayer, layers[1]);
+        QVERIFY(sheet.layers[1].drawables[0]->contours == before);
+    }
+
+    void doesNotCutFromLockedLayers() {
+        onClipboard(str("mine"));
+        Workshop shop(1);
+        shop.click({10, 25});
+        QVERIFY(until([&] { return action(shop.window, "Cut")->isEnabled(); }));
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", layerIds(shop)[0]}})));
+        action(shop.window, "Cut")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QCOMPARE(QApplication::clipboard()->text(), str("mine"));
+        QVERIFY(!shop.messages.isEmpty());
+    }
+
+    void pastesAtThePointer() {
+        Workshop shop(1);
+        shop.click({10, 25});
+        QVERIFY(until([&] { return action(shop.window, "Copy")->isEnabled(); }));
+        action(shop.window, "Copy")->trigger();
+        QVERIFY(until([&] { return action(shop.window, "Paste at Pointer")->isEnabled(); }));
+        shop.go({300, 200});
+        const geom::Vec2 pointer = shop.canvas().placeToPut();
+        QVERIFY(geom::distance(pointer, {300, 200}) < 2);
+        shop.key(Qt::Key_V, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(has(shop, 2));
+        geom::Bounds box;
+        for (const geom::Contour& contour : contoursOf(shop, 1))
+            box.include(contour.bounds());
+        QVERIFY(geom::distance(0.5 * (box.min + box.max), pointer) < 1e-6);
+        QEvent leave(QEvent::Leave);
+        QApplication::sendEvent(&shop.canvas(), &leave);
+        const QPointF middle = QRectF(shop.canvas().rect()).center();
+        QVERIFY(geom::distance(shop.canvas().placeToPut(), shop.canvas().camera().toSheet(middle)) <
+                1e-9);
+    }
+
+    // To another project in the same window, after the first one is closed.
+    void pastesIntoAnotherProject() {
+        makeFile("a.hbl");
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        QCOMPARE(objectsIn(window.project(0)->client()), std::size_t(2));
+        action(window, "Select All")->trigger();
+        QVERIFY(until([&] { return action(window, "Copy")->isEnabled(); }));
+        onClipboard({});
+        action(window, "Copy")->trigger();
+        QVERIFY(until([&] { return QApplication::clipboard()->text().contains(str("<svg")); }));
+        action(window, "Save")->trigger();
+        QVERIFY(until([&] { return !window.project(0)->client().hasUnsaved(); }));
+        action(window, "Close Project")->trigger();
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+        window.newProject({600, 400});
+        QVERIFY(shows(window, 0));
+        QVERIFY(until([&] { return action(window, "Paste to Its Layers")->isEnabled(); }));
+        action(window, "Paste to Its Layers")->trigger();
+        QVERIFY(until([&] { return objectsIn(window.project(0)->client()) == 2; }));
+    }
+
+    // Two programs, each with its own host. Only text goes between them, as through an editor.
+    void pastesIntoAnotherProgram() {
+        Workshop from(2);
+        const QString place = frameOf(from, 1);
+        from.click({110, 25});
+        QVERIFY(until([&] { return action(from.window, "Copy")->isEnabled(); }));
+        onClipboard({});
+        action(from.window, "Copy")->trigger();
+        QVERIFY(until([&] { return QApplication::clipboard()->text().contains(str("<svg")); }));
+        const QString text = QApplication::clipboard()->text();
+
+        Workshop to(1);
+        onClipboard(str("\r\n  ") + text + str("\n\n"));
+        QVERIFY(until([&] { return action(to.window, "Paste")->isEnabled(); }));
+        action(to.window, "Paste")->trigger();
+        QVERIFY(has(to, 2));
+        QCOMPARE(frameOf(to, 1), place);
+        QCOMPARE(objectsIn(from.project()), std::size_t(2));
+    }
+
+    void saysWhichLayerHides() {
+        Workshop shop(1);
+        shop.click({10, 25});
+        QVERIFY(until([&] { return action(shop.window, "Copy")->isEnabled(); }));
+        action(shop.window, "Copy")->trigger();
+        QVERIFY(shop.settles());
+        run(shop.project(), "layer.show", obj({{"id", layerIds(shop)[0]}, {"visible", false}}));
+        QVERIFY(shop.settles());
+        const QString name = shop.project().view()->sheets[0].layers[0].name;
+        action(shop.window, "Paste to Its Layers")->trigger();
+        QVERIFY(has(shop, 2));
+        QVERIFY(until([&] {
+            return std::ranges::any_of(shop.messages, [&](const QString& message) {
+                return message.contains(name) && message.contains(str("hidden"));
+            });
+        }));
+    }
+
+    void pastesNothingDamaged() {
+        Workshop shop(1);
+        onClipboard(str("<svg xmlns='http://www.w3.org/2000/svg'><g>"));
+        QVERIFY(until([&] { return action(shop.window, "Paste")->isEnabled(); }));
+        action(shop.window, "Paste")->trigger();
+        QVERIFY(until([&] {
+            return std::ranges::any_of(shop.messages, [](const QString& message) {
+                return message.contains(str("damaged"));
+            });
+        }));
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        onClipboard(str("just words"));
+        QVERIFY(until([&] { return !action(shop.window, "Paste")->isEnabled(); }));
+    }
+
+    // In a field the keys are about its text.
+    void keysOfTheFields() {
+        Workshop shop(1);
+        shop.click({10, 25});
+        QVERIFY(until([&] { return action(shop.window, "Copy")->isEnabled(); }));
+        action(shop.window, "Copy")->trigger();
+        QVERIFY(until([&] { return action(shop.window, "Paste")->isEnabled(); }));
+        QLineEdit field(shop.window.project(0));
+        field.show();
+        field.setFocus();
+        QVERIFY(until([&] { return field.hasFocus(); }));
+        const Qt::KeyboardModifiers control = Qt::ControlModifier;
+        QTest::keyClick(&field, Qt::Key_D, control);
+        QTest::keyClick(&field, Qt::Key_V, control | Qt::ShiftModifier);
+        QTest::keyClick(&field, Qt::Key_V, control | Qt::AltModifier);
+        onClipboard(str("words"));
+        QTest::keyClick(&field, Qt::Key_V, control);
+        QVERIFY(field.text().endsWith(str("words")));
+        field.selectAll();
+        QTest::keyClick(&field, Qt::Key_X, control);
+        QCOMPARE(field.text(), QString());
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
     }
 
     void duplicates() {
