@@ -1163,6 +1163,46 @@ private slots:
         QCOMPARE(codeOf(saveAs(*gui, str("link/moved/own.hbl"))), str("already_exists"));
     }
 
+    // ---- Review of M1-124
+
+    // What somebody else has put at the own place is never replaced without a clear yes, whichever
+    // way leads there. And what merely looks like the way is not taken for it.
+    void foreignFileBehindALink() {
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
+        auto gui = edited();
+        QDir dir(m_dir->path());
+        QVERIFY(gui && dir.mkpath(str("real/jobs")) && dir.mkpath(str("else/jobs")));
+        QVERIFY(makeLink(file("real"), file("link")) && makeLink(file("link"), file("again")));
+        QVERIFY(makeLink(file("else"), file("real/side")));
+        QCOMPARE(doneAt(saveAs(*gui, str("again/jobs/own.hbl"))), 2);
+        QCOMPARE(doneAt(draw(*gui)), 3);
+
+        const QByteArray foreign = "of somebody else";
+        write(file("real/jobs/own.hbl"), foreign);
+        write(file("else/jobs/own.hbl"), foreign);
+        for (const char* name : {"again/jobs/own.hbl", "link/jobs/own.hbl",
+                                 "link/jobs/../jobs/own.hbl", "again/side/../real/jobs/own.hbl"}) {
+            const QString code = codeOf(saveAs(*gui, str(name)));
+            QVERIFY2(code == u"file_changed" || code == u"already_exists", qPrintable(code));
+        }
+        // Others with the same names further down.
+        for (const char* name : {"else/jobs/own.hbl", "link/side/jobs/own.hbl"})
+            QCOMPARE(codeOf(saveAs(*gui, str(name))), str("already_exists"));
+        QCOMPARE(codeOf(saveAs(*gui, str("none/link/jobs/own.hbl"))), str("not_found"));
+        QCOMPARE(codeOf(saveAs(*gui, str("link/jobs/own.hbl/own.hbl"))).isEmpty(), false);
+
+        // The folder is another one now, with a file of somebody else in it.
+        QVERIFY(dir.rename(str("real/jobs"), str("real/moved")));
+        QVERIFY(makeLink(file("else/jobs"), file("real/jobs")));
+        for (const char* name :
+             {"again/jobs/own.hbl", "link/jobs/own.hbl", "real/jobs/own.hbl", "else/jobs/own.hbl"})
+            QVERIFY2(!codeOf(saveAs(*gui, str(name))).isEmpty(), name);
+        QCOMPARE(bytesOf(file("else/jobs/own.hbl")), foreign);
+        QCOMPARE(bytesOf(file("real/moved/own.hbl")), foreign);
+        QVERIFY(!codeOf(gui->command("project.close")).isEmpty());
+    }
+
     // The same name in another folder, and a link beside it, are not the own path.
     void nearlyTheOwnPath() {
         if (!canMakeLinks())
@@ -1394,6 +1434,27 @@ private slots:
         }
     }
 #endif
+
+    // On Windows the same names behind two separators are a computer and a folder that it shares,
+    // and not the project's place on the current drive.
+    void sharedFolderIsNotTheDrive() {
+#ifndef Q_OS_WIN
+        QSKIP("Two separators are one here.");
+#endif
+        // A host is started in the root of the drive of the system. Here the drive of the project.
+        const QString folder = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(QDir(m_dir->path()).absolutePath().first(3)));
+        auto gui = edited();
+        QVERIFY(QDir::setCurrent(folder));
+        QVERIFY(gui);
+        const QByteArray before = bytesOf(file("job.hbl"));
+        const QString own = existing(str("job.hbl")).file();
+        QVERIFY(own.sliced(1).startsWith(str(":/")));
+        const QString shared = u'/' + own.sliced(2);
+        const auto reply = gui->command("project.save-as", obj({{"path", shared}}));
+        QVERIFY2(!codeOf(reply).isEmpty(), "saved on the drive and not where it was asked");
+        QCOMPARE(bytesOf(file("job.hbl")), before);
+    }
 
     void tooLarge() {
         QFile f(file("job.hbl"));
