@@ -438,7 +438,24 @@ ContourPlace nearestPlace(const Contour& contour, Vec2 p) {
     while (best + 1 < segments.size() && isExactly(places[best], 1.0) &&
            isExactlyLess(distances[best + 1], distances[best]))
         ++best;
-    return {best, places[best]};
+    ContourPlace result{best, places[best]};
+    // And where it comes still nearer before the start of a closed contour. Looked for from there,
+    // or it could be another place just as near, at the far end of the last segment.
+    if (contour.closed() && best == 0 && isExactly(places[0], 0.0)) {
+        double nearest = distances[0];
+        for (std::size_t i = segments.size(); i-- > 0;) {
+            const Segment back = segments[i].reversed();
+            const double t = nearestParameter(back, p);
+            const double away = distance(back.pointAt(t), p);
+            if (!isExactlyLess(away, nearest))
+                break;
+            nearest = away;
+            result = {i, 1.0 - t};
+            if (!isExactly(t, 1.0))
+                break;
+        }
+    }
+    return result;
 }
 
 PathOutcome split(const Contour& contour, const std::vector<ContourPlace>& places) {

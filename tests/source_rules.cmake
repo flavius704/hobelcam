@@ -124,7 +124,7 @@ foreach(file IN LISTS files)
 
   # Where another file can use it under this name, nobody sees there that it is a tolerance.
   if(file MATCHES "\\.h(h|pp|xx)?$" AND NOT file STREQUAL "src/geom/tolerance.h" AND
-     text MATCHES "const(expr)? double [A-Za-z_0-9]+ = [^;,(){}]*tol::k")
+     text MATCHES "const(expr)? double [A-Za-z_0-9]+ =[ \n]*[^;,(){}]*tol::k")
     list(APPEND problems "${file}: a tolerance with a name of its own belongs in geom/tolerance.h")
   endif()
 
