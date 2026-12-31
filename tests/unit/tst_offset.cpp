@@ -653,6 +653,28 @@ private slots:
 
     // A curve that starts and ends in one place and is almost a line. At that place the edge moved
     // to the side opens by a few times tol::kSamePoint, which closed to a cut down to the line.
+    // The round end of a narrow slot is no corner, however short its handles are.
+    void noSpikeAtTheEndOfANarrowSlot() {
+        for (const double width : {0.0079, 0.0081, 0.01, 0.012, 0.0122, 0.02})
+            for (const double distance : {0.5, 3.0}) {
+                const double handle = 0.6625 * width;
+                const Contour slot =
+                    *ContourBuilder({0, 0})
+                         .lineTo({10, 0})
+                         .cubicTo({10 + handle, 0}, {10 + handle, width}, {10, width})
+                         .lineTo({0, width})
+                         .close();
+                const auto outline = offset({{slot}}, distance, OffsetCorners::Sharp);
+                QVERIFY(outline && outline->size() == 1);
+                const double far = outline->front().bounds().max.x;
+                QVERIFY2(std::abs(far - (10.0 + width / 2.0 + distance)) < 5.0 * tol::kCurve,
+                         qPrintable(QStringLiteral("width %1, distance %2: %3")
+                                        .arg(width)
+                                        .arg(distance)
+                                        .arg(far)));
+            }
+    }
+
     void noCutIntoAnAlmostFlatCurve() {
         const auto nearest = [](const std::vector<Contour>& outline, const Contour& curve) {
             double least = 1e9;
