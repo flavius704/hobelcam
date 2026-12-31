@@ -2707,7 +2707,8 @@ void ProjectTab::saveHere(bool overwrite, Saved done) {
 }
 
 void ProjectTab::saved(const ProjectClient::Outcome& outcome, const Saved& done) {
-    tellNotes(outcome, done ? nullptr : this);
+    // On a tab that is closing, the message would go with it.
+    tellNotes(outcome, done || m_isLeaving ? nullptr : this);
     if (done)
         done(true);
 }
