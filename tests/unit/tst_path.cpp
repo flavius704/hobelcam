@@ -108,6 +108,38 @@ private slots:
         }
     }
 
+    // From its centre every place on an arc is equally near, up to the last digits of the
+    // distance. They must not choose: not before the start, behind a node or on the first arc.
+    void nearestPlaceFromTheCentreOfAnArc() {
+        for (int i = 0; i < 400; ++i) {
+            const Vec2 by{0.1 * i + 0.3, 0.7 * i + 0.1};
+            const Vec2 below = Vec2{0, -12} + by;
+            const Vec2 above = Vec2{0, 12} + by;
+            const Vec2 farBelow = Vec2{40, -12} + by;
+            const Vec2 farAbove = Vec2{40, 12} + by;
+            const auto arcLast = *ContourBuilder(below)
+                                      .lineTo(farBelow)
+                                      .lineTo(farAbove)
+                                      .lineTo(above)
+                                      .arcTo(below, 1.0)
+                                      .close();
+            QCOMPARE(nearestPlace(arcLast, by), (ContourPlace{0, 0.0}));
+            const auto arcSecond =
+                *ContourBuilder(farAbove).lineTo(above).arcTo(below, 1.0).lineTo(farBelow).close();
+            const ContourPlace place = nearestPlace(arcSecond, by);
+            QVERIFY2(isSame(arcSecond.segments()[place.segment].pointAt(place.t), above),
+                     QByteArray::number(i));
+            const double quarter = std::sqrt(2.0) - 1.0;
+            const auto circle = *ContourBuilder(below)
+                                     .arcTo(Vec2{12, 0} + by, quarter)
+                                     .arcTo(above, quarter)
+                                     .arcTo(Vec2{-12, 0} + by, quarter)
+                                     .arcTo(below, quarter)
+                                     .close();
+            QCOMPARE(nearestPlace(circle, by), (ContourPlace{0, 0.0}));
+        }
+    }
+
     // Wherever it lies on the sheet: the last digits of the two distances differ there.
     void nearestPlaceTakesTheFirstOfEqualsAnywhere() {
         for (int i = 0; i < 400; ++i) {

@@ -434,9 +434,13 @@ ContourPlace nearestPlace(const Contour& contour, Vec2 p) {
     std::size_t best = 0;
     while (best + 1 < distances.size() && !isAtMost(distances[best], least))
         ++best;
-    // Where the line comes still nearer behind the end of a segment, it is the same place.
+    // Where the line comes still nearer behind the end of a segment, it is the same place. It does
+    // so only if it sets out towards `p`: along an arc around `p` all places are equally near.
+    const auto goesTowards = [p](const Segment& next) {
+        return isSomething(dot(p - next.start(), next.startDirection()));
+    };
     while (best + 1 < segments.size() && isExactly(places[best], 1.0) &&
-           isExactlyLess(distances[best + 1], distances[best]))
+           goesTowards(segments[best + 1]) && isExactlyLess(distances[best + 1], distances[best]))
         ++best;
     ContourPlace result{best, places[best]};
     // And where it comes still nearer before the start of a closed contour. Looked for from there,
@@ -445,6 +449,8 @@ ContourPlace nearestPlace(const Contour& contour, Vec2 p) {
         double nearest = distances[0];
         for (std::size_t i = segments.size(); i-- > 0;) {
             const Segment back = segments[i].reversed();
+            if (!goesTowards(back))
+                break;
             const double t = nearestParameter(back, p);
             const double away = distance(back.pointAt(t), p);
             if (!isExactlyLess(away, nearest))

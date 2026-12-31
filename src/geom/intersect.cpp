@@ -27,6 +27,9 @@ double nearestOnLine(Vec2 start, Vec2 end, Vec2 p) {
 }
 
 double nearestOnArc(const Segment& arc, Vec2 p) {
+    // From there all of it is equally near.
+    if (isSame(p, arc.centre()))
+        return 0.0;
     // Measured from the middle of the arc and with the curvature instead of the
     // radius, so that nothing grows without limit when the arc is nearly flat.
     const Vec2 chord = arc.end() - arc.start();
