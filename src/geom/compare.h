@@ -5,6 +5,7 @@
 #include "geom/tolerance.h"
 #include "geom/vec2.h"
 
+#include <algorithm>
 #include <cmath>
 
 // The one place that decides when two numbers count as equal, "at most" or "less than".
@@ -100,6 +101,12 @@ constexpr bool isAngleAtMost(double angle, double limit) {
 }
 constexpr bool isAngleMore(double angle, double limit) {
     return isMore(angle, limit, tol::kSameAngle);
+}
+
+// How many parts an angle is cut into if each may be at most `most`. A quarter turn is one quarter,
+// whatever its last digit.
+inline int partsOfAngle(double angle, double most) {
+    return std::max(1, static_cast<int>(std::ceil((angle - tol::kSameAngle) / most)));
 }
 
 // ---- To the last digit. Only for two cases, and never to choose between things that can be equal

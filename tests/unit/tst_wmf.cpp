@@ -389,6 +389,25 @@ private slots:
         QCOMPARE(notes(fixed), u"other_units(0.01 mm)x1");
     }
 
+    // Two points on one line from the centre mean the whole ellipse, however far out each lies.
+    void allRoundInEveryDirection() {
+        for (int x = -7; x <= 7; ++x) {
+            for (int y = -7; y <= 7; ++y) {
+                if (x == 0 && y == 0)
+                    continue;
+                for (int times = 2; times <= 9; ++times) {
+                    const std::vector<int> values{
+                        50 + times * y, 50 + times * x, 50 + y, 50 + x, 90, 80, 10, 20};
+                    const Imported whole = readWmf(drawing(order(0x0817, values)));
+                    QVERIFY2(only(whole).closed(), qPrintable(shapes(whole)));
+                }
+            }
+        }
+        // The next direction the file can give is an arc.
+        const QByteArray next = order(0x0817, {50, 20050, 51, 20050, 90, 80, 10, 20});
+        QVERIFY(!only(readWmf(drawing(next))).closed());
+    }
+
     // Against the equation of the ellipse, as the outline is made of curves.
     void ellipses() {
         const auto check = [](const geom::Contour& contour) {

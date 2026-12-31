@@ -83,6 +83,7 @@ class TestGeom : public QObject {
 
 private slots:
     void quarterArc();
+    void quarterArcIsOneCubic();
     void halfCircleIsExactFarFromOrigin();
     void arcDirection();
     void majorArc();
@@ -121,6 +122,19 @@ void TestGeom::quarterArc() {
     QVERIFY(near(s.endDirection(), {-1, 0}, 1e-15));
     // Quarter disc.
     QVERIFY(near(s.areaFrom({0, 0}), pi / 4, 1e-15));
+}
+
+void TestGeom::quarterArcIsOneCubic() {
+    for (int i = 0; i < 400; ++i) {
+        const double from = 0.1 * i;
+        const Vec2 centre{0.3 * i, -0.7 * i};
+        const auto at = [&](double angle) {
+            return centre + 6.35 * Vec2{std::cos(angle), std::sin(angle)};
+        };
+        const Segment arc = Segment::arc(at(from), at(from + 0.5 * std::numbers::pi),
+                                         std::tan(std::numbers::pi / 8.0));
+        QCOMPARE(arc.asCubics().size(), std::size_t(1));
+    }
 }
 
 void TestGeom::halfCircleIsExactFarFromOrigin() {

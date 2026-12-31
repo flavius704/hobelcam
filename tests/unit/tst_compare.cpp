@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <vector>
 
 using namespace hobel::geom;
@@ -102,6 +103,14 @@ void TestCompare::angles() {
     QVERIFY(!isSameAngle(limit + 4.0 * half, limit));
     QVERIFY(!isAngleAtMost(limit + 4.0 * half, limit));
     QVERIFY(isAngleMore(limit + 4.0 * half, limit));
+
+    const double third = 2.0 * std::numbers::pi / 3.0;
+    for (const double angle : {2.0 * third, std::nextafter(2.0 * third, 0.0),
+                               std::nextafter(2.0 * third, 9.0), 1.5 * third, third + 4.0 * half})
+        QCOMPARE(partsOfAngle(angle, third), 2);
+    QCOMPARE(partsOfAngle(third, third), 1);
+    QCOMPARE(partsOfAngle(2.0 * third + 4.0 * half, third), 3);
+    QCOMPARE(partsOfAngle(0.0, third), 1);
 }
 
 void TestCompare::toTheLastDigit() {
