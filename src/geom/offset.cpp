@@ -415,8 +415,10 @@ private:
         // Beside a line or an arc a handle that nobody can see proves nothing: it can point along
         // the line and the curve go another way at once.
         const auto isSeen = [this](const Segment& edge) {
+            if (edge.kind() != Segment::Kind::Cubic)
+                return true;
             const double handle = distance(edge.start(), edge.control1());
-            return edge.kind() != Segment::Kind::Cubic || isSomething(handle, m_tight) ||
+            return isSomething(handle, m_tight) ||
                    isExactlyLess(distance(edge.start(), edge.end()), kPlainlyLonger * handle);
         };
         const bool areCubics =
