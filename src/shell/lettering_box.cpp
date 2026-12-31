@@ -142,14 +142,15 @@ LetteringBox::LetteringBox(bool isAlong, QWidget* parent)
     const QSettings settings;
     const QString last = settings.value(text(kFamily)).toString();
     // The font of the desktop may be a name that only stands for one, such as "Sans Serif", and a
-    // text needs the one that is installed.
+    // text needs the one that is installed. That of macOS is in no list, and the first of the
+    // list can be anything, so two that are nearly everywhere come before it.
     const QString installed = QFontInfo(m_family->currentFont()).family();
-    if (!last.isEmpty() && isInstalled(*m_family, last))
-        m_family->setCurrentFont(QFont(last));
-    else if (m_family->findText(installed) >= 0)
-        m_family->setCurrentFont(QFont(installed));
-    else
-        m_family->setCurrentIndex(0);
+    m_family->setCurrentIndex(0);
+    for (const QString& family : {last, installed, text("Helvetica"), text("Arial")})
+        if (!family.isEmpty() && isInstalled(*m_family, family)) {
+            m_family->setCurrentFont(QFont(family));
+            break;
+        }
     m_wanted = settings.value(text(kStyle)).toString();
     showStyles();
     m_first = {m_family->currentFont().family(), m_wanted};
