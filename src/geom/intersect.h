@@ -24,7 +24,7 @@ struct Meeting {
 //   parameter,
 // - where they touch without crossing,
 // - where they run along each other, only the two ends of the shared stretch.
-// Points closer than tol::kSamePoint count as the same, so a gap smaller than that is
+// Points at most tol::kSamePoint apart count as the same, so a gap up to that is
 // a touch. For a gap within a few percent of it either answer is possible.
 // Two crossings with a sliver between them are both reported if the sliver is wider
 // than kSamePoint. If it is narrower they can become one touch.

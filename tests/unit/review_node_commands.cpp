@@ -156,6 +156,15 @@ private slots:
         }
     }
 
+    // Two ends of what can be stored are 2e9 mm apart: no move is longer.
+    void movedFartherThanAnything() {
+        Drawing d;
+        for (const double much : {1.999e9, 2.1e9, -2.1e9, 1e300})
+            QCOMPARE(d.run("node.move",
+                           {{"object", "v1"}, {"nodes", QJsonArray{0}}, {"by", at(0, much)}}),
+                     str("out_of_range"));
+    }
+
     void badNumbers() {
         Drawing d;
         const Project before = d.session.project();

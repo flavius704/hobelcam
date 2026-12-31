@@ -28,7 +28,7 @@ Field pointList(const char* summary, qsizetype least) {
 Error degenerate(QString message, const char* argument) {
     return refusal(
         "degenerate", std::move(message),
-        QStringLiteral("Points closer than %1 mm count as one.").arg(geom::tol::kSamePoint),
+        QStringLiteral("Points %1 mm apart or closer count as one.").arg(geom::tol::kSamePoint),
         argument);
 }
 

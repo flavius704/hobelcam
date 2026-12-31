@@ -356,6 +356,27 @@ private slots:
                 near(a->segments()[0].endDirection(), a->segments()[1].startDirection(), 1e-12));
     }
 
+    // Half a turn that was worked out from two angles can be more than 180 degrees by its last
+    // digit. It stays one arc, with a bulge that every file may hold.
+    void halfTurnsStayOne() {
+        for (int i = 0; i < 2000; ++i) {
+            const double start = -180.0 + 0.18 * i;
+            for (const double sweep : {180.0, std::nextafter(180.0, 200.0), 180.0 + 1e-13,
+                                       180.0 - 1e-13, (start + 180.0) - start}) {
+                for (const double turn : {sweep, -sweep}) {
+                    const auto a = arcPath({500, 300}, 6.35, start, turn);
+                    QVERIFY(a);
+                    QCOMPARE(a->segments().size(), std::size_t{1});
+                    QVERIFY(std::abs(a->segments()[0].bulge()) <= 1.0);
+                    QVERIFY(near(a->segments()[0].centre(), {500, 300}, 1e-9));
+                }
+            }
+        }
+        // What can be measured is more than half a turn, on a large circle too.
+        QCOMPARE(arcPath({0, 0}, 6.35, 0, 180.001)->segments().size(), std::size_t{2});
+        QCOMPARE(arcPath({0, 0}, 1e6, 0, 180.0 + 1e-9)->segments().size(), std::size_t{2});
+    }
+
     void flatArc() {
         // Rises about 1e-10 mm above its chord: a line, as Segment::arc() makes it.
         const auto a = arcPath({5, 5}, 3, 10, 0.001);

@@ -40,9 +40,9 @@ inline constexpr double kSharpReach = 10.0;
 // few thousandths of a millimetre with irregular handles, and where the radius of a cubic dips for
 // a very short stretch. By about 0.02 mm as a rule, and 0.18 mm in the worst case that was found.
 //
-// What of the region is narrower than tol::kSamePoint counts as nothing and gets no outline.
+// What of the region is no wider than tol::kSamePoint counts as nothing and gets no outline.
 //
-// A distance smaller than tol::kSamePoint only merges overlaps. Empty if shrinking
+// A distance of at most tol::kSamePoint only merges overlaps. Empty if shrinking
 // leaves nothing. Nothing if a contour is open, distance is not
 // finite, or the result would reach beyond what combine() can tell apart, or if `goesOn`
 // stops the work.
@@ -68,7 +68,7 @@ enum class LineSide { Left, Right };
 // and open ones shorter than tol::kJoinGap if there is a longer one.
 // Far smaller distances than that can leave many tiny parts beside curves.
 //
-// Nothing if the contour is closed, distance is not finite or smaller than tol::kSamePoint, or as
+// Nothing if the contour is closed, distance is not finite or at most tol::kSamePoint, or as
 // for offset().
 std::optional<std::vector<Contour>> parallel(const Contour& line, double distance, LineSide side,
                                              OffsetCorners corners = OffsetCorners::Round,
@@ -89,7 +89,7 @@ std::optional<std::vector<Contour>> outlineOf(const std::vector<Contour>& lines,
 // The points within distance of the contour, open or closed, as a round cutter of
 // that radius covers them with its centre on the contour. Ends are round.
 //
-// Nothing if distance is not finite or smaller than tol::kSamePoint, or as for
+// Nothing if distance is not finite or at most tol::kSamePoint, or as for
 // offset().
 std::optional<std::vector<Contour>> stroke(const Contour& contour, double distance);
 

@@ -5,7 +5,7 @@
 // Do not write such numbers anywhere else.
 namespace hobel::geom::tol {
 
-// Points closer than this are the same point. Far above the rounding error of
+// Points at most this far apart are the same point. Far above the rounding error of
 // coordinates on a sheet (about 5e-13 mm at 2.5 m), far below anything a
 // machine can do.
 inline constexpr double kSamePoint = 1e-6;
@@ -52,13 +52,13 @@ inline constexpr double kChopRise = 0.05;
 // A piece of such a line that is shorter cuts nothing that is worth plunging for.
 inline constexpr double kShortestChop = 1.0;
 
-// Radians. An arc of a file that lacks less than this to a full turn is a circle or a whole
+// Radians. An arc of a file that lacks at most this to a full turn is a circle or a whole
 // ellipse: some programs write the angle with six digits. On a 1 m circle it is 0.01 mm. On a
 // far greater one it is a gap that can be seen, so what is missing is compared with kJoinGap too.
 inline constexpr double kFullTurn = 1e-5;
 
-// Radians, and also a ratio of lengths. Two directions that differ by less make no corner, and
-// two handles whose lengths differ by a smaller share are equally long. Files that give points
+// Radians, and also a ratio of lengths. Two directions that differ by no more make no corner, and
+// two handles whose lengths differ by at most that share are equally long. Files that give points
 // with four digits are this far off with handles of 0.1 mm.
 inline constexpr double kSmooth = 1e-3;
 
@@ -71,12 +71,12 @@ inline constexpr double kSameAngle = 1e-4;
 // most three decimals.
 inline constexpr double kLength = 1e-7;
 
-// Ratio, no unit. A transform that stretches a circle by less than this still
+// Ratio, no unit. A transform that stretches a circle by at most this still
 // counts as uniform. Rounding in rotations is about 1e-16. On a 10 m circle this
 // is an error of 1e-8 mm.
 inline constexpr double kCircleDistortion = 1e-12;
 
-// Ratio, no unit. A transform whose smaller scale is below this share of the
+// Ratio, no unit. A transform whose smaller scale is at most this share of the
 // larger one has no usable inverse.
 inline constexpr double kFlattened = 1e-12;
 

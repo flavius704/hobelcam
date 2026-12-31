@@ -186,7 +186,8 @@ Result<bool> checkResult(const Object& before, const Object& after) {
             return refusal(
                 "degenerate",
                 QStringLiteral("A contour of object %1 would shrink to a point.").arg(before.id),
-                QStringLiteral("Points closer than %1 mm count as one.").arg(geom::tol::kSamePoint),
+                QStringLiteral("Points %1 mm apart or closer count as one.")
+                    .arg(geom::tol::kSamePoint),
                 "objects");
         // draw.* refuses such an outline at that place too.
         if (vanishedPieces(now[i]) > vanishedPieces(old[i]))
