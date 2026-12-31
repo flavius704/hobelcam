@@ -33,7 +33,7 @@ struct Stretch {
     double from = 0.0;
     double to = 1.0;
 
-    double at(double part) const { return from + (to - from) * part; }
+    double at(double part) const { return geom::detail::partOfAll(from, to, part); }
     Stretch part(double begin, double end) const { return {at(begin), at(end)}; }
     // One of `count` equal parts.
     Stretch step(std::size_t index, std::size_t count) const {
@@ -182,6 +182,10 @@ Result<bool> roomFor(const Project& project, Totals made, const char* argument);
 
 // Every path in the object, groups opened, back to front.
 void collectPaths(const ObjectPtr& object, std::vector<ObjectPtr>& paths);
+// Not beyond kLargestCoordinate, and numbers at all.
+bool storable(geom::Vec2 p);
+// Its ends and control points. A curve can still bulge out further.
+bool storable(const geom::Segment& segment);
 // Refused with out_of_range, naming "objects", if a contour of the new geometry of object
 // `id`, or a control point of it, is beyond kLargestCoordinate.
 Result<bool> storableContours(const std::vector<geom::Contour>& contours, const Id& id);

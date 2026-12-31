@@ -422,18 +422,46 @@ bool withinGap(Vec2 a, Vec2 b, double gap) {
 } // namespace
 
 ContourPlace nearestPlace(const Contour& contour, Vec2 p) {
-    ContourPlace best;
-    double bestDistance = std::numeric_limits<double>::infinity();
     const auto& segments = contour.segments();
-    for (std::size_t i = 0; i < segments.size(); ++i) {
-        const double t = nearestParameter(segments[i], p);
-        const double d = distance(segments[i].pointAt(t), p);
-        if (isExactlyLess(d, bestDistance)) {
-            bestDistance = d;
-            best = {i, t};
+    std::vector<double> places;
+    std::vector<double> distances;
+    for (const Segment& segment : segments) {
+        places.push_back(nearestParameter(segment, p));
+        distances.push_back(distance(segment.pointAt(places.back()), p));
+    }
+    // Of places equally near the first along the contour, wherever it lies on the sheet.
+    const double least = std::ranges::min(distances);
+    std::size_t best = 0;
+    while (best + 1 < distances.size() && !isAtMost(distances[best], least))
+        ++best;
+    // Where the line comes still nearer behind the end of a segment, it is the same place. It does
+    // so only if it sets out towards `p`: along an arc around `p` all places are equally near.
+    const auto goesTowards = [p](const Segment& next) {
+        return isSomething(dot(p - next.start(), next.startDirection()));
+    };
+    while (best + 1 < segments.size() && isExactly(places[best], 1.0) &&
+           goesTowards(segments[best + 1]) && isExactlyLess(distances[best + 1], distances[best]))
+        ++best;
+    ContourPlace result{best, places[best]};
+    // And where it comes still nearer before the start of a closed contour. Looked for from there,
+    // or it could be another place just as near, at the far end of the last segment.
+    if (contour.closed() && best == 0 && isExactly(places[0], 0.0)) {
+        double nearest = distances[0];
+        for (std::size_t i = segments.size(); i-- > 0;) {
+            const Segment back = segments[i].reversed();
+            if (!goesTowards(back))
+                break;
+            const double t = nearestParameter(back, p);
+            const double away = distance(back.pointAt(t), p);
+            if (!isExactlyLess(away, nearest))
+                break;
+            nearest = away;
+            result = {i, 1.0 - t};
+            if (!isExactly(t, 1.0))
+                break;
         }
     }
-    return best;
+    return result;
 }
 
 PathOutcome split(const Contour& contour, const std::vector<ContourPlace>& places) {
@@ -813,7 +841,7 @@ bool enclosesNothing(const Contour& contour) {
         const Segment& segment = segments[i];
         // Where others begin (or end) to run along this one, and which way they go.
         std::vector<std::pair<double, int>> changes{{0.0, 0}, {1.0, 0}};
-        tree.at(detail::grown(tree.box(i), detail::kSame), [&](std::size_t k) {
+        tree.at(detail::grown(tree.box(i), tol::kCurve), [&](std::size_t k) {
             if (k == i)
                 return true;
             const Segment& other = segments[k];
@@ -927,7 +955,7 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
     constexpr double kPaired = 0.45;
     constexpr double kLinked = 0.55;
     const auto part = [&](double from, double to, std::size_t i) {
-        return from + (to - from) * double(i) / double(contours.size());
+        return detail::partOfAll(from, to, double(i) / double(contours.size()));
     };
     std::vector<std::size_t> ends;
     for (std::size_t i = 0; i < contours.size(); ++i) {

@@ -825,9 +825,15 @@ std::optional<Drawing> Player::roundShape(Order order, const Values& values) {
             return std::atan2(to.y / radii.y, to.x / radii.x) * 180.0 / std::numbers::pi;
         };
         start = angleOf(2);
-        sweep = std::fmod(angleOf(0) - start + 720.0, 360.0);
+        // Both points on one line from the centre mean the whole ellipse. Worked out from different
+        // points, the two angles can differ in the last digit.
+        const double turn = angleOf(0) - start;
+        const double degree = std::numbers::pi / 180.0;
+        const bool isSameWay =
+            geom::isNothing(std::abs(std::remainder(turn, 360.0)) * degree, geom::tol::kSameWay);
+        sweep = isSameWay ? 360.0 : std::fmod(turn + 720.0, 360.0);
     }
-    if (order == Order::Ellipse || geom::isExactly(sweep, 0.0)) {
+    if (order == Order::Ellipse || geom::isExactly(sweep, 360.0)) {
         drawing.closed = true;
         drawing.isLine = order == Order::Arc;
         return take(geom::ellipseOutline({}, radius, radius, stretch));

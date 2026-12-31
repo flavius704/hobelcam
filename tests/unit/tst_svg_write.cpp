@@ -152,6 +152,14 @@ private slots:
         QCOMPARE(dataOf(contour), expected);
     }
 
+    // Wherever it begins, two thirds of a turn are two parts.
+    void twoThirdsAnywhere() {
+        for (int i = 0; i < 400; ++i) {
+            const Contour arc = *geom::arcPath({0.1 * i, 400}, 6.35 + 0.1 * i, 0.9 * i, 240);
+            QCOMPARE(dataOf(arc).count('A'), 2);
+        }
+    }
+
     void circles() {
         const Contour circle = *geom::ellipseOutline({50, 60}, 5, 5, {});
         const Contour hole = *geom::ellipseOutline({50, 60}, 2, 2, {});

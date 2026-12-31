@@ -2,6 +2,7 @@
 #include "geom/check.h"
 
 #include "geom/compare.h"
+#include "geom/goes_on.h"
 #include "geom/intersect.h"
 #include "geom/overlap.h"
 
@@ -44,20 +45,20 @@ std::optional<std::pair<double, double>> loopOf(const Segment& cubic) {
     if (!(s >= 0.0 && t <= 1.0))
         return {};
     // The area of a straight one is often not 0 but rounding, and so are s and t then.
-    if (!isSame(cubic.pointAt(s), cubic.pointAt(t), kSame))
+    if (!isSame(cubic.pointAt(s), cubic.pointAt(t), tol::kCurve))
         return {};
     return std::pair(s, t);
 }
 
 // Whether every corner of the two is as near, so that all between them is, too.
 bool areSame(const Segment& a, const Segment& b) {
-    if (a.kind() != b.kind() || !isSame(a.start(), b.start(), kSame) ||
-        !isSame(a.end(), b.end(), kSame))
+    if (a.kind() != b.kind() || !isSame(a.start(), b.start(), tol::kCurve) ||
+        !isSame(a.end(), b.end(), tol::kCurve))
         return false;
     if (a.kind() == Segment::Kind::Arc)
-        return isSame(a.pointAt(0.5), b.pointAt(0.5), kSame);
-    return a.kind() == Segment::Kind::Line ||
-           (isSame(a.control1(), b.control1(), kSame) && isSame(a.control2(), b.control2(), kSame));
+        return isSame(a.pointAt(0.5), b.pointAt(0.5), tol::kCurve);
+    return a.kind() == Segment::Kind::Line || (isSame(a.control1(), b.control1(), tol::kCurve) &&
+                                               isSame(a.control2(), b.control2(), tol::kCurve));
 }
 
 class Checker {
@@ -126,7 +127,7 @@ private:
     }
     // `from` and `to` are the parts that are done at the start and end of a step.
     bool asks(std::size_t i, std::size_t count, double from, double to) {
-        return i % kEvery != 0 || goesOn(from + (to - from) * double(i) / double(count));
+        return i % kEvery != 0 || goesOn(partOfAll(from, to, double(i) / double(count)));
     }
 
     // ---- One contour by itself
@@ -237,9 +238,9 @@ private:
             if (!asks(c, m_contours.size(), 0.15, 0.3))
                 return false;
             std::vector<std::size_t> earlier;
-            tree.at(grown({whole[c].min, whole[c].min}, kSame), [&](std::size_t other) {
+            tree.at(grown({whole[c].min, whole[c].min}, tol::kCurve), [&](std::size_t other) {
                 if (other < c && m_original[other] == other &&
-                    isSame(whole[c].max, whole[other].max, 2.0 * kSame))
+                    isSame(whole[c].max, whole[other].max, 2.0 * tol::kCurve))
                     earlier.push_back(other);
                 return true;
             });
@@ -263,7 +264,7 @@ private:
         const Contour& b = *m_contours[two];
         if (a.closed() != b.closed())
             return false;
-        const auto meet = [](Vec2 p, Vec2 q) { return isSame(p, q, kSame); };
+        const auto meet = [](Vec2 p, Vec2 q) { return isSame(p, q, tol::kCurve); };
         if (!a.closed() && !(meet(a.start(), b.start()) && meet(a.end(), b.end())) &&
             !(meet(a.start(), b.end()) && meet(a.end(), b.start())))
             return false;
@@ -298,9 +299,9 @@ private:
             return std::ranges::all_of(kSamples, [&](double sample) {
                 const Vec2 p = segment.pointAt(sample);
                 bool isOn = false;
-                m_segments.at(grown({p, p}, kSame), [&](std::size_t i) {
+                m_segments.at(grown({p, p}, tol::kCurve), [&](std::size_t i) {
                     isOn = m_owners[i].contour == two &&
-                           distanceTo(this->segment(m_owners[i]), p) <= kSame;
+                           isNothing(distanceTo(this->segment(m_owners[i]), p), tol::kCurve);
                     return !isOn;
                 });
                 return isOn;
@@ -322,7 +323,7 @@ private:
             const double part = 0.35 + (kAllPairs - 0.35) * double(i) / double(m_owners.size());
             bool isOn = i % kEvery != 0 || goesOn(part);
             if (isOn)
-                m_segments.at(grown(m_segments.box(i), kSame), [&](std::size_t k) {
+                m_segments.at(grown(m_segments.box(i), tol::kCurve), [&](std::size_t k) {
                     if (k <= i || isRepeated(m_owners[k].contour))
                         return true;
                     ++count;
@@ -410,11 +411,11 @@ private:
             const double way = along(contour, starts, each.segmentA, each.ta);
             // The ones of a contour lie apart from each other, so it can only be in the last one
             // that starts before it.
-            const auto after =
-                std::ranges::upper_bound(overlapping, std::pair(each.contour, way + kSame), {},
-                                         [](const Way& w) { return std::pair(w.contour, w.from); });
+            const auto after = std::ranges::upper_bound(
+                overlapping, std::pair(each.contour, upTo(way, tol::kCurve)), {},
+                [](const Way& w) { return std::pair(w.contour, w.from); });
             if (after == overlapping.begin() || std::prev(after)->contour != each.contour ||
-                std::prev(after)->to < way - kSame)
+                isLess(std::prev(after)->to, way, tol::kCurve))
                 m_crossings.push_back(each);
         }
         return true;
@@ -441,14 +442,15 @@ private:
             const Overlapping& each = m_overlaps[i];
             const double from = along(contour, starts, each.segment, each.stretch.from);
             const double to = along(contour, starts, each.segment, each.stretch.to);
-            // Stretches shorter than kSame are not in the list.
-            if (chains.empty() || from > chains.back().to + 2.0 * kSame)
+            // Stretches shorter than tol::kCurve are not in the list.
+            if (chains.empty() || isMore(from, chains.back().to, 2.0 * tol::kCurve))
                 chains.push_back({from, from, 0.0, 0.0, 0.0, {}});
             Chain& chain = chains.back();
             chain.covered += std::max(0.0, to - std::max(from, chain.to));
             chain.to = std::max(chain.to, to);
             chain.length += each.stretch.length;
-            if (isExactlyLess(chain.longest, each.stretch.length)) {
+            // Of equally long ones the first, wherever the drawing lies.
+            if (isMore(each.stretch.length, chain.longest)) {
                 chain.longest = each.stretch.length;
                 chain.middle = contour.segments()[each.segment].pointAt(
                     0.5 * (each.stretch.from + each.stretch.to));
@@ -457,7 +459,7 @@ private:
         // One may go on over the start of a closed contour.
         const bool goesRound =
             contour.closed() && chains.size() > 1 &&
-            chains.front().from + starts.back() - chains.back().to <= 2.0 * kSame;
+            isAtMost(chains.front().from + starts.back(), chains.back().to, 2.0 * tol::kCurve);
         const double atStart = chains.front().covered + chains.back().covered;
         Finding all{Flaw::Overlap, index, other, {}, 0.0, 1};
         double longest = 0.0;
@@ -467,7 +469,7 @@ private:
             if (isAtMost((isAtStart ? atStart : chain.covered), tol::kJoinGap))
                 continue;
             all.size += chain.length;
-            if (isExactlyLess(longest, chain.longest)) {
+            if (isMore(chain.longest, longest)) {
                 longest = chain.longest;
                 all.at = chain.middle;
             }
@@ -517,15 +519,16 @@ private:
                 std::minmax({wayTo(each.segmentA, each.ta), wayTo(each.segmentB, each.tb)});
             const double back = whole - (to - from);
             // The ends of an open contour at the same place are a gap, as those nearby are.
-            if (isMore(to, from, kSame) && isSomething(back, kSame))
+            if (isMore(to, from, tol::kCurve) && isSomething(back, tol::kCurve))
                 places.push_back({from, to, each.point});
         }
         std::ranges::sort(places, {}, [](const Place& p) { return std::pair(p.from, p.to); });
         std::vector<Place> kept;
         for (const Place& place : places) {
             bool isNew = true;
-            for (std::size_t k = kept.size(); k-- > 0 && place.from - kept[k].from <= kSame;)
-                isNew = isNew && !isSame(place.to, kept[k].to, kSame);
+            for (std::size_t k = kept.size();
+                 k-- > 0 && isAtMost(place.from, kept[k].from, tol::kCurve);)
+                isNew = isNew && !isSame(place.to, kept[k].to, tol::kCurve);
             if (isNew)
                 kept.push_back(place);
         }

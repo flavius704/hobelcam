@@ -1051,6 +1051,31 @@ private slots:
     }
 
     // The same with a round end: an arc of half a turn is no way straight back.
+    // Out, round a curve too narrow to be seen, and back: the parallel goes round the end too.
+    void roundTheEndOfANarrowTurn() {
+        for (const double width : {0.0001, 0.001, 0.003, 0.0079, 0.0081, 0.01, 0.013, 0.05})
+            for (const double distance : {0.1, 3.0})
+                for (const auto corners :
+                     {OffsetCorners::Round, OffsetCorners::Sharp, OffsetCorners::Bevel}) {
+                    const double handle = 0.6625 * width;
+                    const Contour line =
+                        *ContourBuilder({0, 0})
+                             .lineTo({10, 0})
+                             .cubicTo({10 + handle, 0}, {10 + handle, width}, {10, width})
+                             .lineTo({0, width})
+                             .open();
+                    const auto made = parallel(line, distance, LineSide::Right, corners);
+                    QVERIFY(made && made->size() == 1);
+                    const double far = made->front().bounds().max.x;
+                    QVERIFY2(std::abs(far - (10.0 + width / 2.0 + distance)) < 5.0 * tol::kCurve,
+                             qPrintable(QStringLiteral("width %1, distance %2, corners %3: %4")
+                                            .arg(width)
+                                            .arg(distance)
+                                            .arg(int(corners))
+                                            .arg(far)));
+                }
+    }
+
     void narrowRoundTurnStays_data() {
         QTest::addColumn<Contour>("line");
         const auto turn = [](double bulge, double to) {

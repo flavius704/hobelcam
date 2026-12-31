@@ -32,19 +32,6 @@ constexpr double kSteepestSkew = 85.0;
 // grow to a metre, and the stored coordinate limit is checked anyway.
 constexpr double kLargestFactor = 1e6;
 
-bool storable(Vec2 p) {
-    return geom::isExactlyAtMost(std::abs(p.x), kLargestCoordinate) &&
-           geom::isExactlyAtMost(std::abs(p.y), kLargestCoordinate);
-}
-
-bool storable(const Segment& segment) {
-    if (!storable(segment.start()) || !storable(segment.end()))
-        return false;
-    // Control points are stored as they are, so they have to be in range too.
-    return segment.kind() != Segment::Kind::Cubic ||
-           (storable(segment.control1()) && storable(segment.control2()));
-}
-
 // Too small to tell from a point.
 bool point(const Contour& contour) {
     const Bounds bounds = contour.bounds();

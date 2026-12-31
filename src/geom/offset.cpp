@@ -412,10 +412,19 @@ private:
         const Vec2 start = after.startDirection();
         if (isExactlyAtMost(std::abs(turn(from, to)), std::abs(turn(end, start))))
             return false;
+        // Beside a line or an arc a handle that nobody can see proves nothing: it can point along
+        // the line and the curve go another way at once.
+        const auto isSeen = [this](const Segment& edge) {
+            if (edge.kind() != Segment::Kind::Cubic)
+                return true;
+            const double handle = distance(edge.start(), edge.control1());
+            return isSomething(handle, m_tight) ||
+                   isExactlyLess(distance(edge.start(), edge.end()), kPlainlyLonger * handle);
+        };
         const bool areCubics =
             before.kind() == Segment::Kind::Cubic && after.kind() == Segment::Kind::Cubic;
-        if (areCubics && dot(end, start) > 0.0 &&
-            isNothing(std::abs(cross(end, start)), tol::kSmooth))
+        if (dot(end, start) > 0.0 && isNothing(std::abs(cross(end, start)), tol::kSmooth) &&
+            (areCubics || (isSeen(before.reversed()) && isSeen(after))))
             return true;
         const auto isLong = [this](const Segment& cubic) {
             return cubic.kind() != Segment::Kind::Cubic ||
@@ -472,8 +481,12 @@ private:
                         pieces.push_back({piece, number});
             }
         }
-        if (m_isLine)
-            pieces = withoutHooks(pieces);
+        if (m_isLine) {
+            std::vector<Piece> kept = withoutHooks(pieces);
+            // Not all of it: the line comes back from there and has to go round the end.
+            if (!kept.empty() || first == 0 || last + 1 == m_edges.size() || !isOneTurn(pieces))
+                pieces = std::move(kept);
+        }
         if (pieces.empty()) { // back to its start, and hardly away from it
             addRoundPiece(m_edges[first].start(), tightDisc(back));
             return {m_edges[first].startDirection(), m_edges[last].endDirection()};
@@ -513,6 +526,27 @@ private:
         addRun(run, back);
         addRound(m_edges[last].end(), along, ends.last);
         return ends;
+    }
+
+    // Whether they turn to one side only, as the end of a narrow slot does.
+    static bool isOneTurn(const std::vector<Piece>& pieces) {
+        bool toLeft = false;
+        bool toRight = false;
+        const auto add = [&](double way) {
+            toLeft = toLeft || way > 0.0;
+            toRight = toRight || way < 0.0;
+        };
+        for (std::size_t i = 0; i < pieces.size(); ++i) {
+            const Segment& piece = pieces[i].segment;
+            if (piece.kind() == Segment::Kind::Arc)
+                add(piece.bulge());
+            if (i == 0)
+                continue;
+            const double way = cross(pieces[i - 1].segment.endDirection(), piece.startDirection());
+            if (isSomething(std::abs(way), tol::kSmooth))
+                add(way);
+        }
+        return toLeft != toRight;
     }
 
     // Without what turns back within m_tight at an end, or turns back the wrong way in between:

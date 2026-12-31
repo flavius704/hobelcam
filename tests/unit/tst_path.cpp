@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: EUPL-1.2
+#include "geom/compare.h"
 #include "geom/intersect.h"
 #include "geom/path.h"
 #include "geom/tolerance.h"
@@ -73,6 +74,79 @@ private slots:
         QVERIFY(near(second.t, 0.5));
         // (11, -1) is equally near the end of segment 0 and the start of segment 1.
         QCOMPARE(nearestPlace(path, {11, -1}), (ContourPlace{0, 1.0}));
+    }
+
+    // On both sides of the start of a closed contour as at any other node: from 70 beside it the
+    // start is within tol::kSamePoint of the nearest, 0.01 away from it along the line.
+    void nearestPlaceFindsTheLineBeforeTheStart() {
+        const auto shape = *ContourBuilder({0, 0})
+                                .lineTo({100, 0})
+                                .lineTo({100, 90})
+                                .lineTo({-100, 90})
+                                .lineTo({-100, 0})
+                                .close();
+        const auto distanceFrom = [](const Contour& contour, Vec2 wanted, Vec2 p) {
+            const ContourPlace place = nearestPlace(contour, p);
+            return distance(contour.segments()[place.segment].pointAt(place.t), wanted);
+        };
+        for (const double beside : {-0.01, -0.001, 0.001, 0.01})
+            QVERIFY2(isNothing(distanceFrom(shape, {beside, 0}, {beside, -70})),
+                     QByteArray::number(beside));
+    }
+
+    // The far end of the last segment is as near as the start, but it is not the same place.
+    void nearestPlaceStaysAtTheStart() {
+        for (int i = 0; i < 400; ++i) {
+            const Vec2 by{0.1 * i, 0.3 * i};
+            const auto shape = *ContourBuilder(Vec2{0, 0} + by)
+                                    .lineTo(Vec2{0, 200} + by)
+                                    .lineTo(Vec2{100, 200} + by)
+                                    .lineTo(Vec2{100, 0} + by)
+                                    .arcTo(Vec2{0, 0} + by, 1.0)
+                                    .close();
+            QCOMPARE(nearestPlace(shape, Vec2{50, -40} + by), (ContourPlace{0, 0.0}));
+        }
+    }
+
+    // From its centre every place on an arc is equally near, up to the last digits of the
+    // distance. They must not choose: not before the start, behind a node or on the first arc.
+    void nearestPlaceFromTheCentreOfAnArc() {
+        for (int i = 0; i < 400; ++i) {
+            const Vec2 by{0.1 * i + 0.3, 0.7 * i + 0.1};
+            const Vec2 below = Vec2{0, -12} + by;
+            const Vec2 above = Vec2{0, 12} + by;
+            const Vec2 farBelow = Vec2{40, -12} + by;
+            const Vec2 farAbove = Vec2{40, 12} + by;
+            const auto arcLast = *ContourBuilder(below)
+                                      .lineTo(farBelow)
+                                      .lineTo(farAbove)
+                                      .lineTo(above)
+                                      .arcTo(below, 1.0)
+                                      .close();
+            QCOMPARE(nearestPlace(arcLast, by), (ContourPlace{0, 0.0}));
+            const auto arcSecond =
+                *ContourBuilder(farAbove).lineTo(above).arcTo(below, 1.0).lineTo(farBelow).close();
+            const ContourPlace place = nearestPlace(arcSecond, by);
+            QVERIFY2(isSame(arcSecond.segments()[place.segment].pointAt(place.t), above),
+                     QByteArray::number(i));
+            const double quarter = std::sqrt(2.0) - 1.0;
+            const auto circle = *ContourBuilder(below)
+                                     .arcTo(Vec2{12, 0} + by, quarter)
+                                     .arcTo(above, quarter)
+                                     .arcTo(Vec2{-12, 0} + by, quarter)
+                                     .arcTo(below, quarter)
+                                     .close();
+            QCOMPARE(nearestPlace(circle, by), (ContourPlace{0, 0.0}));
+        }
+    }
+
+    // Wherever it lies on the sheet: the last digits of the two distances differ there.
+    void nearestPlaceTakesTheFirstOfEqualsAnywhere() {
+        for (int i = 0; i < 400; ++i) {
+            const Vec2 at{0.1 * i + 0.3, 0.7 * i + 0.1};
+            const Contour path = polyline({at, at + Vec2{10, 0}, at + Vec2{10, 10}});
+            QVERIFY2(nearestPlace(path, at + Vec2{7, 3}).segment == 0, QByteArray::number(i));
+        }
     }
 
     void splitOpen() {

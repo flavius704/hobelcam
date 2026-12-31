@@ -134,6 +134,29 @@ private:
     }
 
 private slots:
+    // One stretch of the work follows another, and what is shown never goes back.
+    void aStretchEndsWhereTheNextBegins() {
+        std::vector<double> parts;
+        const GoesOn told = [&](double part) {
+            parts.push_back(part);
+            return true;
+        };
+        detail::Asking asking(told);
+        for (int i = 0; i < 40; ++i) {
+            for (int k = i; k <= 40; ++k) {
+                const double from = i / 40.0;
+                const double to = k / 40.0;
+                parts.clear();
+                QVERIFY(detail::stretch(told, from, to)(1.0));
+                asking.begin(from, to);
+                QVERIFY(asking.mayGoOn(1.0, 1'000'000'000));
+                QCOMPARE(parts.size(), std::size_t(2));
+                for (const double part : parts)
+                    QVERIFY2(part >= to && part <= to, // QCOMPARE lets the last digits differ
+                             qPrintable(QStringLiteral("%1 to %2").arg(from).arg(to)));
+            }
+        }
+    }
     void asksAndStops_data() {
         QTest::addColumn<Work>("work");
         const Region arcs{{ring({0, 0}, 300, 1200, 0.3)}, FillRule::EvenOdd};

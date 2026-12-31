@@ -18,6 +18,11 @@ inline constexpr double kEvenStep = 0x1p-20;
 // than kSamePoint, as ways that part smoothly are so for a while too.
 inline constexpr double kSameWay = 1e-9;
 
+// Two places are taken as neighbours, with nothing left between them to halve, if they are no
+// farther apart than this share of their distance from the origin: a few last digits. Up to
+// 1e9 mm, the farthest a project goes, that is less than kSamePoint.
+inline constexpr double kNextPlaces = 0x1p-50;
+
 // Largest distance between a curve and what replaces it, for example an
 // ellipse stored as cubics.
 inline constexpr double kCurve = 1e-3;

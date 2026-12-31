@@ -151,7 +151,7 @@ int cubicsForArc(double sweep, double radius, double scale) {
     // Enough for a radius of 1000 km. The limit and the way the comparison is
     // written keep absurd input from looping forever.
     constexpr int kMost = 4096;
-    int count = std::max(1, static_cast<int>(std::ceil(angle / kHalfPi)));
+    int count = partsOfAngle(angle, kHalfPi);
     for (; count < kMost; ++count) {
         // Largest radial error of the usual cubic for an arc.
         const double quarter = 0.25 * angle / count;
@@ -173,7 +173,9 @@ Segment Segment::line(Vec2 start, Vec2 end) {
 
 Segment Segment::arc(Vec2 start, Vec2 end, double bulge) {
     const double height = std::abs(bulge) * 0.5 * distance(start, end);
-    if (isNothing(height, tol::kFlatArc)) // false for NaN, which Contour then refuses
+    // Without a tolerance: the .hbl format says at which rise an arc begins, and what is stored as
+    // one must be read as one. False for NaN, which Contour then refuses.
+    if (isExactlyLess(height, tol::kFlatArc))
         return line(start, end);
     Segment result(Kind::Arc, start, end);
     result.m_bulge = bulge;

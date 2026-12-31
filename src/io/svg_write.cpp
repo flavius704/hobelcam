@@ -221,7 +221,7 @@ void Writer::addArc(const Segment& arc) {
         part(radius, end);
         return;
     }
-    const int parts = static_cast<int>(std::ceil(std::abs(arc.sweep()) / kLargestPart));
+    const int parts = geom::partsOfAngle(std::abs(arc.sweep()), kLargestPart);
     for (int i = 1; i <= parts; ++i)
         part(arc.radius(), i == parts ? end : onPage(arc.pointAt(double(i) / parts)));
 }

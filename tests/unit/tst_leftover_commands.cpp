@@ -171,7 +171,7 @@ private slots:
             d.rectangle(0, 0, 500, 500);
             ACCEPTED(d.cut(10));
             const QString line = d.said("id");
-            for (const double turn : {angle, 360.0 - angle})
+            for (const double turn : {angle, angle > 0.0 ? 360.0 - angle : -angle})
                 ACCEPTED(d.run("transform.rotate", {{str("objects"), line},
                                                     {str("angle"), turn},
                                                     {str("about"), at(1234.5, 321.7)}}));

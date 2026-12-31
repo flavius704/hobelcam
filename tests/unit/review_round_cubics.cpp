@@ -67,7 +67,9 @@ void roundOnes(Numbers& numbers) {
         // rounding.
         const double off = round % 3 ? radius * std::pow(10.0, numbers.between(-16, -5)) : 0.0;
         const Vec2 p = centre + Vec2{numbers.between(-off, off), numbers.between(-off, off)};
-        check(distance(p, s.pointAt(nearestParameter(s, p))) <= sampled(s, p) + 1e-9,
+        // Places as near as each other but for kSamePoint count as equally near, and the first is
+        // taken: around the centre it would be up to the last digit otherwise.
+        check(distance(p, s.pointAt(nearestParameter(s, p))) <= sampled(s, p) + tol::kSamePoint,
               "round cubic: not the nearest point", round);
     }
 }

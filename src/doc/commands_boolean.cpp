@@ -20,22 +20,28 @@ void collectPaths(const ObjectPtr& object, std::vector<ObjectPtr>& paths) {
     }
 }
 
+bool storable(geom::Vec2 p) {
+    return geom::isExactlyAtMost(std::abs(p.x), kLargestCoordinate) &&
+           geom::isExactlyAtMost(std::abs(p.y), kLargestCoordinate);
+}
+
+bool storable(const geom::Segment& segment) {
+    if (!storable(segment.start()) || !storable(segment.end()))
+        return false;
+    // Control points are stored as they are, so they have to be in range too.
+    return segment.kind() != geom::Segment::Kind::Cubic ||
+           (storable(segment.control1()) && storable(segment.control2()));
+}
+
 Result<bool> storableContours(const std::vector<geom::Contour>& contours, const Id& id) {
-    geom::Bounds all;
-    for (const geom::Contour& contour : contours) {
-        all.include(contour.bounds());
-        // They are stored as well and can be far outside the curve.
-        for (const geom::Segment& s : contour.segments())
-            if (s.kind() == geom::Segment::Kind::Cubic) {
-                all.include(s.control1());
-                all.include(s.control2());
-            }
-    }
-    const auto far = [](geom::Vec2 p) {
-        return geom::isExactlyLess(kLargestCoordinate, std::abs(p.x)) ||
-               geom::isExactlyLess(kLargestCoordinate, std::abs(p.y));
+    // Points first: from one that is no number the box can come out as anything.
+    const auto isStorable = [](const geom::Contour& contour) {
+        const geom::Bounds bounds = contour.bounds();
+        return std::ranges::all_of(contour.segments(),
+                                   [](const geom::Segment& s) { return storable(s); }) &&
+               (bounds.empty() || (storable(bounds.min) && storable(bounds.max)));
     };
-    if (!all.empty() && (far(all.min) || far(all.max)))
+    if (!std::ranges::all_of(contours, isStorable))
         return refusal("out_of_range",
                        QStringLiteral("Object %1 would reach beyond %2 mm from the origin, the "
                                       "largest coordinate a project can store.")

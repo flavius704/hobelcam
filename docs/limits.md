@@ -54,14 +54,16 @@ Some questions are about shapes and not about a limit. They allow more:
 The range of an argument in [commands.md](commands.md), such as "at least 0 and at most 100", is
 compared exactly as typed, because nothing was worked out.
 
-What is narrower than 0.000001 mm encloses nothing. When shapes are merged, or offset, the end of a
-very thin drop is left out up to where its two sides are that far apart.
+What is narrower than 0.000001 mm encloses nothing. When shapes are merged, the end of a very thin
+drop is left out up to where its two sides are that far apart. An offset can leave out a little
+more: up to where a shape made of curves is about 0.000003 mm wide.
 
 ## In the source
 
 `src/geom/tolerance.h` has every tolerance once, with the reason for its size. `src/geom/compare.h`
 is the only place that decides with them what is equal, "at most" or "less than". The compiler
-refuses `==` between decimal numbers in the program, and the source rules
+refuses `==` between decimal numbers in the program. No header but `tolerance.h` may give a
+tolerance a name, and the source rules
 (`tests/source_rules.cmake`) refuse a tolerance used in a comparison anywhere else, and in the code
 that works on drawings also `<`, `<=`, `>` and `>=` beside a length or an angle. They know lengths
 and angles by their names (`length`, `distance`, `radius`, `width`, `height`, `angle` and the like),

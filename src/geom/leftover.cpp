@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -60,9 +61,17 @@ Bounds common(const Bounds& a, const Bounds& b) {
             {std::min(a.max.x, b.max.x), std::min(a.max.y, b.max.y)}};
 }
 
+// What is smaller need not be halved, and far out cannot be: places are further apart there
+// than kSamePoint.
+double leastSize(const Bounds& box) {
+    const double reach = std::max(
+        {std::abs(box.min.x), std::abs(box.min.y), std::abs(box.max.x), std::abs(box.max.y)});
+    return std::max(tol::kSamePoint, tol::kNextPlaces * reach);
+}
+
 // So thin that it makes no difference where in it a curve runs.
 bool isThin(const Bounds& box) {
-    return isNothing(std::min(box.width(), box.height()));
+    return isNothing(std::min(box.width(), box.height()), leastSize(box));
 }
 
 // The box around what of a line lies in an area. Empty if nothing does.
@@ -116,7 +125,7 @@ bool isCrossedFrom(Vec2 p, const Segment& segment) {
     const Bounds box = segment.bounds();
     if (box.max.y <= p.y || box.min.y > p.y || box.max.x <= p.x)
         return false;
-    if (box.min.x > p.x || isNothing(std::max(box.width(), box.height())))
+    if (box.min.x > p.x || isNothing(std::max(box.width(), box.height()), leastSize(box)))
         return (segment.start().y > p.y) != (segment.end().y > p.y);
     const auto [first, second] = segment.split(0.5);
     return isCrossedFrom(p, first) != isCrossedFrom(p, second);

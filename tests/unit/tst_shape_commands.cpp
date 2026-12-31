@@ -754,7 +754,6 @@ private slots:
         QCOMPARE(d.isLive("v5"), side != u"inside");
     }
 
-    // The nesting is read from every contour chosen, whatever objects they are in.
     // 0.1 + 0.2 is not the same number as 0.3 to the last digit, and has to do the same.
     void numbersAtTheirLimits() {
         Drawing d;
@@ -775,6 +774,7 @@ private slots:
         ACCEPTED(star(0.3, 0.299));
     }
 
+    // The nesting is read from every contour chosen, whatever objects they are in.
     void nestingWithinOneObject() {
         Drawing d;
         d.rectangle(0, 0, 100, 100);

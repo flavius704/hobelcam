@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <functional>
 
@@ -12,11 +13,17 @@ using GoesOn = std::function<bool(double)>;
 
 namespace detail {
 
+// How far the whole is when `part` of one stretch of it is done. The end of a stretch is exactly
+// where the next one begins: from + (to - from) can be a digit more, and the part would go back.
+inline double partOfAll(double from, double to, double part) {
+    return std::lerp(from, to, part);
+}
+
 // For work that is one stretch of a longer one. The original has to live as long as this.
 inline GoesOn stretch(const GoesOn& goesOn, double from, double to) {
     if (!goesOn)
         return {};
-    return [&goesOn, from, to](double part) { return goesOn(from + (to - from) * part); };
+    return [&goesOn, from, to](double part) { return goesOn(partOfAll(from, to, part)); };
 }
 
 // Asks after about as much work each time, as asking costs time too.
@@ -36,7 +43,7 @@ public:
         m_work += work;
         if (m_work >= kAtOnce && m_goesOn && !m_isStopped) {
             m_work = 0;
-            m_isStopped = !m_goesOn(m_from + (m_to - m_from) * part);
+            m_isStopped = !m_goesOn(partOfAll(m_from, m_to, part));
         }
         return !m_isStopped;
     }

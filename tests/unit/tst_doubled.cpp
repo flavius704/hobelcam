@@ -495,6 +495,22 @@ private slots:
         QVERIFY(gone > 100 && shorter > 300);
     }
 
+    // Of two that are equally long the first stays, wherever they lie on the sheet. In a drawing
+    // that is the topmost.
+    void theFirstOfEquallyLongStaysAnywhere() {
+        const auto isCut = [](Vec2 at) {
+            const std::vector<Contour> lines{
+                *ContourBuilder(at).lineTo(at + Vec2{100, 0}).open(),
+                *ContourBuilder(at + Vec2{50, 0}).lineTo(at + Vec2{150, 0}).open()};
+            const DoubledOutcome outcome = removed(lines);
+            return std::pair(outcome.contours[0].has_value(), outcome.contours[1].has_value());
+        };
+        const auto first = isCut({0, 0});
+        QVERIFY(!first.first && first.second);
+        for (int i = 0; i < 400; ++i)
+            QVERIFY2(isCut({0.1 * i + 0.3, 0.7 * i + 0.1}) == first, QByteArray::number(i));
+    }
+
     void doesNotTakeLong() {
         // Two grids of 10,000 squares on top of each other, with every edge there four times.
         std::vector<Contour> contours;

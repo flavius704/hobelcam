@@ -651,6 +651,28 @@ private slots:
         QVERIFY(std::abs(more->front().bounds().max.y - 11.0) < slack);
     }
 
+    // The round end of a narrow slot is no corner, however short its handles are.
+    void noSpikeAtTheEndOfANarrowSlot() {
+        for (const double width : {0.0079, 0.0081, 0.01, 0.012, 0.0122, 0.02})
+            for (const double distance : {0.5, 3.0}) {
+                const double handle = 0.6625 * width;
+                const Contour slot =
+                    *ContourBuilder({0, 0})
+                         .lineTo({10, 0})
+                         .cubicTo({10 + handle, 0}, {10 + handle, width}, {10, width})
+                         .lineTo({0, width})
+                         .close();
+                const auto outline = offset({{slot}}, distance, OffsetCorners::Sharp);
+                QVERIFY(outline && outline->size() == 1);
+                const double far = outline->front().bounds().max.x;
+                QVERIFY2(std::abs(far - (10.0 + width / 2.0 + distance)) < 5.0 * tol::kCurve,
+                         qPrintable(QStringLiteral("width %1, distance %2: %3")
+                                        .arg(width)
+                                        .arg(distance)
+                                        .arg(far)));
+            }
+    }
+
     // A curve that starts and ends in one place and is almost a line. At that place the edge moved
     // to the side opens by a few times tol::kSamePoint, which closed to a cut down to the line.
     void noCutIntoAnAlmostFlatCurve() {
@@ -947,6 +969,33 @@ private slots:
             QCOMPARE(hooked->size(), std::size_t{1});
             // The curve between them moves too, by less than the handle along its length.
             QVERIFY2(std::abs(area(*hooked) - area(*plain)) < length(handle) * 110.0,
+                     qPrintable(QString::number(area(*hooked) - area(*plain))));
+        }
+    }
+
+    // The same where the handle goes on along the line before it, which nobody sees and which is no
+    // smooth join in the drawing: the corner stays a corner.
+    void aHandleAlongTheLineRoundsNoCorner_data() {
+        QTest::addColumn<double>("handle");
+        for (const double handle : {1e-9, 1e-6, 1e-4, 0.001, 0.004})
+            QTest::newRow(qPrintable(QString::number(handle))) << handle;
+    }
+    void aHandleAlongTheLineRoundsNoCorner() {
+        QFETCH(double, handle);
+        const auto plate = [](double by) {
+            return *ContourBuilder({0, 0})
+                        .lineTo({100, 0})
+                        .lineTo({100, 60})
+                        .cubicTo({100, 60 + by}, {70, 60}, {0, 60})
+                        .close();
+        };
+        for (const OffsetCorners corners : {OffsetCorners::Sharp, OffsetCorners::Bevel}) {
+            const auto hooked = offset({{plate(handle)}}, 3.0, corners);
+            const auto plain = offset({{plate(0.0)}}, 3.0, corners);
+            QVERIFY(hooked && plain);
+            // The curve moves a little with its handle, and a bevel with the direction there. A
+            // round corner is 1.9 smaller or 2.6 larger.
+            QVERIFY2(std::abs(area(*hooked) - area(*plain)) < 1e-3 + handle * 250.0,
                      qPrintable(QString::number(area(*hooked) - area(*plain))));
         }
     }
