@@ -101,7 +101,7 @@ class ReviewWindowOlder : public QObject {
                    .isEmpty() &&
                until([&] { return objectsIn(c) == before + 1; });
     }
-    static Hosts hosts(ClientTimes times = {}) {
+    static Hosts hosts(ClientTimes times = {.find = hobel::test::patientTimes()}) {
         return {proto::Registry::open().value(), str(HOBEL_PROGRAM), times};
     }
     static qint64 pidOf(const QString& shared) {

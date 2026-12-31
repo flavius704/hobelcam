@@ -62,7 +62,7 @@ class ReviewMovedRecovery : public QObject {
 
     std::unique_ptr<Peer> opened(const char* name) const {
         HostFinder finder(Registry::open().value(), pathOf(name), Role::Gui, Mode::Open,
-                          str(HOBEL_PROGRAM));
+                          str(HOBEL_PROGRAM), test::patientTimes());
         std::unique_ptr<Peer> peer;
         connect(&finder, &HostFinder::found, &finder,
                 [&] { peer = std::make_unique<Peer>(finder.take()); });

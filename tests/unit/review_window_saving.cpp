@@ -74,7 +74,8 @@ class WindowSavingReview : public QObject {
 
     QString file(const char* name) const { return m_dir->path() + u'/' + str(name); }
     static Hosts hosts(const char* program = HOBEL_PROGRAM) {
-        return {proto::Registry::open().value(), str(program), {}};
+        return {
+            proto::Registry::open().value(), str(program), {.find = hobel::test::patientTimes()}};
     }
     static ProjectClient& clientOf(const ProjectTab* tab) {
         return const_cast<ProjectClient&>(tab->client());
@@ -173,7 +174,8 @@ class WindowSavingReview : public QObject {
         if (!known)
             return -1;
         ProjectClient client(proto::Registry::open().value(), known.value(), mode,
-                             str(HOBEL_PROGRAM), {});
+                             str(HOBEL_PROGRAM),
+                             shell::ClientTimes{.find = hobel::test::patientTimes()});
         client.start();
         (void)until([&] { return client.view() || client.state() == State::Ended; });
         if (!client.view()) {

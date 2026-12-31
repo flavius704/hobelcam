@@ -69,7 +69,7 @@ class HostFilesTest : public QObject {
     QString file(const char* name) const { return m_dir->path() + u'/' + str(name); }
 
     static std::unique_ptr<Peer> connectTo(const ProjectPath& path, Role role, Mode mode,
-                                           bool mayStart, FindTimes times = {}) {
+                                           bool mayStart, FindTimes times = test::patientTimes()) {
         HostFinder finder(Registry::open().value(), path, role, mode,
                           mayStart ? str(HOBEL_SLOW_HOST) : QString(), times);
         std::unique_ptr<Peer> peer;
@@ -78,7 +78,7 @@ class HostFilesTest : public QObject {
                 [&] { peer = std::make_unique<Peer>(finder.take()); });
         connect(&finder, &HostFinder::failed, &finder, [&] { hasFailed = true; });
         finder.start();
-        (void)QTest::qWaitFor([&] { return peer || hasFailed; }, 20000);
+        (void)QTest::qWaitFor([&] { return peer || hasFailed; }, test::kPatience);
         return peer;
     }
     static std::unique_ptr<Peer> start(const ProjectPath& path, Role role, Mode mode) {

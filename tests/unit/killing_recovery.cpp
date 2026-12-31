@@ -396,7 +396,7 @@ class KillingRecoveryTest : public QObject {
 
     static std::unique_ptr<Peer> connectTo(const ProjectPath& path, Role role, Mode mode,
                                            const QString& program) {
-        FindTimes times;
+        FindTimes times = test::patientTimes();
         times.retry = std::chrono::milliseconds(5);
         HostFinder finder(proto::Registry::open().value(), path, role, mode, program, times);
         std::unique_ptr<Peer> peer;
@@ -406,7 +406,7 @@ class KillingRecoveryTest : public QObject {
         connect(&finder, &HostFinder::failed, &finder,
                 [&](const doc::Error& error) { problem = error.code + u' ' + error.message; });
         finder.start();
-        (void)QTest::qWaitFor([&] { return peer || !problem.isEmpty(); }, 30000);
+        (void)QTest::qWaitFor([&] { return peer || !problem.isEmpty(); }, test::kPatience);
         need(peer != nullptr, str("no host: %1").arg(problem));
         return peer;
     }

@@ -95,14 +95,15 @@ class OldJournals : public QObject {
     };
     static Started start(const ProjectPath& path, Mode mode,
                          const QString& program = str(HOBEL_SLOW_HOST)) {
-        HostFinder finder(Registry::open().value(), path, Role::Gui, mode, program);
+        HostFinder finder(Registry::open().value(), path, Role::Gui, mode, program,
+                          test::patientTimes());
         Started started;
         bool hasFailed = false;
         connect(&finder, &HostFinder::found, &finder,
                 [&] { started.peer = std::make_unique<Peer>(finder.take()); });
         connect(&finder, &HostFinder::failed, &finder, [&] { hasFailed = true; });
         finder.start();
-        (void)QTest::qWaitFor([&] { return started.peer || hasFailed; }, 20000);
+        (void)QTest::qWaitFor([&] { return started.peer || hasFailed; }, test::kPatience);
         if (started.peer)
             started.loaded = started.peer->command(mode == Mode::New    ? "project.new"
                                                    : mode == Mode::Open ? "project.open"

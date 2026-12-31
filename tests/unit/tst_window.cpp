@@ -150,18 +150,20 @@ class WindowTest : public QObject {
     std::unique_ptr<QTemporaryDir> m_dir;
 
     QString file(const char* name) const { return m_dir->path() + u'/' + str(name); }
-    static Hosts hosts(ClientTimes times = {}) {
+    static Hosts hosts(ClientTimes times = {.find = hobel::test::patientTimes()}) {
         return {proto::Registry::open().value(), str(HOBEL_PROGRAM), times};
     }
     static std::unique_ptr<ProjectClient> client(const ProjectPath& path, Mode mode,
-                                                 ClientTimes times = {}) {
+                                                 ClientTimes times = {
+                                                     .find = hobel::test::patientTimes()}) {
         const Hosts h = hosts(times);
         auto made = std::make_unique<ProjectClient>(h.registry, path, mode, h.program, h.times);
         made->start();
         return made;
     }
     static std::unique_ptr<ProjectClient> ready(const ProjectPath& path, Mode mode,
-                                                ClientTimes times = {}) {
+                                                ClientTimes times = {
+                                                    .find = hobel::test::patientTimes()}) {
         auto made = client(path, mode, times);
         if (!until([&] { return made->view() || made->state() == State::Ended; }) || !made->view())
             qFatal("No project: %ls", qUtf16Printable(made->error().message));
@@ -203,7 +205,16 @@ class WindowTest : public QObject {
     }
 
     static bool shows(const MainWindow& window, int index) {
-        return until([&] { return window.project(index)->client().view() != nullptr; });
+        // The tab takes another client when it starts again.
+        const auto client = [&]() -> const ProjectClient& {
+            return window.project(index)->client();
+        };
+        const bool isThere = until([&] { return client().view() != nullptr; });
+        if (!isThere)
+            qWarning("Nothing to show: state %d, end %d, %ls %ls", int(client().state()),
+                     int(client().end()), qUtf16Printable(client().error().code),
+                     qUtf16Printable(client().error().message));
+        return isThere;
     }
     // As the window writes numbers, with the comma of the person's language.
     static QString typed(const char* text) {
@@ -411,6 +422,8 @@ class WindowTest : public QObject {
     };
 
     static void line(Workshop& shop, geom::Vec2 from, geom::Vec2 to) {
+        // What was done before may not be shown yet, and would be counted.
+        QVERIFY(shop.settles());
         const std::size_t before = objectsIn(shop.project());
         QCOMPARE(run(shop.project(), "draw.line",
                      obj({{"on", layerIds(shop)[0]},
@@ -456,6 +469,7 @@ class WindowTest : public QObject {
     };
 
     static void rectangleAt(Workshop& shop, geom::Vec2 corner, double width, double height) {
+        QVERIFY(shop.settles());
         const std::size_t before = objectsIn(shop.project());
         QCOMPARE(run(shop.project(), "draw.rectangle",
                      obj({{"on", layerIds(shop)[0]},
@@ -2528,8 +2542,11 @@ private slots:
         QVERIFY(import.isDone());
 
         const std::size_t made = name.endsWith(u"dxf") ? 2 : 1; // which nobody joined
-        QVERIFY(until([&] { return shop.selected().size() == qsizetype(made); }));
-        QVERIFY(!shop.selected().contains(str("v1")));
+        // One was selected before as well.
+        QVERIFY(until([&] {
+            const QStringList selected = shop.selected();
+            return selected.size() == qsizetype(made) && !selected.contains(str("v1"));
+        }));
         QCOMPARE(objectsIn(shop.project()), 1 + made);
         QCOMPARE(shop.messages,
                  QStringList{str(made == 1 ? "1 object(s) imported." : "2 object(s) imported.")});
@@ -18394,6 +18411,7 @@ private slots:
         QJsonArray list;
         for (const geom::Vec2 point : points)
             list.append(QJsonArray{point.x, point.y});
+        QVERIFY(shop.settles());
         const std::size_t before = objectsIn(shop.project());
         QCOMPARE(run(shop.project(), "draw.polyline",
                      obj({{"on", layerIds(shop)[0]}, {"points", list}, {"closed", isClosed}})),

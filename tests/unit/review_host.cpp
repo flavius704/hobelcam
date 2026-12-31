@@ -5,6 +5,7 @@
 #include "proto/message.h"
 #include "proto/registry.h"
 #include "proto/view.h"
+#include "support/peer.h"
 #include "support/test_main.h"
 
 #include <QDir>
@@ -249,7 +250,8 @@ class HostReview : public QObject {
     }
 
     // `code` of a refusal goes there.
-    std::unique_ptr<Peer> connectAs(Role role, QString* code = nullptr, FindTimes times = {},
+    std::unique_ptr<Peer> connectAs(Role role, QString* code = nullptr,
+                                    FindTimes times = test::patientTimes(),
                                     bool mayStart = true) const {
         HostFinder finder(Registry::open().value(), project(), role, Mode::Open,
                           mayStart ? str(HOBEL_SLOW_HOST) : QString(), times);
@@ -263,7 +265,7 @@ class HostReview : public QObject {
                 qWarning("%ls: %ls", qUtf16Printable(e.code), qUtf16Printable(e.message));
         });
         finder.start();
-        (void)QTest::qWaitFor([&] { return peer || !failure.isEmpty(); }, 20000);
+        (void)QTest::qWaitFor([&] { return peer || !failure.isEmpty(); }, test::kPatience);
         if (code)
             *code = failure;
         return peer;
