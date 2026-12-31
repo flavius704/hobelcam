@@ -423,6 +423,7 @@ target_sources(review_corners PRIVATE oracle/oracle.cpp)
 # Full of command names and arguments, so with plain string literals.
 foreach(check IN ITEMS draw groups import_matrix live queries recovery structure text_placement)
   add_executable(review_${check} unit/review_${check}.cpp)
+  target_include_directories(review_${check} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(review_${check} PRIVATE hobel_flags hobel_doc)
   target_compile_options(review_${check} PRIVATE -UQT_NO_CAST_FROM_ASCII)
   list(APPEND review_checks review_${check})
