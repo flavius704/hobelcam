@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 // The reviewer's own tests of the command line with the real program: names of files that are not
 // UTF-8, and output that nobody takes.
+#include "support/odd_names.h"
 #include "support/test_main.h"
 
 #include <QDir>
@@ -67,6 +68,8 @@ private slots:
     // The bytes can also come from the current folder, or from what a link points to. Nothing of
     // this is typed.
     void bytesThatWereNotTyped() {
+        if (!hobel::test::takesAnyBytes(m_dir->path()))
+            QSKIP(hobel::test::kOnlyText);
         QCOMPARE(shell("mkdir \"$(printf 'd\\377')\" \"$(printf 'd\\357\\277\\275')\" && "
                        "cd \"$(printf 'd\\357\\277\\275')\" && \"$0\" project new in.hbl && "
                        "cp in.hbl before && cp in.hbl \"$(printf '../d\\377/in.hbl')\""),
@@ -90,6 +93,8 @@ private slots:
     }
 
     void bytesThatWereNotTypedOfOtherFiles() {
+        if (!hobel::test::takesAnyBytes(m_dir->path()))
+            QSKIP(hobel::test::kOnlyText);
         const auto refusedWith = [&](const QByteArray& script) {
             const int code = shell(script + " --json");
             const auto error = QJsonDocument::fromJson(m_error).object().value(u"error").toObject();
@@ -150,14 +155,18 @@ private slots:
         QCOMPARE(shell("\"$0\" project new a.hbl <&- >&- 2>&-"), 0);
         QCOMPARE(shell("\"$0\" project new b.hbl --json <&- >&- 2>&-"), 4);
         QCOMPARE(shell("\"$0\" layer add a.hbl --sheet s1 --name Holes <&- >&- 2>&-"), 4);
-        QCOMPARE(shell("\"$0\" layer add a.hbl --sheet s1 --name More > /dev/full"), 4);
-        QVERIFY2(m_error.contains("could not be printed"), m_error);
+        if (QFile::exists(QStringLiteral("/dev/full"))) { // not on macOS
+            QCOMPARE(shell("\"$0\" layer add a.hbl --sheet s1 --name More > /dev/full"), 4);
+            QVERIFY2(m_error.contains("could not be printed"), m_error);
+        }
         QCOMPARE(shell("\"$0\" project info a.hbl | grep -c 'Holes\\|More'"), 0);
     }
 
     // By the reviewer of M1-88: every other way to such a file. U is the name with the sign for
     // what is no text, and B the one with the bytes.
     void otherWaysToThem() {
+        if (!hobel::test::takesAnyBytes(m_dir->path()))
+            QSKIP(hobel::test::kOnlyText);
         const QByteArray names = "U=\"$(printf 'f\\357\\277\\275')\" B=\"$(printf 'f\\377')\" && ";
         const auto code = [&](const QByteArray& script) {
             const int exit = shell(names + script + " --json");
@@ -210,6 +219,8 @@ private slots:
 
     // The project is in the file with the sign, and the link leads to the one with the bytes.
     void savedAsThroughALink() {
+        if (!hobel::test::takesAnyBytes(m_dir->path()))
+            QSKIP(hobel::test::kOnlyText);
         const QByteArray names =
             "U=\"$(printf 'f\\357\\277\\275.hbl')\" B=\"$(printf 'f\\377.hbl')\" && ";
         QCOMPARE(shell(names + "\"$0\" project new \"$U\" && \"$0\" project new b.hbl && "
@@ -222,6 +233,8 @@ private slots:
 
     // A file to import is read from where the system finds it. The other one is no drawing.
     void importsTheRightOne() {
+        if (!hobel::test::takesAnyBytes(m_dir->path()))
+            QSKIP(hobel::test::kOnlyText);
         const QByteArray names =
             "U=\"$(printf 'f\\357\\277\\275.svg')\" B=\"$(printf 'f\\377.svg')\" && ";
         QCOMPARE(shell(names + "\"$0\" project new a.hbl --size 90x90 && echo none > \"$U\" && "

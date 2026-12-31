@@ -108,7 +108,9 @@ private slots:
             for (const std::string& folder : folders)
                 for (const std::string& name : names)
                     if (any(2) == 0) {
-                        std::string to = ways[any(ways.size())] + names[any(names.size())];
+                        // One after the other, in the same order with every compiler.
+                        const std::string last = names[any(names.size())];
+                        std::string to = ways[any(ways.size())] + last;
                         if (any(6) == 0)
                             to = "/" + to; // from the top of the tree
                         if (any(25) == 0)
@@ -150,7 +152,9 @@ private slots:
             const bool isWritten = stagedWrites(one / from);
             const bool isExpected = systemWrites(two / from);
             const QString what =
-                QString::fromStdString("round " + std::to_string(round) + ": " + from + "\n") +
+                QString::fromStdString(
+                    "round " + std::to_string(round) + ": " + from +
+                    (isExpected ? ", the system writes\n" : ", the system does not write\n")) +
                 shown(before);
             const Tree after = treeOf(one);
             QVERIFY2(isWritten == isExpected, qPrintable(what));

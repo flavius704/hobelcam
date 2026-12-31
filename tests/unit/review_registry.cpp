@@ -200,6 +200,10 @@ private slots:
         // there ends in anything, on Windows perhaps in a test that hangs.
         const auto before = ProjectPath::of(file(name), For::New);
         QVERIFY2(before, before ? "" : qPrintable(before.error().message));
+#ifdef Q_OS_MACOS
+        if (!QFile(file(name)).open(QIODevice::WriteOnly))
+            QSKIP("The disks of macOS do not take every name");
+#endif
         write(file(name));
         QVERIFY(QFile::exists(file(name)));
         const auto made = ProjectPath::of(file(name), For::Existing);
@@ -896,7 +900,12 @@ private slots:
         for (const int each : {server, waiting})
             QCOMPARE(::fcntl(each, F_SETFD, FD_CLOEXEC), 0);
         QCOMPARE(::bind(server, where, sizeof name), 0);
-        QCOMPARE(::listen(server, 0), 0);
+#ifdef Q_OS_MACOS
+        constexpr int kOnlyOne = 1; // 0 means as many as the system allows there
+#else
+        constexpr int kOnlyOne = 0; // one more than asked for may wait
+#endif
+        QCOMPARE(::listen(server, kOnlyOne), 0);
         QCOMPARE(::connect(waiting, where, sizeof name), 0);
         QVERIFY(!host.publish());
         const auto client = look(registry(), path, {.total = 3s, .connect = 300ms});

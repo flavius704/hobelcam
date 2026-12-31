@@ -1040,7 +1040,12 @@ private slots:
     void longestNames() {
         QCOMPARE(longestName(m_dir->path()), 255);
         QCOMPARE(longestName(m_dir->filePath(str("nowhere"))), 255);
-        QCOMPARE(nameLength(QString(10, QChar(0x17e))), 20);
+#ifdef Q_OS_MACOS
+        const int each = 3; // Qt passes on the letter and the accent, one after the other
+#else
+        const int each = 2;
+#endif
+        QCOMPARE(nameLength(QString(10, QChar(0x17e))), 10 * each);
     }
 
     // Something else has the name by the time of the replacing.

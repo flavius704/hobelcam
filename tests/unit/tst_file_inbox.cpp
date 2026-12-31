@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/file_inbox.h"
+#include "support/odd_names.h"
 #include "support/widget_test_main.h"
 
 #include <QDir>
@@ -53,6 +54,8 @@ private slots:
         QCOMPARE(start.refused, QStringList{shown[1]});
 
         // From a folder with such a name only whole paths can be passed on.
+        if (!hobel::test::takesAnyBytes(m_dir->path()))
+            QSKIP(hobel::test::kOnlyText);
         const QString before = QDir::currentPath();
         const std::filesystem::path odd =
             std::filesystem::path(m_dir->path().toStdString()) / "d\377";
