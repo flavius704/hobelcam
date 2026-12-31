@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: EUPL-1.2
 // Tests by the reviewer of M4-05. The crossings are worked out here with line and
 // circle formulas of their own, not with meetings().
+#include "geom/intersect.h"
 #include "geom/path.h"
 #include "geom/tolerance.h"
 #include "support/test_main.h"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <random>
 #include <tuple>
@@ -358,6 +360,105 @@ private slots:
         QCOMPARE(out.result, R::Done);
     }
 
+    // Beside the loop of a cubic, the crossing bounds the piece on either side.
+    void trimTheTailsOfOneCubic() {
+        const Contour loop = *ContourBuilder({0, 0}).cubicTo({30, 20}, {-20, 20}, {10, 0}).open();
+        const Segment& s = loop.segments().front();
+        const auto crossing = selfMeeting(s);
+        QVERIFY(crossing);
+        const PathOutcome first = trim(loop, {}, s.pointAt(crossing->ta / 2.0));
+        const PathOutcome last = trim(loop, {}, s.pointAt((1.0 + crossing->tb) / 2.0));
+        QCOMPARE(first.result, R::Done);
+        QCOMPARE(last.result, R::Done);
+        QCOMPARE(first.contours.size(), 1U);
+        QCOMPARE(last.contours.size(), 1U);
+        QVERIFY(std::abs(first.contours[0].length() - s.split(crossing->ta).second.length()) <
+                1e-5);
+        QVERIFY(std::abs(last.contours[0].length() - s.split(crossing->tb).first.length()) < 1e-5);
+    }
+
+    // A closed contour that is one cubic does not meet itself where it closes, wherever
+    // it lies. The same drop drawn as two cubics is trimmed alike.
+    void trimClosedDrops() {
+        Random random(131);
+        const auto left = [](const PathOutcome& out) {
+            double sum = 0.0;
+            for (const Contour& c : out.contours)
+                sum += c.length();
+            return sum;
+        };
+        int misread = 0;
+        int different = 0;
+        int trimmed = 0;
+        for (int round = 0; round < 500; ++round) {
+            const auto point = [&] { return Vec2{random.in(-50, 50), random.in(-50, 50)}; };
+            const Vec2 start = point();
+            const Segment drop = Segment::cubic(start, point(), point(), start);
+            const auto [first, second] = drop.split(0.5);
+            const Contour one = *Contour::fromSegments({drop}, true);
+            const Contour two = *Contour::fromSegments({first, second}, true);
+            misread += trim(one, {}, drop.pointAt(0.5)).result != R::NoIntersection;
+
+            const std::vector<Contour> cutters{polyline({point(), point()}),
+                                               polyline({point(), point()})};
+            const Vec2 near = drop.pointAt(random.in(0, 1));
+            const PathOutcome a = trim(one, cutters, near);
+            const PathOutcome b = trim(two, cutters, near);
+            different += a.result != b.result || std::abs(left(a) - left(b)) > 1e-4;
+            trimmed += b.result == R::Done;
+        }
+        QVERIFY(trimmed > 50);
+        QCOMPARE(misread, 0);
+        QCOMPARE(different, 0);
+    }
+
+    // intersect.h: "Not reported ... if the whole cubic lies on a line".
+    void selfMeetingLeavesFoldedLinesAlone() {
+        Random random(137);
+        int reported = 0;
+        for (int round = 0; round < 500; ++round) {
+            const Vec2 start{random.in(-50, 50), random.in(-50, 50)};
+            const Vec2 way{random.in(-1, 1), random.in(-1, 1)};
+            const auto on = [&] { return start + way * random.in(-50, 50); };
+            const Vec2 control1 = on();
+            const Vec2 control2 = on();
+            reported += selfMeeting(Segment::cubic(start, control1, control2, on())).has_value();
+        }
+        QCOMPARE(reported, 0);
+    }
+
+    // Cubics made to pass one point at two chosen parameters, also at their ends and with
+    // small loops: from a (u^2 - v) + b u + c = 0 with u the sum, v the product.
+    void selfMeetingFindsKnownCrossings() {
+        Random random(139);
+        for (int round = 0; round < 5000; ++round) {
+            const double far = round % 2 ? 1e6 : 0.0;
+            double first = random.in(0, 0.9);
+            double second = random.in(first + 0.001, 1.0);
+            if (round % 5 == 0)
+                first = 0.0;
+            if (round % 5 == 1)
+                second = 1.0;
+            const auto vector = [&] { return Vec2{random.in(-50, 50), random.in(-50, 50)}; };
+            const Vec2 a = vector();
+            const Vec2 b = vector();
+            const double u = first + second;
+            const Vec2 c = (a * (u * u - first * second) + b * u) * -1.0;
+            const Vec2 start = vector() + Vec2{far, -far};
+            const Vec2 control1 = start + c * (1.0 / 3.0);
+            const Vec2 control2 = control1 + (b + c) * (1.0 / 3.0);
+            const Segment s = Segment::cubic(start, control1, control2, start + a + b + c);
+            const double loop = second < 1.0 ? s.split(second).first.length() : s.length();
+            const double before = first > 0.0 ? s.split(first).first.length() : 0.0;
+            if (loop - before < 1e-5)
+                continue;
+            const auto found = selfMeeting(s);
+            QVERIFY(found);
+            QVERIFY(distance(s.pointAt(found->ta), s.pointAt(first)) < 1e-4);
+            QVERIFY(distance(s.pointAt(found->tb), s.pointAt(second)) < 1e-4);
+        }
+    }
+
     void extendAgainstTheOracle() {
         Random random(109);
         int done = 0;
@@ -426,6 +527,90 @@ private slots:
             for (const Contour& original : {a, b})
                 QVERIFY(farthestFrom(original, out.contours[0]) < kGap);
         }
+    }
+
+    // Arcs of any size and any slot, with a line at each end and gaps up to 1 mm: the
+    // result stays within the gap of the inputs, and the inputs within it of the result.
+    void joinStaysWithinTheGapOnLongArcs() {
+        Random random(149);
+        int chains = 0;
+        for (int round = 0; round < 600; ++round) {
+            const double gap = std::pow(10.0, random.in(-4, 0));
+            const double radius = std::pow(10.0, random.in(-1, 3));
+            const double sweep = 2.0 * pi - std::pow(10.0, random.in(-6, 0.7));
+            const Vec2 centre = round % 4 == 0 ? Vec2{1e6, 1e6} : Vec2{};
+            const Vec2 out = rotated(Vec2{radius, 0}, random.in(0, 2.0 * pi));
+            const Contour arc = *ContourBuilder(centre + out)
+                                     .arcTo(centre + rotated(out, sweep), std::tan(sweep / 4.0))
+                                     .open();
+            const auto leg = [&](Vec2 end) {
+                const Vec2 aside = rotated(Vec2{random.in(0, 0.99) * gap, 0}, random.in(0, 7));
+                return polyline(
+                    {end + aside, end + rotated(Vec2{5.0 * radius + 10.0, 0}, random.in(0, 7))});
+            };
+            const std::vector<Contour> inputs{leg(arc.start()), round % 2 ? arc : arc.reversed(),
+                                              leg(arc.end())};
+            const JoinOutcome joined = join(inputs, gap);
+            chains += joined.contours.size() == 1;
+            const auto within = [&](const std::vector<Contour>& these,
+                                    const std::vector<Contour>& those) {
+                for (const Contour& c : these)
+                    for (const Segment& s : c.segments())
+                        for (int k = 0; k <= 16; ++k) {
+                            double nearest = std::numeric_limits<double>::infinity();
+                            for (const Contour& other : those)
+                                nearest = std::min(nearest, distanceTo(other, s.pointAt(k / 16.0)));
+                            if (nearest > gap)
+                                return false;
+                        }
+                return true;
+            };
+            QVERIFY(within(inputs, joined.contours));
+            QVERIFY(within(joined.contours, inputs));
+        }
+        QVERIFY(chains > 200);
+    }
+
+    // A long arc at the place where the chain closes, first or last in it.
+    void joinClosesOverALongArc() {
+        const double bulge = 3.0;
+        const Contour arc = *ContourBuilder({0, 0}).arcTo({10, 0}, bulge).open();
+        const Contour lid = polyline({{10.006, 0}, {-0.006, 0}});
+        for (const Contour& a : {arc, arc.reversed()})
+            for (const Contour& b : {lid, lid.reversed()})
+                for (const auto& inputs : {std::vector{a, b}, std::vector{b, a}}) {
+                    const JoinOutcome joined = join(inputs, 0.01);
+                    QCOMPARE(joined.contours.size(), 1U);
+                    QVERIFY(joined.contours[0].closed());
+                    for (int k = 0; k <= 64; ++k)
+                        QVERIFY(distanceTo(joined.contours[0],
+                                           arc.segments()[0].pointAt(k / 64.0)) < 0.01);
+                    for (const Segment& s : joined.contours[0].segments())
+                        for (int k = 0; k <= 16; ++k)
+                            QVERIFY(std::min(distanceTo(arc, s.pointAt(k / 16.0)),
+                                             distanceTo(lid, s.pointAt(k / 16.0))) < 0.01);
+                }
+    }
+
+    // The same with one contour, whose long arc has not been cut by a join before.
+    void closeOverALongArc() {
+        const Contour open = *ContourBuilder({10.006, 0}).lineTo({0, 0}).arcTo({10, 0}, 3.0).open();
+        for (const Contour& c : {open, open.reversed()}) {
+            const PathOutcome out = close(c, 0.01);
+            QCOMPARE(out.result, R::Done);
+            QVERIFY(out.contours[0].closed());
+            QVERIFY(std::abs(out.contours[0].length() - open.length()) < 0.05);
+            for (const Segment& s : open.segments())
+                for (int k = 0; k <= 64; ++k)
+                    QVERIFY(distanceTo(out.contours[0], s.pointAt(k / 64.0)) < 0.01);
+        }
+    }
+
+    // Below kSamePoint the ends of a line are one point whatever the gap is.
+    void joinWithoutAGapLeavesASpeckOpen() {
+        const JoinOutcome joined = join({polyline({{0, 0}, {0.5 * tol::kSamePoint, 0}})}, 0.0);
+        QCOMPARE(joined.contours.size(), 1U);
+        QVERIFY(!joined.contours[0].closed());
     }
 
     // Just inside and just outside the gap, in every direction.

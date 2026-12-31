@@ -59,17 +59,19 @@ NodeEditors::Spot NodeEditors::spotAt(Vec2 point, double reach) const {
         const bool isHandle = spot.kind == Kind::In || spot.kind == Kind::Out;
         // As in one object: any node goes before the segments, a node before a handle on it, and
         // of nodes on each other a chosen one before the one in front.
-        const double counted = isHandle ? distance + geom::tol::kSamePoint : distance;
+        // The node must stay ahead of the handle by more than what counts as equal.
+        const double counted = isHandle ? distance + 3.0 * geom::tol::kSamePoint : distance;
         const bool isChosen = m_each[i].isChosen(spot);
+        const bool isOther = best.kind == Kind::None || isSegment != (best.kind == Kind::Segment);
         if (best.kind != Kind::None) {
-            const bool isBestSegment = best.kind == Kind::Segment;
-            if (isSegment != isBestSegment
-                    ? isSegment
-                    : counted > least || (counted == least && isBestChosen && !isChosen))
+            const double same = geom::tol::kSamePoint;
+            if (isOther ? isSegment
+                        : counted > least + same ||
+                              (counted >= least - same && isBestChosen && !isChosen))
                 continue;
         }
         best = {spot, i};
-        least = counted;
+        least = isOther ? counted : std::min(least, counted);
         isBestChosen = isChosen;
     }
     return best;

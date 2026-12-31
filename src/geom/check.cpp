@@ -20,6 +20,9 @@ using namespace detail;
 
 // The two parameters at which a cubic is at the same place, if it makes a loop.
 std::optional<std::pair<double, double>> loopOf(const Segment& cubic) {
+    // Rounding would make up a place.
+    if (isOnALine(cubic))
+        return {};
     // With B(t) = a t^3 + b t^2 + c t + d and B(s) = B(t), s and t have the sum u and the
     // product v for which a (u^2 - v) + b u + c = 0.
     const Vec2 p0 = cubic.start();

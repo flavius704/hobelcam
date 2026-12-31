@@ -13,6 +13,7 @@
 #include <QJsonArray>
 #include <QTest>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <numbers>
@@ -171,6 +172,86 @@ private slots:
         QCOMPARE(both.spotAt({10, 10}, 1.0).object, std::size_t{0});
     }
 
+    // The same if the last digit of their places differs, whichever of them is nearer by it.
+    void severalWithNodesNearlyOnEachOther() {
+        const double x = 0.1 + 0.2;
+        for (const double other : {std::nextafter(x, 1.0), std::nextafter(x, 0.0)}) {
+            NodeEditors both;
+            both.take({drawable({*ContourBuilder({x, 0}).lineTo({5, 5}).open()}, "v1"),
+                       drawable({*ContourBuilder({other, 0}).lineTo({5, -5}).open()}, "v2")});
+            for (const Vec2 at : {Vec2{0, 0}, Vec2{1, 0}})
+                QCOMPARE(both.spotAt(at, 3).object, std::size_t{1}); // the one in front
+            both.chooseIn({{0, -1}, {1, 1}}, false);
+            both.choose(both.spotAt({x, 0}, 1), true);
+            QCOMPARE(both.each()[0].chosenNodes(), std::size_t{1});
+            QCOMPARE(both.each()[1].chosenNodes(), std::size_t{0});
+            for (const Vec2 at : {Vec2{0, 0}, Vec2{1, 0}})
+                QCOMPARE(both.spotAt(at, 3).object, std::size_t{0}); // the chosen one
+        }
+    }
+
+    // The chosen one in front, or else the one in front, in one object and in several.
+    void threeNodesNearlyOnEachOther() {
+        std::array<int, 3> order{0, 1, 2};
+        do {
+            std::vector<Contour> lines;
+            std::vector<proto::DrawablePtr> objects;
+            for (std::size_t i = 0; i < 3; ++i) {
+                lines.push_back(*ContourBuilder({10.1 + 4e-7 * order[i], 10})
+                                     .lineTo({30, 10.0 * static_cast<double>(i)})
+                                     .open());
+                objects.push_back(drawable({lines.back()}, std::array{"v1", "v2", "v3"}[i]));
+            }
+            for (std::size_t chosen = 0; chosen < 8; ++chosen) {
+                NodeEditors one;
+                one.take({drawable(lines)});
+                NodeEditors several;
+                several.take(objects);
+                std::size_t wanted = 2;
+                for (std::size_t i = 0; i < 3; ++i) {
+                    if ((chosen >> i & 1) == 0)
+                        continue;
+                    one.choose({{Kind::Node, 2 * i}, 0}, true);
+                    several.choose({{Kind::Node, 0}, i}, true);
+                    wanted = i;
+                }
+                for (const Vec2 at : {Vec2{9.6, 10}, Vec2{10.6, 10}, Vec2{10.1, 10}}) {
+                    QCOMPARE(one.spotAt(at, 1).number, 2 * wanted);
+                    QCOMPARE(several.spotAt(at, 1).object, wanted);
+                }
+            }
+        } while (std::ranges::next_permutation(order).found);
+    }
+
+    // A node, a handle and a segment at one place, whichever is in front or nearer by a little.
+    void severalWithAHandleNearlyOnANode() {
+        for (const double beside : {-9e-7, 0.0, 9e-7}) {
+            const std::array all{drawable({square({7 + beside, 0})}, "v1"),
+                                 drawable({wave()}, "v2"),
+                                 drawable({*ContourBuilder({7, -5}).lineTo({7, 5}).open()}, "v3")};
+            std::array<std::size_t, 3> order{0, 1, 2};
+            do {
+                NodeEditors several;
+                several.take({all[order[0]], all[order[1]], all[order[2]]});
+                const auto place = [&](std::size_t what) {
+                    return static_cast<std::size_t>(std::ranges::find(order, what) - order.begin());
+                };
+                several.choose({{Kind::Node, 1}, place(1)}, false);
+                for (const Vec2 at : {Vec2{6.7, 0}, Vec2{7, 0}, Vec2{7.3, 0}, Vec2{7, 0.3}}) {
+                    const auto spot = several.spotAt(at, 1);
+                    QVERIFY(spot.kind == Kind::Node);
+                    QCOMPARE(spot.object, place(0));
+                }
+            } while (std::ranges::next_permutation(order).found);
+        }
+        // Not if the handle is plainly nearer.
+        NodeEditors apart;
+        apart.take({drawable({square({7.001, 0})}, "v1"), drawable({wave()}, "v2")});
+        apart.choose({{Kind::Node, 1}, 1}, false);
+        QVERIFY(apart.spotAt({6.9, 0}, 1).kind == Kind::In);
+        QVERIFY(apart.spotAt({7.1, 0}, 1).kind == Kind::Node);
+    }
+
     // As in one object, even if the handle belongs to the one in front.
     void severalPutNodesBeforeHandles() {
         NodeEditors both;
@@ -281,7 +362,6 @@ private slots:
         QCOMPARE(bare.spotAt({0, 0}, 1), (Spot{Kind::Node, 0}));
     }
 
-    // Of two nodes at one place the chosen one is taken, or the one in front.
     // The ends of two lines are on each other also if the last digit differs.
     void nodesNearlyOnEachOther() {
         const double x = 0.1 + 0.2;
@@ -300,6 +380,7 @@ private slots:
         }
     }
 
+    // Of two nodes at one place the chosen one is taken, or the one in front.
     void nodesOnEachOther() {
         Editing e({square(), square({10, 0})});
         QCOMPARE(e.spotAt({10, 0}, 1).number, 4u);

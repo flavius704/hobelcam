@@ -9,6 +9,7 @@
 #include <QTest>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -103,6 +104,65 @@ private slots:
         QCOMPARE(found[0].bounds, frame({0, 0}, {42, 52}));
         QCOMPARE(found[1].drawable->id, str("c"));
         QVERIFY(index.objects({}).empty());
+    }
+
+    // Two lines on each other, one in pieces of its own, so that the distances to them differ in
+    // the last digit. The one in front is the one that is seen, as the commands take it too.
+    void theUpperOfTwoOnEachOther() {
+        int lines = 0;
+        int corners = 0;
+        for (int i = 0; i < 40; ++i) {
+            const double slope = 0.13 + 0.017 * i;
+            const auto on = [&](double x) { return geom::Vec2{x, slope * x}; };
+            const auto line = [&](double from, double to) {
+                return *geom::ContourBuilder(on(from)).lineTo(on(to)).open();
+            };
+            // The corner of the upper one is a last digit to the right or the left.
+            const double x = 50.1 + i;
+            const double other = std::nextafter(x, i % 2 == 0 ? 0.0 : 1000.0);
+            SheetIndex index;
+            index.show(
+                view({layer("l1", {drawable("a", {line(0, 30)}), drawable("b", {line(-3, 33.7)}),
+                                   drawable("c", {box({x, 80}, 5, 5)}),
+                                   drawable("d", {box({other, 80}, 5, 5)})})}),
+                str("s1"));
+            const auto outline = index.outlineAt(on(20.3) + geom::Vec2{0.1, 0}, 1);
+            QVERIFY(outline);
+            lines += outline->drawable->id == str("b") ? 0 : 1;
+            for (const double beside : {-0.3, 0.3}) {
+                const auto corner = index.cornerAt({x + beside, 80}, 1, 0.1);
+                QVERIFY(corner);
+                corners += corner->outline.drawable->id == str("d") ? 0 : 1;
+            }
+        }
+        QCOMPARE(lines, 0);
+        QCOMPARE(corners, 0);
+    }
+
+    // Whichever of three is nearer by less than counts, and in whichever order they were drawn.
+    void theUpperOfThreeNearlyOnEachOther() {
+        std::array<int, 3> order{0, 1, 2};
+        do {
+            std::vector<proto::DrawablePtr> all;
+            for (std::size_t i = 0; i < 3; ++i)
+                all.push_back(drawable(std::array{"a", "b", "c"}[i],
+                                       {box({10.1 + 4e-7 * order[i], 10}, 5, 5)}));
+            // One that is plainly farther, in front of them all.
+            all.push_back(drawable("d", {box({10.101, 10}, 5, 5)}));
+            SheetIndex index;
+            index.show(view({layer("l1", all)}), str("s1"));
+            for (const double reach : {0.6, 5.0}) {
+                const auto line = index.outlineAt({9.6, 12}, reach);
+                QVERIFY(line);
+                QCOMPARE(line->drawable->id, str("c"));
+                const auto corner = index.cornerAt({9.6, 10}, reach, 0.1);
+                QVERIFY(corner);
+                QCOMPARE(corner->outline.drawable->id, str("c"));
+            }
+            // From the other side the one that is farther is the nearest.
+            QCOMPARE(index.outlineAt({10.6, 12}, 1)->drawable->id, str("d"));
+            QCOMPARE(index.cornerAt({10.6, 10}, 1, 0.1)->outline.drawable->id, str("d"));
+        } while (std::ranges::next_permutation(order).found);
     }
 
     void nothing() {
