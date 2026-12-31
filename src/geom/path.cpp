@@ -955,7 +955,7 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
     constexpr double kPaired = 0.45;
     constexpr double kLinked = 0.55;
     const auto part = [&](double from, double to, std::size_t i) {
-        return from + (to - from) * double(i) / double(contours.size());
+        return detail::partOfAll(from, to, double(i) / double(contours.size()));
     };
     std::vector<std::size_t> ends;
     for (std::size_t i = 0; i < contours.size(); ++i) {

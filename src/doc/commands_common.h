@@ -33,7 +33,7 @@ struct Stretch {
     double from = 0.0;
     double to = 1.0;
 
-    double at(double part) const { return from + (to - from) * part; }
+    double at(double part) const { return geom::detail::partOfAll(from, to, part); }
     Stretch part(double begin, double end) const { return {at(begin), at(end)}; }
     // One of `count` equal parts.
     Stretch step(std::size_t index, std::size_t count) const {

@@ -2,6 +2,7 @@
 #include "geom/check.h"
 
 #include "geom/compare.h"
+#include "geom/goes_on.h"
 #include "geom/intersect.h"
 #include "geom/overlap.h"
 
@@ -126,7 +127,7 @@ private:
     }
     // `from` and `to` are the parts that are done at the start and end of a step.
     bool asks(std::size_t i, std::size_t count, double from, double to) {
-        return i % kEvery != 0 || goesOn(from + (to - from) * double(i) / double(count));
+        return i % kEvery != 0 || goesOn(partOfAll(from, to, double(i) / double(count)));
     }
 
     // ---- One contour by itself
