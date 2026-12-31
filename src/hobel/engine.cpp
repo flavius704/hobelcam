@@ -140,6 +140,17 @@ QString tidied(const QString& path) {
     return before.isEmpty() ? QString() : QDir::cleanPath(before + path.sliced(up + 3));
 }
 
+// Where the first folder of a path ends at the earliest. On Windows "//server/share/" is the root:
+// the server alone would be a folder of the current drive.
+qsizetype behindRoot(const QString& path) {
+    if (!path.startsWith(u"//"))
+        return 1;
+    for (qsizetype at = 2, parts = 0; (at = path.indexOf(u'/', at)) > 0; ++at)
+        if (++parts == 2)
+            return at + 1;
+    return path.size();
+}
+
 // Whether the text of the project's path comes up while the links of the path are followed, one
 // folder after the other. What the project's own folder leads to by now does not matter then, nor
 // does a link further up in the path.
@@ -147,7 +158,8 @@ bool passes(const proto::ProjectPath& project, const QString& path) {
     const QString name = tidied(path);
     if (name == project.file())
         return true;
-    for (qsizetype end = name.indexOf(u'/', 1); end > 0; end = name.indexOf(u'/', end + 1)) {
+    for (qsizetype end = name.indexOf(u'/', behindRoot(name)); end > 0;
+         end = name.indexOf(u'/', end + 1)) {
         const QString folder = name.first(end);
         if (folder.endsWith(u':'))
             continue; // on Windows that is the current folder of the drive
