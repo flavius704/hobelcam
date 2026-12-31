@@ -2,6 +2,7 @@
 #include "doc/commands_common.h"
 #include "doc/counted.h"
 #include "geom/nodes.h"
+#include "geom/tolerance.h"
 
 #include <algorithm>
 #include <iterator>
@@ -331,13 +332,14 @@ Result<QJsonObject> add(CommandContext& context, const Arguments& arguments) {
         const geom::ContourPlace here = geom::nearestPlace(contours[c], at);
         const double distance =
             geom::distance(contours[c].segments()[here.segment].pointAt(here.t), at);
-        if (distance < least) {
+        // Of equally near ones the first.
+        if (distance < least - geom::tol::kSamePoint) {
             least = distance;
             nearest = c;
             place = here;
         }
     }
-    if (!(least <= radius))
+    if (!(least <= radius + geom::tol::kSamePoint))
         return refusal("not_found",
                        QStringLiteral("Object %1 does not come within %2 mm of %3,%4.")
                            .arg(object.id)

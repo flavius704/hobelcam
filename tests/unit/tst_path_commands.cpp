@@ -907,6 +907,25 @@ private slots:
         QCOMPARE(d.run("path.trim", atPoint("object", "v3", 20, 0.2)), str("locked@object"));
     }
 
+    // Two lines on each other, as many drawings have them. One is in pieces of its own, so that the
+    // distances to them differ in the last digit.
+    void trimPicksTheUpperOfTwoOnEachOther() {
+        int lower = 0;
+        for (int i = 0; i < 40; ++i) {
+            const double slope = 0.13 + 0.017 * i;
+            const auto at = [&](double x) {
+                return str("%1,%2").arg(x, 0, 'g', 17).arg(slope * x, 0, 'g', 17);
+            };
+            Drawing d;
+            d.line(qPrintable(at(0) + u' ' + at(30)));
+            d.line(qPrintable(at(-3) + u' ' + at(33.7)));
+            d.line("10,-50 10,50");
+            ACCEPTED(d.run("path.trim", atPoint("sheet", "s1", 20.3, slope * 20.3)));
+            lower += d.made().contains(str("v1")) ? 1 : 0;
+        }
+        QCOMPARE(lower, 0);
+    }
+
     // The point is in the box of the upper line, but nearer to the lower one.
     void trimPicksTheNearest() {
         Drawing d;

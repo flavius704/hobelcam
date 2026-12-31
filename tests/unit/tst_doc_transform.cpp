@@ -463,6 +463,28 @@ private slots:
         QCOMPARE(code(centred("v1 v6", "group")), str("locked"));
     }
 
+    // A small square in the middle of a large one, wherever they lie: the earlier one goes first.
+    void distributeWithOneCentre() {
+        int others = 0;
+        for (int i = 0; i < 60; ++i) {
+            Project p = test::emptyProject();
+            const double x = 10.1 + 3.7 * i;
+            std::vector<ObjectPtr> objects;
+            for (const auto& [left, side] : {std::pair(0.0, 1.0), std::pair(x, 6.35),
+                                             std::pair(x + 1.7, 2.95), std::pair(900.0, 1.0)})
+                objects.push_back(square(test::nextId(p, IdKind::Object), left, 0, side));
+            auto l1 = std::make_shared<Layer>(*p.sheets[0]->layers[0]);
+            l1->objects = objects;
+            replaceLayer(p, l1);
+            Session session(registry(), p);
+            const Run run{session};
+            QVERIFY(run("transform.distribute",
+                        {{str("objects"), str("v1 v2 v3 v4")}, {str("axis"), str("x")}}));
+            others += boundsOf(session, "v2").min.x < boundsOf(session, "v3").min.x ? 0 : 1;
+        }
+        QCOMPARE(others, 0);
+    }
+
     void distributeCentresAndGaps() {
         Project p = test::emptyProject();
         // Sizes 1, 3, 1, 2 at uneven places, given out of order.

@@ -2,6 +2,7 @@
 #include "doc/commands_common.h"
 #include "doc/selector.h"
 
+#include "geom/order.h"
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
 
@@ -408,6 +409,7 @@ Result<QJsonObject> distribute(CommandContext& context, const Arguments& argumen
     struct Item {
         const ObjectPlace* place;
         Bounds bounds;
+        std::size_t rank = 0;
     };
     std::vector<Item> items;
     for (const ObjectPlace& place : places.value()) {
@@ -415,9 +417,13 @@ Result<QJsonObject> distribute(CommandContext& context, const Arguments& argumen
             items.push_back({&place, bounds});
     }
     // Stable, so objects with the same centre keep their document order.
-    std::stable_sort(items.begin(), items.end(), [axis](const Item& a, const Item& b) {
-        return middle(a.bounds, axis) < middle(b.bounds, axis);
-    });
+    std::vector<double> middles;
+    for (const Item& item : items)
+        middles.push_back(middle(item.bounds, axis));
+    const std::vector<std::size_t> ranks = geom::ranksOf(middles);
+    for (std::size_t i = 0; i < items.size(); ++i)
+        items[i].rank = ranks[i];
+    std::ranges::stable_sort(items, {}, &Item::rank);
     std::map<const ObjectPlace*, double> moves;
     if (items.size() > 2) {
         const std::size_t last = items.size() - 1;

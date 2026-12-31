@@ -238,6 +238,8 @@ private slots:
     void tboneEdgeByPlace();
     void tboneNearRightAngle();
     void exactlyAtTheLimit();
+    void edgesAsLong();
+    void cornersAsFarLeft();
     void tboneTouchAndEntry();
     void randomStars();
 };
@@ -797,6 +799,45 @@ void TestCorner::tboneTouchAndEntry() {
         tbone(entering, options(1.0, {1}), TboneEdge::Horizontal, degrees(12.0));
     QCOMPARE(result.corners, reports({{1, CornerResult::EdgeTooShort}}));
     QVERIFY(result.contour == entering);
+}
+
+// The sides of a square are equally long wherever it lies, although the last digit of their lengths
+// differs. So the place decides, and all squares get the same cuts.
+void TestCorner::edgesAsLong() {
+    constexpr double side = 6.35;
+    constexpr double r = 0.5;
+    int others = 0;
+    for (int i = 0; i < 200; ++i) {
+        const Vec2 at{7.3 + 21.7 * i, 50.1 + 3.7 * i};
+        const Contour square = *rectangleOutline(at, side, side, 0);
+        const std::array expected{at + Vec2{0, r}, at + Vec2{side - r, 0},
+                                  at + Vec2{side - r, side}, at + Vec2{0, side - r}};
+        for (const TboneEdge edge : {TboneEdge::Longer, TboneEdge::Shorter}) {
+            std::vector<Vec2> centres;
+            const CornerOutcome cut = tbone(square, options(r), edge, degrees(1.0));
+            for (const Segment& s : cut.contour.segments())
+                if (s.kind() == Segment::Kind::Arc)
+                    centres.push_back(s.centre());
+            const bool areAsExpected = std::ranges::all_of(expected, [&](Vec2 wanted) {
+                return std::ranges::any_of(centres,
+                                           [&](Vec2 c) { return distance(c, wanted) < 1e-6; });
+            });
+            others += areAsExpected ? 0 : 1;
+        }
+    }
+    QCOMPARE(others, 0);
+}
+
+// Too round for two corners on one side: the lower one of the left side wins, also where the ends
+// of that side are a last digit apart, as sums in another order leave them.
+void TestCorner::cornersAsFarLeft() {
+    for (const double x : {0.3, std::nextafter(0.3, 1.0), std::nextafter(0.3, 0.0)}) {
+        const Contour square =
+            *ContourBuilder({0.3, 0}).lineTo({6.3, 0}).lineTo({6.3, 6}).lineTo({x, 6}).close();
+        const CornerOutcome cut = fillet(square, 5.0, {});
+        QCOMPARE(cut.corners.at(0).result, CornerResult::Treated);
+        QCOMPARE(cut.corners.at(3).result, CornerResult::EdgeTooShort);
+    }
 }
 
 // Star-shaped polygons: every treated corner keeps its point, the area changes by

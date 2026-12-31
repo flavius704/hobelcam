@@ -152,7 +152,7 @@ private:
             if (!asks(i, ends.size(), 0.0, 0.1))
                 return false;
             // One with exactly this gap counts.
-            double nearest = std::nextafter(m_options.gap, std::numeric_limits<double>::infinity());
+            double nearest = m_options.gap + tol::kSamePoint;
             std::optional<std::size_t> other;
             tree.near(
                 ends[i].point, [&] { return nearest; },
@@ -175,6 +175,7 @@ private:
     }
 
     bool tinyOnes() {
+        const double smallest = m_options.smallest - tol::kSamePoint;
         for (std::size_t c = 0; c < m_contours.size(); ++c) {
             if (!asks(c, m_contours.size(), 0.1, 0.15))
                 return false;
@@ -183,10 +184,10 @@ private:
             for (std::size_t s = 0; s < segments.size(); ++s) {
                 // The length of a cubic takes long, and this rules out nearly all.
                 const Bounds& box = m_segments.box(m_firstOwner[c] + s);
-                if (std::max(box.width(), box.height()) >= m_options.smallest)
+                if (std::max(box.width(), box.height()) >= smallest)
                     continue;
                 const double size = segments[s].length();
-                if (size >= m_options.smallest)
+                if (size >= smallest)
                     continue;
                 if (tiny.count++ == 0) {
                     tiny.at = segments[s].start();

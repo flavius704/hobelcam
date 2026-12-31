@@ -583,11 +583,12 @@ Result<Target> targetArgument(const CommandContext& context, const Arguments& ar
     const auto look = [&](const ObjectPlace& place) {
         const std::vector<Contour>& contours = contoursOf(*place.object);
         for (std::size_t i = 0; i < contours.size(); ++i) {
-            if (!isNear(contours[i].bounds(), at, least))
+            const double reach = least + geom::tol::kSamePoint;
+            if (!isNear(contours[i].bounds(), at, reach))
                 continue;
             // Of equally near ones the topmost, which is the one that is seen.
-            if (const double distance = distanceTo(contours[i], at); distance <= least) {
-                least = distance;
+            if (const double distance = distanceTo(contours[i], at); distance <= reach) {
+                least = std::min(least, distance);
                 nearest = Target{place, i};
             }
         }
@@ -751,11 +752,12 @@ Result<QJsonObject> split(CommandContext& context, const Arguments& arguments) {
         double least = std::numeric_limits<double>::infinity();
         std::size_t nearest = 0;
         for (std::size_t i = 0; i < contours.size(); ++i)
-            if (const double distance = howFar(contours[i], at); distance < least) {
+            if (const double distance = howFar(contours[i], at);
+                distance < least - geom::tol::kSamePoint) {
                 least = distance;
                 nearest = i;
             }
-        if (!(least <= radius))
+        if (!(least <= radius + geom::tol::kSamePoint))
             return refusal("not_found",
                            QStringLiteral("Object %1 does not come within %2 mm of %3,%4.")
                                .arg(place.value().object->id)
