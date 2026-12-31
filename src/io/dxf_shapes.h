@@ -92,7 +92,7 @@ struct DxfDrawn {
     enum class Fault { None, Invalid, EdgeOn, Vanished };
     Fault fault = Fault::None;
     std::optional<geom::Contour> contour;
-    qint64 tinyPieces = 0; // left out, shorter than tol::kSamePoint
+    qint64 tinyPieces = 0; // left out, no longer than tol::kSamePoint
     bool tilted = false;   // not parallel to the sheet, so its shape is another
     bool raised = false;   // parallel, but at another height than 0
 };

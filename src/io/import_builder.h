@@ -22,9 +22,9 @@ struct ImportText {
 };
 
 // One contour out of the segments of an object, each of which starts about where the one
-// before it ends. Pieces shorter than tol::kSamePoint are left out, because they could not
-// be moved about: rounding could make their ends one point. The next piece then starts where the
-// last one that stayed ends, so no point moves by more than that, however many go.
+// before it ends. Pieces no longer than tol::kSamePoint are left out, because they could
+// not be moved about: rounding could make their ends one point. The next piece then starts where
+// the last one that stayed ends, so no point moves by more than that, however many go.
 struct CleanContour {
     std::optional<geom::Contour> contour;
     bool vanished = false; // no contour, because nothing is longer than that

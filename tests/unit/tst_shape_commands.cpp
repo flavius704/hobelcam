@@ -774,6 +774,26 @@ private slots:
         ACCEPTED(star(0.3, 0.299));
     }
 
+    // Drawn a thousandth of a millimetre large and enlarged after that. The sizes are still those
+    // from before, and a difference of 0.05 mm on the sheet is one in the tenth digit there.
+    void sizesBeforeTheMatrix() {
+        Drawing d;
+        ACCEPTED(d.run("draw.star", {{str("on"), str("l1")},
+                                     {str("centre"), QJsonArray{0, 0}},
+                                     {str("outer"), 0.001},
+                                     {str("inner"), 0.0005},
+                                     {str("tips"), 5}}));
+        d.rectangle(0, 0, 0.002, 0.002);
+        ACCEPTED(d.on("transform.scale", "all",
+                      {{str("x"), 100000}, {str("about"), QJsonArray{0, 0}}}));
+        ACCEPTED(d.run("shape.star", {{str("object"), str("v1")}, {str("inner"), 0.0009995}}));
+        QCOMPARE(d.run("shape.star", {{str("object"), str("v1")}, {str("inner"), 0.001}}),
+                 str("out_of_range@inner"));
+        ACCEPTED(d.run("shape.rectangle", {{str("object"), str("v2")}, {str("radius"), 0.001}}));
+        QCOMPARE(d.run("shape.rectangle", {{str("object"), str("v2")}, {str("radius"), 0.0010005}}),
+                 str("out_of_range@radius"));
+    }
+
     // The nesting is read from every contour chosen, whatever objects they are in.
     void nestingWithinOneObject() {
         Drawing d;

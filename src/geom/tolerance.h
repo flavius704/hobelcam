@@ -73,7 +73,8 @@ inline constexpr double kLength = 1e-7;
 
 // Ratio, no unit. A transform that stretches a circle by at most this still
 // counts as uniform. Rounding in rotations is about 1e-16. On a 10 m circle this
-// is an error of 1e-8 mm.
+// is an error of 1e-8 mm. Sizes that a matrix can still enlarge are compared as this share of
+// the larger one.
 inline constexpr double kCircleDistortion = 1e-12;
 
 // Ratio, no unit. A transform whose smaller scale is at most this share of the

@@ -68,9 +68,11 @@ std::optional<Contour> outlineOf(const Live& live, const Transform& matrix) {
     return outline ? std::optional(outline->transformed(matrix)) : std::nullopt;
 }
 
+// These sizes are from before the matrix, which can still enlarge them. So they are compared as a
+// share of each other and not with a length.
 Result<bool> fitting(RectangleShape& rectangle) {
     const double most = 0.5 * std::min(rectangle.width, rectangle.height);
-    if (geom::isMore(rectangle.radius, most))
+    if (geom::isMore(rectangle.radius, most, geom::tol::kCircleDistortion * most))
         return refusal(
             "out_of_range",
             QStringLiteral("The radius can be at most half the shorter side, %1 mm.").arg(most), {},
@@ -80,7 +82,7 @@ Result<bool> fitting(RectangleShape& rectangle) {
 }
 
 Result<bool> fitting(const StarShape& star) {
-    if (!geom::isLess(star.inner, star.outer))
+    if (!geom::isLess(star.inner, star.outer, geom::tol::kCircleDistortion * star.outer))
         return refusal("out_of_range", QStringLiteral("The inner radius must be below the outer."),
                        {}, "inner");
     return true;
