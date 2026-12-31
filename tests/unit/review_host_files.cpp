@@ -1456,6 +1456,56 @@ private slots:
         QCOMPARE(bytesOf(file("job.hbl")), before);
     }
 
+    // The other ways to write a root on Windows. %1 is the drive, without a separator.
+    void rootsOfWindows_data() {
+        QTest::addColumn<QString>("before");
+        QTest::addColumn<bool>("isOwn");
+        const auto row = [](const char* name, const char* before, bool isOwn) {
+            QTest::newRow(name) << str(before) << isOwn;
+        };
+        row("shared", "//", false);
+        row("shared, backslashes", R"(\\)", false);
+        row("shared, mixed", R"(\/)", false);
+        row("shared, up", "//no/../", false);
+        row("shared, not shortened", "//?/UNC/", false);
+        row("shared, not shortened, backslashes", R"(\\?\UNC\)", false);
+        row("shared, device", "//./UNC/", false);
+        row("another drive", "//?/Q:/", false);
+        row("drive, not shortened", "//?/%1/", true);
+        row("drive, not shortened, backslashes", R"(\\?\%1\)", true);
+        row("drive, as it is", "%1/", true);
+        row("current drive", "/", true);
+    }
+    void rootsOfWindows() {
+#ifndef Q_OS_WIN
+        QSKIP("There is one root here.");
+#endif
+        QFETCH(const QString, before);
+        QFETCH(const bool, isOwn);
+        const QString folder = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(QDir(m_dir->path()).absolutePath().first(3)));
+        auto gui = edited();
+        QVERIFY(QDir::setCurrent(folder));
+        QVERIFY(gui);
+        const QByteArray old = bytesOf(file("job.hbl"));
+        const QString own = existing(str("job.hbl")).file();
+        const QString root = before.contains(u'%') ? before.arg(own.first(2)) : before;
+        QString path = root + own.sliced(3);
+        if (!root.contains(u'/'))
+            path.replace(u'/', u'\\');
+        const auto reply = gui->command("project.save-as", obj({{"path", path}}));
+        // Never a yes for something else, and what is said is true.
+        const bool isSaved = codeOf(reply).isEmpty();
+        QCOMPARE(bytesOf(file("job.hbl")) != old, isSaved);
+        if (!isOwn)
+            QVERIFY2(!isSaved, "saved on the drive and not where it was asked");
+        else if (!isSaved)
+            QCOMPARE(codeOf(reply), str("already_exists"));
+        // The work is still there.
+        QCOMPARE(codeOf(save(*gui)), QString());
+        QCOMPARE(objectsIn(file("job.hbl")), 2);
+    }
+
     void tooLarge() {
         QFile f(file("job.hbl"));
         QVERIFY(f.open(QIODevice::WriteOnly) && f.resize((qint64(512) << 20) + 1));
