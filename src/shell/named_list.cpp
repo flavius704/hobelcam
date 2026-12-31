@@ -147,6 +147,9 @@ void NamedList::keyPressEvent(QKeyEvent* event) {
         emit removeAsked();
     } else if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
         emit chosen();
+    } else if (event->key() == Qt::Key_F2 && event->modifiers() == Qt::NoModifier) {
+        // As the menu says. Qt has another key for it on macOS.
+        editCurrentName();
     } else if (event->modifiers() & Qt::AltModifier && event->key() == Qt::Key_Up) {
         if (row >= 0)
             emit stepAsked(row, -1);

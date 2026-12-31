@@ -22,15 +22,21 @@ struct Random {
     }
     Vec2 point(double size) { return {between(-size, size), between(-size, size)}; }
     Segment segment(Segment::Kind kind, double size) {
+        // One after the other: as arguments each compiler would take them in its own order.
+        const double bulge = kind == Segment::Kind::Arc ? between(-3, 3) : 0.0;
+        const Vec2 end = point(size);
+        const Vec2 arriving = kind == Segment::Kind::Cubic ? point(size) : end;
+        const Vec2 leaving = kind == Segment::Kind::Cubic ? point(size) : end;
+        const Vec2 start = point(size);
         switch (kind) {
         case Segment::Kind::Line:
-            return Segment::line(point(size), point(size));
+            return Segment::line(start, end);
         case Segment::Kind::Arc:
-            return Segment::arc(point(size), point(size), between(-3, 3));
+            return Segment::arc(start, end, bulge);
         case Segment::Kind::Cubic:
             break;
         }
-        return Segment::cubic(point(size), point(size), point(size), point(size));
+        return Segment::cubic(start, leaving, arriving, end);
     }
 };
 

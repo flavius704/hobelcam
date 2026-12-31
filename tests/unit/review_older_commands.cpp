@@ -347,8 +347,9 @@ private slots:
                     continue;
                 const Segment& s = std::get<Path>(place->object->content).contours[0].segments()[0];
                 const Vec2 at = s.pointAt(0.3);
-                ACCEPTED(d.run("path.split", {{str("object"), id},
-                                              {str("at"), QJsonArray{QJsonArray{at.x, at.y}}}}));
+                ACCEPTED(d.run("path.split",
+                               {{str("object"), id},
+                                {str("at"), QJsonArray{QJsonValue(QJsonArray{at.x, at.y})}}}));
             }
             same("split");
             ACCEPTED(d.run("path.break-apart",

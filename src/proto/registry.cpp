@@ -2,6 +2,7 @@
 #include "proto/registry.h"
 
 #include "doc/system_path.h"
+#include "proto/test_folder.h"
 #include "json/json.h"
 
 #include <QCoreApplication>
@@ -83,6 +84,11 @@ std::optional<HostRecord> readRecord(const QByteArray& bytes, const QString& pat
 
 doc::Result<Registry> Registry::open() {
     QString parent = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+#ifdef Q_OS_MACOS
+    // On Windows the tests share the registry of the user, which the names there allow.
+    if (const QString other = folderOfTest("XDG_RUNTIME_DIR"); !other.isEmpty())
+        parent = other;
+#endif
     if (parent.isEmpty()) {
         const QString data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
         // Otherwise it would be a folder in the current directory.

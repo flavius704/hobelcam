@@ -101,7 +101,9 @@ private slots:
         const QStringList odd{
             u"arguments"_s, u"two words"_s, u"\"quoted\""_s, u"$(id) `id` $HOME"_s,
             u"; exit 1"_s,  u"*"_s,         u"ž漢"_s,        u"-x"_s};
-        QCOMPARE(textOf(run(odd)), u"printed "_s + odd.join(u'\n') + u'\n');
+        // Qt takes letters with accents apart for macOS, where that is the same name of a file.
+        QCOMPARE(textOf(run(odd)).normalized(QString::NormalizationForm_C),
+                 u"printed "_s + odd.join(u'\n') + u'\n');
     }
 
     void worksInItsFolder() {

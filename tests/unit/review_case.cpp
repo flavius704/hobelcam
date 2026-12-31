@@ -159,6 +159,8 @@ private slots:
             QFile file(dir.filePath(QString::fromUtf8(name)));
             QVERIFY(file.open(QIODevice::WriteOnly));
         }
+        if (QDir(dir.path()).entryList(QDir::Files).size() < 2)
+            QSKIP("This disk knows more letters, so both are one file");
         for (const char* name : {"aĄ.hbl", "aą.hbl"}) {
             const auto made = ProjectPath::of(dir.filePath(QString::fromUtf8(name)), For::Existing);
             QVERIFY(!made);

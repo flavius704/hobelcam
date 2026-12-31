@@ -255,7 +255,10 @@ public:
             return true;
         siginfo_t info{};
         if (::waitid(P_PID, static_cast<id_t>(m_pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0)
-            return info.si_pid == m_pid;
+            // A held one can be told here as well.
+            return info.si_pid == m_pid &&
+                   (info.si_code == CLD_EXITED || info.si_code == CLD_KILLED ||
+                    info.si_code == CLD_DUMPED);
         return ::kill(m_pid, 0) != 0 && errno == ESRCH; // another program has started it
     }
 

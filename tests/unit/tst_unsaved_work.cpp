@@ -9,6 +9,7 @@
 #include "shell/project_tab.h"
 #include "support/peer.h"
 #include "support/process_control.h"
+#include "support/waiting.h"
 #include "support/widget_test_main.h"
 
 #include <QAbstractButton>
@@ -81,7 +82,7 @@ constexpr int kWhileLoading = -1;
 constexpr int kLoadedUnheard = -2;
 
 template <typename Condition> bool until(Condition condition, int ms = 20000) {
-    return QTest::qWaitFor(condition, ms);
+    return hobel::test::waitUntil(condition, ms);
 }
 
 int objectsIn(const ProjectClient& client) {

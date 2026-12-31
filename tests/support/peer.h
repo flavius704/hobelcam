@@ -6,6 +6,7 @@
 #include "proto/message.h"
 #include "proto/registry.h"
 #include "proto/view.h"
+#include "support/waiting.h"
 #include "support/work_timer.h"
 
 #include <QElapsedTimer>
@@ -115,7 +116,7 @@ public:
     }
 
     template <typename Condition> bool until(Condition condition, int ms = kPatience) {
-        return QTest::qWaitFor(
+        return waitUntil(
             [&] {
                 pump();
                 return condition();

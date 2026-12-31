@@ -576,7 +576,7 @@ private slots:
             {"corner.t-bone", {{str("radius"), 2}, {str("side"), str("inside")}}}};
         for (const auto& [command, given] : all) {
             QJsonObject args = given;
-            args.insert(str("at"), QJsonArray{QJsonArray{10, 10}});
+            args.insert(str("at"), QJsonArray{QJsonValue(QJsonArray{10, 10})});
             ACCEPTED(d.on(command, "v3", args));
             QCOMPARE(d.treated(), 2);
             ACCEPTED(d.run("project.undo", {}));
@@ -595,7 +595,7 @@ private slots:
             args.insert(str("segments"), numbers({7, 8}));
             QCOMPARE(d.on(command, "v3", args), str("not_found@segments"));
             args.insert(str("segments"), numbers({0}));
-            args.insert(str("at"), QJsonArray{QJsonArray{0, 0}});
+            args.insert(str("at"), QJsonArray{QJsonValue(QJsonArray{0, 0})});
             QCOMPARE(d.on(command, "v3", args), str("invalid_params@segments"));
             args.remove(str("at"));
             QCOMPARE(d.on(command, "v3 v4", args), str("invalid_params@segments"));
@@ -848,7 +848,7 @@ private slots:
     void tboneEdgeByPlace() {
         QJsonObject args{{str("radius"), 2},
                          {str("side"), str("inside")},
-                         {str("at"), QJsonArray{QJsonArray{20, 20}}}};
+                         {str("at"), QJsonArray{QJsonValue(QJsonArray{20, 20})}}};
         for (const bool isTop : {true, false}) {
             Drawing d;
             d.rectangle(0, 0, 20, 20);
@@ -882,7 +882,7 @@ private slots:
         args[str("side")] = str("outside");
         ACCEPTED(d.on("corner.t-bone", "v1", args));
         QCOMPARE(d.skipped(), QString());
-        args[str("at")] = QJsonArray{QJsonArray{40, 0}};
+        args[str("at")] = QJsonArray{QJsonValue(QJsonArray{40, 0})};
         ACCEPTED(d.on("corner.t-bone", "v1", args));
         QCOMPARE(d.skipped(), str("v1 40,0 reachable"));
     }
@@ -903,7 +903,8 @@ private slots:
         const auto revision = d.session.revision();
         const QJsonObject cutBy2{{str("cutters"), str("v2")}};
         const QJsonObject inside{{str("radius"), 1}, {str("side"), str("inside")}};
-        const QJsonObject far{{str("radius"), 1}, {str("at"), QJsonArray{QJsonArray{0, 0.02}}}};
+        const QJsonObject far{{str("radius"), 1},
+                              {str("at"), QJsonArray{QJsonValue(QJsonArray{0, 0.02})}}};
         const std::vector<std::tuple<const char*, const char*, QJsonObject, const char*>> calls{
             {"boolean.union", "v1 v2", {}, "open_contour@objects"},
             {"boolean.union", "v1 v3", {}, "locked@objects"},

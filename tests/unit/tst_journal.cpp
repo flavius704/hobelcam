@@ -16,6 +16,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QtEndian>
@@ -261,6 +262,25 @@ private slots:
     void init() {
         m_dir = std::make_unique<QTemporaryDir>();
         QVERIFY(m_dir->isValid());
+    }
+
+    // A window from the desktop and a command from a terminal must look for recovery data in the
+    // same folder. Only on Linux both know the variable.
+    void folderOfTheUser() {
+        const QByteArray before = qgetenv("XDG_STATE_HOME");
+        const auto back = qScopeGuard([&] {
+            qputenv("XDG_STATE_HOME", before);
+            qputenv("HOBEL_TEST_FOLDERS", "1");
+        });
+        const QString state = m_dir->filePath(str("state"));
+        qputenv("XDG_STATE_HOME", QFile::encodeName(state));
+        QVERIFY(JournalFolder::ofUser().file(str("a")).startsWith(state + u'/'));
+        qunsetenv("HOBEL_TEST_FOLDERS");
+#ifdef Q_OS_LINUX
+        QVERIFY(JournalFolder::ofUser().file(str("a")).startsWith(state + u'/'));
+#else
+        QVERIFY(!JournalFolder::ofUser().file(str("a")).startsWith(state));
+#endif
     }
 
     // ---- The file

@@ -121,12 +121,18 @@ Contour randomLine(std::mt19937& random) {
     const int count = 1 + int(between(0.0, 7.0));
     for (int i = 0; i < count; ++i) {
         const double kind = between(0.0, 3.0);
-        if (kind < 1.0)
+        // One after the other: as arguments each compiler would take them in its own order.
+        if (kind < 1.0) {
             builder.lineTo(point());
-        else if (kind < 2.0)
-            builder.arcTo(point(), between(-1.5, 1.5));
-        else
-            builder.cubicTo(point(), point(), point());
+        } else if (kind < 2.0) {
+            const double bulge = between(-1.5, 1.5);
+            builder.arcTo(point(), bulge);
+        } else {
+            const Vec2 to = point();
+            const Vec2 arriving = point();
+            const Vec2 leaving = point();
+            builder.cubicTo(leaving, arriving, to);
+        }
     }
     return *builder.open();
 }
@@ -587,10 +593,15 @@ private slots:
             const auto at = [&](double far, double turned) {
                 return node + rotated(Vec2{far, 0}, way + turned);
             };
-            const Vec2 from = rounded(at(between(20, 60), between(0.2, 1.0)));
-            const Vec2 leaving = rounded(at(between(15, 40), between(0.1, 0.8)));
-            const Vec2 to = rounded(at(between(20, 60), between(-1.0, 1.0)));
-            const Vec2 arriving = rounded(at(between(15, 40), between(-0.8, 0.8)));
+            // One number after the other, in the same order with every compiler.
+            const auto within = [&](double near, double far, double low, double high) {
+                const double turned = between(low, high);
+                return rounded(at(between(near, far), turned));
+            };
+            const Vec2 from = within(20, 60, 0.2, 1.0);
+            const Vec2 leaving = within(15, 40, 0.1, 0.8);
+            const Vec2 to = within(20, 60, -1.0, 1.0);
+            const Vec2 arriving = within(15, 40, -0.8, 0.8);
             const Vec2 before = at(between(4, 25), 0);
             const Vec2 after = at(between(4, 25), 0);
             const auto line = [&](Vec2 a, Vec2 b) {
@@ -769,6 +780,32 @@ private slots:
         }
         QVERIFY(!parallel(closed, 1.0, kLeft));
         QVERIFY(!outlineOf({line, closed}, 1.0));
+    }
+
+    // The two ways cross a hair behind their tip. What is parallel goes round the tip on the side
+    // that is outside there, and the tiny loop leaves nothing on the other.
+    void tinyLoopAtTheTip() {
+        const Vec2 tip{69.562, 59.485};
+        const Contour line = *ContourBuilder({22.207, 90.9})
+                                  .cubicTo({36.878, 95.241}, {17.536, 0.57}, tip)
+                                  .cubicTo({66.235, 55.941}, {98.418, 46.244}, {63.616, 28.798})
+                                  .open();
+        const double by = 6.65;
+        for (const Contour& drawn : {line, line.reversed()}) {
+            const bool isForward = drawn.start() == line.start();
+            const auto around = parallel(drawn, by, isForward ? kLeft : kRight);
+            const auto inside = parallel(drawn, by, isForward ? kRight : kLeft);
+            QVERIFY(around && inside);
+            const Vec2 beyond = tip + Vec2{1.0, 1.0} * (by / std::numbers::sqrt2);
+            QVERIFY2(nearest(*around, beyond) < 0.1, qPrintable(text(around)));
+            QVERIFY2(nearest(*inside, beyond) > by, qPrintable(text(inside)));
+            for (const auto& made : {*around, *inside})
+                for (const Contour& part : made)
+                    for (const Segment& segment : part.segments())
+                        for (const double t : {0.0, 0.25, 0.5, 0.75, 1.0})
+                            QVERIFY(std::abs(nearest(line, segment.pointAt(t)).distance - by) <
+                                    kSlack);
+        }
     }
 
     void matchesDistances_data() {

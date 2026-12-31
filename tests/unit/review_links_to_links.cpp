@@ -100,7 +100,7 @@ private slots:
         // Before a name on the way: folders, links to folders, and what is not there.
         const std::vector<std::string> ways{"",   "./",    "../",   "a/",      "a/b/", "c/",
                                             "d/", "../a/", "../c/", "d/../c/", "x/",   "x/../"};
-        int written = 0, throughMany = 0;
+        int written = 0, throughMany = 0, differing = 0;
         for (int round = 0; round < 800; ++round) {
             const fs::path one = top / ("one" + std::to_string(round));
             const fs::path two = top / ("two" + std::to_string(round));
@@ -108,7 +108,9 @@ private slots:
             for (const std::string& folder : folders)
                 for (const std::string& name : names)
                     if (any(2) == 0) {
-                        std::string to = ways[any(ways.size())] + names[any(names.size())];
+                        // One after the other, in the same order with every compiler.
+                        const std::string last = names[any(names.size())];
+                        std::string to = ways[any(ways.size())] + last;
                         if (any(6) == 0)
                             to = "/" + to; // from the top of the tree
                         if (any(25) == 0)
@@ -150,10 +152,19 @@ private slots:
             const bool isWritten = stagedWrites(one / from);
             const bool isExpected = systemWrites(two / from);
             const QString what =
-                QString::fromStdString("round " + std::to_string(round) + ": " + from + "\n") +
+                QString::fromStdString(
+                    "round " + std::to_string(round) + ": " + from +
+                    (isExpected ? ", the system writes\n" : ", the system does not write\n")) +
                 shown(before);
             const Tree after = treeOf(one);
-            QVERIFY2(isWritten == isExpected, qPrintable(what));
+            if (isWritten != isExpected) {
+                // Told together: another system may differ in more than one way.
+                if (++differing <= 5)
+                    qInfo().noquote() << what;
+                fs::remove_all(one);
+                fs::remove_all(two);
+                continue;
+            }
             QVERIFY2(after == treeOf(two),
                      qPrintable(what + QStringLiteral("---\n") + shown(after)));
             if (!isWritten)
@@ -164,6 +175,7 @@ private slots:
             fs::remove_all(two);
         }
         qInfo() << written << "written," << throughMany << "of them through several links";
+        QCOMPARE(differing, 0);
         QVERIFY(throughMany > 100);
     }
 

@@ -120,7 +120,9 @@ std::optional<ShapeNumbers> ShapeNumbers::of(const QJsonObject& object, QString&
 
 ShapeNumbers::ShapeNumbers(doc::Id id, QJsonObject shape, const geom::Transform& matrix)
     : m_id(std::move(id)), m_shape(std::move(shape)), m_matrix(matrix),
-      m_scaleX(std::hypot(matrix.a, matrix.b)), m_scaleY(std::hypot(matrix.c, matrix.d)) {}
+      m_scaleX(std::hypot(matrix.a, matrix.b)),
+      // The same to the last digit where circles stay circles: equal sides must give equal radii.
+      m_scaleY(matrix.keepsCircles() ? m_scaleX : std::hypot(matrix.c, matrix.d)) {}
 
 double ShapeNumbers::stored(const char* name) const {
     return m_shape.value(text(name)).toDouble();

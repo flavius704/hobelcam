@@ -34,6 +34,8 @@ public:
         if (!m_folder.isValid())
             qFatal("There is no temporary folder.");
         qputenv("XDG_STATE_HOME", QFile::encodeName(m_folder.path()));
+        // See proto/test_folder.h.
+        qputenv("HOBEL_TEST_FOLDERS", "1");
     }
 
 private:

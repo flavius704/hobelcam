@@ -747,10 +747,11 @@ void TestText::styles() {
     auto made = text::outlineOf(shape);
     QVERIFY(!made);
     QCOMPARE(refusalOf(shape), QStringLiteral("font_not_found style"));
-    // Plain names first, and those from light to heavy.
+    // Plain names first, and those from light to heavy. macOS has a weight of its own for the
+    // lightest one.
     qsizetype before = 0;
     for (const char* style :
-         {"ExtraLight (200)", "Book (400)", "Bold (700)", "Condensed Oblique (400)"}) {
+         {"ExtraLight (", "Book (400)", "Bold (700)", "Condensed Oblique (400)"}) {
         const QString name = QLatin1String(style);
         if (!names.contains(name.first(name.indexOf(QStringLiteral(" (")))))
             continue;
