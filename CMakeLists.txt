@@ -5,6 +5,14 @@ project(HobelCAM VERSION 0.1.0 LANGUAGES CXX)
 option(HOBEL_GEOM_ONLY "Build only src/geom, which needs no Qt" OFF)
 option(HOBEL_SANITIZE "Build with AddressSanitizer and UBSan" OFF)
 set(HOBEL_TEST_TIME 1 CACHE STRING "Times the usual limit that a test may take on a slower computer")
+# By LD_PRELOAD, so on Linux only, and the sanitizers want to be loaded first themselves.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT HOBEL_SANITIZE)
+  set(HOBEL_LAST_DIGITS 1 2 3 CACHE STRING
+    "Ways to change the last digits, in which the tests of calculations run again. Can be empty")
+else()
+  # Empty and not unset, or a value from before in the cache would show.
+  set(HOBEL_LAST_DIGITS "")
+endif()
 
 # What is in the program. Drawing, files, geometry and the command line always are.
 include(CMakeDependentOption)

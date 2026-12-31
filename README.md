@@ -84,6 +84,10 @@ To build for development and run the tests, use the preset `dev`, then
 `ctest --preset dev`. The tests also run with Lithuanian number formats and fail without the locale
 `lt_LT.UTF-8`. Some are skipped without Ghostscript or the fonts Noto Sans and DejaVu Sans.
 
+On Linux the tests of calculations run three more times with other last digits, as another system or processor could give
+them ([docs/limits.md](docs/limits.md)). `ctest --preset dev -LE last-digits` leaves these runs out, `-L last-digits` starts only
+them.
+
 Some imports need another program, which is called if it is installed: Ghostscript for EPS, LibreDWG for DWG, and
 cdr2xhtml from libcdr or Inkscape for CDR.
 

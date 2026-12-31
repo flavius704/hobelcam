@@ -73,11 +73,11 @@ private slots:
 
     void simpleCrossings() {
         auto found = signChanges(fromRoots<2>({0.3}));
-        QVERIFY(found.size() == 1 && std::abs(found[0] - 0.3) < 1e-15);
+        QVERIFY(found.size() == 1 && std::abs(found[0] - 0.3) < 1e-14);
         found = signChanges(fromRoots<4>({0.8, 0.2, 0.5}, -3.0));
         QCOMPARE(found.size(), std::size_t(3));
-        QVERIFY2(std::abs(found[0] - 0.2) < 1e-15 && std::abs(found[1] - 0.5) < 1e-15 &&
-                     std::abs(found[2] - 0.8) < 1e-15,
+        QVERIFY2(std::abs(found[0] - 0.2) < 1e-14 && std::abs(found[1] - 0.5) < 1e-15 &&
+                     std::abs(found[2] - 0.8) < 1e-14,
                  qPrintable(listed(found)));
         // Close to an end, but inside.
         found = signChanges(std::array<double, 2>{-1e-12, 1.0});

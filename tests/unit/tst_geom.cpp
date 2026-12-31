@@ -113,15 +113,15 @@ private slots:
 void TestGeom::quarterArc() {
     // Unit circle from 0 to 90 degrees. Bulge tan(90/4) = tan(22.5 degrees).
     const Segment s = Segment::arc({1, 0}, {0, 1}, std::tan(pi / 8));
-    QVERIFY(near(s.centre(), {0, 0}, 1e-15));
-    QVERIFY(near(s.radius(), 1, 1e-15));
-    QVERIFY(near(s.sweep(), pi / 2, 1e-15));
-    QVERIFY(near(s.length(), pi / 2, 1e-15));
-    QVERIFY(near(s.pointAt(0.5), {std::sqrt(0.5), std::sqrt(0.5)}, 1e-15));
-    QVERIFY(near(s.startDirection(), {0, 1}, 1e-15));
-    QVERIFY(near(s.endDirection(), {-1, 0}, 1e-15));
+    QVERIFY(near(s.centre(), {0, 0}, 1e-14));
+    QVERIFY(near(s.radius(), 1, 1e-14));
+    QVERIFY(near(s.sweep(), pi / 2, 1e-14));
+    QVERIFY(near(s.length(), pi / 2, 1e-14));
+    QVERIFY(near(s.pointAt(0.5), {std::sqrt(0.5), std::sqrt(0.5)}, 1e-14));
+    QVERIFY(near(s.startDirection(), {0, 1}, 1e-14));
+    QVERIFY(near(s.endDirection(), {-1, 0}, 1e-14));
     // Quarter disc.
-    QVERIFY(near(s.areaFrom({0, 0}), pi / 4, 1e-15));
+    QVERIFY(near(s.areaFrom({0, 0}), pi / 4, 1e-14));
 }
 
 void TestGeom::quarterArcIsOneCubic() {
