@@ -242,6 +242,28 @@ private slots:
         QVERIFY(ellipseOutline({1, 2}, 3, 3, Transform::scaling(-1, 1))->signedArea() < 0);
     }
 
+    // The radii are compared where the ellipse is drawn, not before the matrix enlarges them.
+    void almostRoundAndEnlarged_data() {
+        QTest::addColumn<double>("rx");
+        QTest::addColumn<double>("ry");
+        QTest::addColumn<double>("scale");
+        QTest::newRow("a tenth of a micrometre") << 1e-4 << 1.009e-4 << 1e5;
+        QTest::newRow("smaller than a micrometre") << 1e-7 << 9e-7 << 1e6;
+        QTest::newRow("a millimetre") << 1.0 << 1.0000009 << 1e4;
+    }
+    void almostRoundAndEnlarged() {
+        QFETCH(const double, rx);
+        QFETCH(const double, ry);
+        QFETCH(const double, scale);
+        const auto e = ellipseOutline({}, rx, ry, Transform::scaling(scale, scale));
+        QVERIFY(e);
+        double worst = 0.0;
+        sample(*e, 64, [&](Vec2 p) {
+            worst = std::max(worst, offEllipse(p, {}, scale * rx, scale * ry));
+        });
+        QVERIFY2(worst <= 1.001 * tol::kCurve, QByteArray::number(worst));
+    }
+
     void ellipseRefusals() {
         QVERIFY(!ellipseOutline({0, 0}, 0, 1));
         QVERIFY(!ellipseOutline({0, 0}, 1, -1));

@@ -364,6 +364,17 @@ private slots:
         QCOMPARE(notes(result), report);
     }
 
+    // A drawing in tiny units, 10 by 10.09 mm on the sheet.
+    void ellipseInTinyUnits() {
+        const Imported result =
+            readSvg(drawing("<ellipse cx='0.0005' cy='0.0005' rx='0.00005' ry='0.00005045'/>",
+                            "width='100mm' height='100mm' viewBox='0 0 0.001 0.001'"));
+        QCOMPARE(result.layers.size(), std::size_t(1));
+        const geom::Bounds box = result.layers.front().objects.at(0).contours.at(0).bounds();
+        QVERIFY2(std::abs(box.width() - 10.0) < 0.002, QByteArray::number(box.width()));
+        QVERIFY2(std::abs(box.height() - 10.09) < 0.002, QByteArray::number(box.height()));
+    }
+
     // Against the formulas, for ellipses that are no circles on the sheet.
     // The ends are so close that rounding decides whether they are the same angle.
     void arcsBetweenAlmostTheSamePoints() {
