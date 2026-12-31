@@ -9,6 +9,7 @@
 #include <QTest>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -136,6 +137,32 @@ private slots:
         }
         QCOMPARE(lines, 0);
         QCOMPARE(corners, 0);
+    }
+
+    // Whichever of three is nearer by less than counts, and in whichever order they were drawn.
+    void theUpperOfThreeNearlyOnEachOther() {
+        std::array<int, 3> order{0, 1, 2};
+        do {
+            std::vector<proto::DrawablePtr> all;
+            for (std::size_t i = 0; i < 3; ++i)
+                all.push_back(drawable(std::array{"a", "b", "c"}[i],
+                                       {box({10.1 + 4e-7 * order[i], 10}, 5, 5)}));
+            // One that is plainly farther, in front of them all.
+            all.push_back(drawable("d", {box({10.101, 10}, 5, 5)}));
+            SheetIndex index;
+            index.show(view({layer("l1", all)}), str("s1"));
+            for (const double reach : {0.6, 5.0}) {
+                const auto line = index.outlineAt({9.6, 12}, reach);
+                QVERIFY(line);
+                QCOMPARE(line->drawable->id, str("c"));
+                const auto corner = index.cornerAt({9.6, 10}, reach, 0.1);
+                QVERIFY(corner);
+                QCOMPARE(corner->outline.drawable->id, str("c"));
+            }
+            // From the other side the one that is farther is the nearest.
+            QCOMPARE(index.outlineAt({10.6, 12}, 1)->drawable->id, str("d"));
+            QCOMPARE(index.cornerAt({10.6, 10}, 1, 0.1)->outline.drawable->id, str("d"));
+        } while (std::ranges::next_permutation(order).found);
     }
 
     void nothing() {
