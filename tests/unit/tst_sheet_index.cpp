@@ -554,14 +554,14 @@ private slots:
             view({layer("l1", {drawable("v1", {box({10, 10}, 40, 40)})}), locked});
         index.show(shown, str("s1"));
         Scissors scissors;
-        using Kind = Scissors::Cut::Kind;
+        using Found = Scissors::Cut::Kind;
         const auto cut = scissors.at(shown, index, {35, 10}, 1.0);
-        QVERIFY(cut.kind == Kind::Piece);
+        QVERIFY(cut.kind == Found::Piece);
         QCOMPARE(cut.objects, (Ids{str("v1"), str("v2")}));
         QCOMPARE(cut.piece->length(), 10.0);
-        QVERIFY(scissors.at(shown, index, {30, 5}, 1.0).kind == Kind::Locked);
-        QVERIFY(scissors.at(shown, index, {25, 25}, 1.0).kind == Kind::Nothing);
-        QVERIFY(scissors.at(shown, index, {30, 10}, 1.0).kind == Kind::AtMeeting);
+        QVERIFY(scissors.at(shown, index, {30, 5}, 1.0).kind == Found::Locked);
+        QVERIFY(scissors.at(shown, index, {25, 25}, 1.0).kind == Found::Nothing);
+        QVERIFY(scissors.at(shown, index, {30, 10}, 1.0).kind == Found::AtMeeting);
     }
 
     void saysWhatACutWouldDo() {
@@ -578,22 +578,22 @@ private slots:
              drawable("v6", {line({60, 0}, {60, 40})})})});
         index.show(shown, str("s1"));
         Scissors scissors;
-        using Kind = Scissors::Cut::Kind;
+        using Found = Scissors::Cut::Kind;
         const auto at = [&](geom::Vec2 point) { return scissors.at(shown, index, point, 1.0); };
-        QVERIFY(at({10, 20}).kind == Kind::Object); // touched once
+        QVERIFY(at({10, 20}).kind == Found::Object); // touched once
         QCOMPARE(at({10, 20}).piece->length(), 80.0);
-        QVERIFY(at({40, 20}).kind == Kind::Object);
-        QVERIFY(at({100, 20}).kind == Kind::NoMeeting && !at({100, 20}).piece);
-        QVERIFY(at({55, 5}).kind == Kind::Contour && !at({55, 5}).piece);
-        QVERIFY(at({75, 5}).kind == Kind::NoMeeting);
-        QVERIFY(at({50, 30}).kind == Kind::Piece);
+        QVERIFY(at({40, 20}).kind == Found::Object);
+        QVERIFY(at({100, 20}).kind == Found::NoMeeting && !at({100, 20}).piece);
+        QVERIFY(at({55, 5}).kind == Found::Contour && !at({55, 5}).piece);
+        QVERIFY(at({75, 5}).kind == Found::NoMeeting);
+        QVERIFY(at({50, 30}).kind == Found::Piece);
         QCOMPARE(at({50, 30}).piece->length(), 20.0);
 
         // The same object in another view is another one.
         const proto::ViewPtr later =
             view({layer("l1", {drawable("v3", {line({50, 0}, {50, 40})})})});
         index.show(later, str("s1"));
-        QVERIFY(scissors.at(later, index, {50, 30}, 1.0).kind == Kind::NoMeeting);
+        QVERIFY(scissors.at(later, index, {50, 30}, 1.0).kind == Found::NoMeeting);
     }
 
     // The pointer stays on one outline for a while, and there it must be quick.

@@ -34,6 +34,7 @@
 #ifdef Q_OS_UNIX
 #include <csignal>
 #include <cstdio>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -889,8 +890,11 @@ private slots:
         QVERIFY(std::size_t(address.size()) < sizeof name.sun_path);
         std::ranges::copy(address, name.sun_path);
         const auto* where = static_cast<const sockaddr*>(static_cast<const void*>(&name));
-        const int server = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        const int waiting = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        const int server = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        const int waiting = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        // Not for the host that is started below. macOS has no SOCK_CLOEXEC.
+        for (const int each : {server, waiting})
+            QCOMPARE(::fcntl(each, F_SETFD, FD_CLOEXEC), 0);
         QCOMPARE(::bind(server, where, sizeof name), 0);
         QCOMPARE(::listen(server, 0), 0);
         QCOMPARE(::connect(waiting, where, sizeof name), 0);

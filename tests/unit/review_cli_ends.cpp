@@ -194,8 +194,8 @@ private slots:
             "cd \"$B\" && \"$0\" project close in.hbl --discard",
             "\"$0\" project save-as b.hbl --path two.hbl --overwrite",
             "\"$0\" project save-as b.hbl --path folder/in.hbl --overwrite",
-            "p=\"$PWD\" && cd \"$B\" && \"$0\" project save-as \"$p/b.hbl\" --path in.hbl "
-            "--overwrite",
+            ("p=\"$PWD\" && cd \"$B\" && \"$0\" project save-as \"$p/b.hbl\" --path in.hbl "
+             "--overwrite"),
         };
         for (const char* way : ways) {
             const QString refused = code(way);
