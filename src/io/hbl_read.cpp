@@ -557,6 +557,11 @@ public:
             layers.push_back(*layer);
         if (!root(sheet, layers) || (m_xml.next() != Token::Finished && !failXml()))
             return std::nullopt;
+        // Nothing else says what is meant here, so it counts what other programs show.
+        if (m_page && isClip) {
+            unsupported(QStringLiteral("The page or a layer was changed."));
+            return std::nullopt;
+        }
         for (std::size_t i = 0; i < layers.size(); ++i)
             sheet.layers[i] = std::make_shared<const doc::Layer>(std::move(layers[i]));
 
@@ -707,6 +712,10 @@ private:
                 continue;
             if (attribute.namespaceUri.isEmpty() && name == u"transform")
                 return unsupported(QStringLiteral("An element has a transform."), id);
+            // Only of another program, which shows the drawing by it.
+            if (isClip && attribute.namespaceUri.isEmpty() &&
+                (name == u"style" || name == u"display" || name == u"visibility"))
+                return unsupported(QStringLiteral("An element looks another way."), id);
             others.push_back({attribute.namespaceUri, name, QString::fromUtf8(attribute.value),
                               QString::fromUtf8(attribute.prefix)});
             used.insert(others.back().prefix);
@@ -1384,7 +1393,8 @@ PathRead readPath(const PathAttributes& attributes) {
 namespace {
 
 // The size and the layers that the SVG names, for the reader that compares them with it.
-std::optional<doc::Sheet> frameOf(QByteArrayView text, Ids& ids) {
+std::optional<doc::Sheet> frameOf(QByteArrayView text, Ids& ids,
+                                  std::optional<FileError>& tooMany) {
     using Token = XmlReader::Token;
     doc::Sheet sheet;
     sheet.id = QStringLiteral("s1");
@@ -1408,8 +1418,12 @@ std::optional<doc::Sheet> frameOf(QByteArrayView text, Ids& ids) {
                 doc::Layer layer;
                 if (!error)
                     layer = layerIn(json.root, {}, {}, ids, error);
-                if (error || qint64(sheet.layers.size()) >= doc::kMostLayers)
+                if (error)
                     return std::nullopt;
+                if (qint64(sheet.layers.size()) >= doc::kMostLayers) {
+                    tooMany = overLimit("Layers", doc::kMostLayers + 1, doc::kMostLayers, {});
+                    return std::nullopt;
+                }
                 sheet.layers.push_back(std::make_shared<const doc::Layer>(std::move(layer)));
             }
         }
@@ -1441,7 +1455,9 @@ SheetSvg readSheetSvg(QByteArrayView text) {
     SheetSvg result;
     Ids ids;
     ids.next = allIds();
-    const std::optional<doc::Sheet> frame = frameOf(text, ids);
+    const std::optional<doc::Sheet> frame = frameOf(text, ids, result.error);
+    if (result.error)
+        return result;
     if (!frame || frame->layers.empty()) {
         result.error = failure("unsupported", QStringLiteral("The layers are not named."), {});
         return result;

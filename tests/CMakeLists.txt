@@ -105,6 +105,8 @@ hobel_test(tst_clipboard_commands SOURCES unit/tst_clipboard_commands.cpp unit/d
     DEPENDS hobel_hobel hobel_text)
 target_compile_definitions(tst_clipboard_commands PRIVATE
   HOBEL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+hobel_test(review_clipboard SOURCES unit/review_clipboard.cpp unit/doc_samples.h
+    DEPENDS hobel_hobel hobel_text)
 hobel_test(tst_doc_import SOURCES unit/tst_doc_import.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_file_reader SOURCES unit/tst_file_reader.cpp unit/doc_samples.h

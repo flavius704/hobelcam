@@ -4613,6 +4613,24 @@ private slots:
         QVERIFY(sheet.layers[1].drawables[0]->contours == before);
     }
 
+    // The host ends before it answers the cut: what may be gone is on the clipboard.
+    void cutsFromAHostThatEnds() {
+        onClipboard({});
+        Workshop shop(2);
+        shop.click({10, 25});
+        QVERIFY(until([&] { return action(shop.window, "Cut")->isEnabled(); }));
+        const Process host(pidOf(shop.project().path()));
+        bool isKilled = false;
+        const auto killing = connect(QApplication::clipboard(), &QClipboard::dataChanged, this,
+                                     [&] { isKilled = isKilled || host.kill(); });
+        action(shop.window, "Cut")->trigger();
+        const bool hasEnded =
+            until([&] { return shop.window.project(0)->client().state() == State::Ended; });
+        disconnect(killing);
+        QVERIFY(hasEnded && isKilled);
+        QVERIFY(QApplication::clipboard()->text().contains(str("<path ")));
+    }
+
     void doesNotCutFromLockedLayers() {
         onClipboard(str("mine"));
         Workshop shop(1);

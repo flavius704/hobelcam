@@ -7,6 +7,7 @@
 #include "io/dxf_write.h"
 #include "io/hbl_write.h"
 #include "io/staged_file.h"
+#include "io/svg_read.h"
 #include "io/svg_write.h"
 
 #include <QDir>
@@ -121,6 +122,14 @@ doc::Result<QByteArray> writeClip(const doc::Sheet& sheet) {
     io::ClipSvg made = io::clipSvg(sheet);
     if (made.error)
         return asError(*made.error);
+    // What nothing could paste again must not be cut.
+    if (const qint64 most = io::SvgOptions{}.mostBytes; made.bytes.size() > most)
+        return doc::Error{QStringLiteral("limit"),
+                          QStringLiteral("The SVG would have %1 MiB. Up to %2 MiB can be pasted.")
+                              .arg((made.bytes.size() + (1 << 20) - 1) >> 20)
+                              .arg(most >> 20),
+                          QStringLiteral("Take fewer objects at a time."),
+                          {}};
     return std::move(made.bytes);
 }
 

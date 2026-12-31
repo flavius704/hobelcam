@@ -278,7 +278,7 @@ Result<bool> roomForLayers(const Project& project, std::int64_t added, const cha
                        QStringLiteral("This would make %1 layers in the project, more than %2.")
                            .arg(all)
                            .arg(kMostLayers),
-                       QStringLiteral("Put what is in the file on fewer layers first."), argument);
+                       QStringLiteral("Put everything on fewer layers first."), argument);
     return true;
 }
 

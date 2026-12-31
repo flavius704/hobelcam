@@ -445,8 +445,10 @@ SvgTree readSvgTree(QByteArrayView file, qint64 mostNodes) {
                 // The default namespace is for elements only.
                 const SvgNamespace space =
                     ofPrefix.isEmpty() ? SvgNamespace::Svg : namespaces.of(ofPrefix);
-                if (space == SvgNamespace::Other)
+                if (space == SvgNamespace::Other) {
+                    node.hasOthers = node.hasOthers || ofPrefix != u"xml";
                     continue;
+                }
                 node.attributes.push_back({space, ofName.toString(), a.value().toString()});
                 room -= a.value().size();
             }

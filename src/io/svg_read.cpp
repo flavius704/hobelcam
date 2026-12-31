@@ -79,6 +79,14 @@ constexpr std::array kTexts{
                "wrong place."},
     ImportText{"pixels", "The size is given in pixels. They were taken as 1/96 inch, 0.2646 mm.",
                ""},
+    ImportText{"deep_groups",
+               "1 group is inside too many others. What it holds is in the one around it.",
+               "%1 groups are inside too many others. What they hold is in the ones around them."},
+    ImportText{"other_attributes",
+               "1 object or layer has something of a newer HobelCAM or of another program, which "
+               "was left out.",
+               "%1 objects or layers have something of a newer HobelCAM or of another program, "
+               "which was left out."},
     ImportText{"styles",
                "The style \"%2\" is not understood. Something may be hidden, or have another "
                "colour.",
@@ -153,6 +161,7 @@ private:
     bool drawInView(std::size_t node, Around around, const SvgNode* use);
     bool drawShape(std::size_t node, const Around& around);
     // As it was, if it is one of our paths and only our own transforms are around it.
+    void noteOthers(const SvgNode& node, SvgElement element);
     std::shared_ptr<const doc::Path> ownPath(const SvgNode& node, const Around& around,
                                              std::optional<bool>& isUnchanged) const;
     // Of the views that do not show all of it.
@@ -359,8 +368,10 @@ bool Reader::drawShape(std::size_t index, const Around& around) {
             added.live = own;
             added.isUnchanged = isUnchanged;
         } else {
-            added.wasLive = node.attribute(u"kind", SvgNamespace::Hobel) != nullptr;
+            added.wasLive = node.attribute(u"kind", SvgNamespace::Hobel) ||
+                            node.attribute(u"params", SvgNamespace::Hobel);
         }
+        noteOthers(node, SvgElement::Path);
     }
     if (colour)
         m_layerHasColour[layer] = 1;
@@ -584,11 +595,15 @@ bool Reader::draw(std::size_t index, const Around& around) {
             inside.look.displayed = true;
             inside.group.reset();
             inside.groups = 0;
-        } else if (m_options.isClipboard && inside.groups < doc::kDeepestGroup &&
-                   node.attribute(u"group", SvgNamespace::Hobel)) {
-            inside.group = m_builder.groups().size();
-            ++inside.groups;
-            m_builder.groups().push_back(around.group);
+        } else if (m_options.isClipboard && node.attribute(u"group", SvgNamespace::Hobel)) {
+            noteOthers(node, SvgElement::Group);
+            if (inside.groups < doc::kDeepestGroup) {
+                inside.group = m_builder.groups().size();
+                ++inside.groups;
+                m_builder.groups().push_back(around.group);
+            } else {
+                m_builder.note("deep_groups");
+            }
         }
     }
     inside.hidden = around.hidden || !inside.look.displayed;
@@ -641,6 +656,9 @@ QString Reader::freeName(const QString& name, std::optional<std::size_t> parent)
     QString wanted = name.simplified();
     if (wanted.isEmpty())
         wanted = QStringLiteral("Layer");
+    // Objects from the clipboard look for the layer of this name, so it stays as it is.
+    if (m_options.isClipboard)
+        return wanted;
     // A long name before each of many layers would fill the memory.
     if (m_names.contains(wanted) && parent)
         if (const QString& outer = m_builder.layers()[*parent].name; outer.size() <= kLongestBefore)
@@ -666,8 +684,10 @@ std::size_t Reader::addLayer(const SvgNode& node, const QString& name, const Aro
         entry && m_options.isClipboard) {
         layer.stored = readLayerEntry(entry->toUtf8());
         // Another program can have changed the name that it shows.
-        if (layer.stored && name != layerLabel(layer.stored->name))
+        const QString* label = node.attribute(u"label", SvgNamespace::Inkscape);
+        if (layer.stored && label && *label != layerLabel(layer.stored->name))
             layer.stored->name = layer.name;
+        noteOthers(node, SvgElement::Layer);
     }
     std::vector<ImportedLayer>& layers = m_builder.layers();
     if (around.layer) {
@@ -677,6 +697,19 @@ std::size_t Reader::addLayer(const SvgNode& node, const QString& name, const Aro
     layers.push_back(std::move(layer));
     m_layerHasColour.push_back(0);
     return layers.size() - 1;
+}
+
+// What a project keeps of our own elements without knowing it, but an import does not.
+void Reader::noteOthers(const SvgNode& node, SvgElement element) {
+    const auto isOurs = [](const SvgAttribute& each) { return each.space == SvgNamespace::Hobel; };
+    const auto isNew = [&](const SvgAttribute& each) {
+        const QString uri = QLatin1String(kHobelNamespace);
+        return isOurs(each) && !isKnownAttribute(element, uri, each.name) &&
+               !isClipAttribute(element, uri, each.name);
+    };
+    if (std::ranges::any_of(node.attributes, isNew) ||
+        (node.hasOthers && std::ranges::any_of(node.attributes, isOurs)))
+        m_builder.note("other_attributes");
 }
 
 std::shared_ptr<const doc::Path> Reader::ownPath(const SvgNode& node, const Around& around,

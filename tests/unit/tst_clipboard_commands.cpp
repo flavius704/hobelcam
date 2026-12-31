@@ -369,7 +369,6 @@ private slots:
         }
     }
 
-    // Cut off at any place, and nothing or all of it is pasted.
     // The text of a file keeps the declaration, though its encoding is no longer true.
     void declaredOtherwise() {
         QString svg = copied(u"v1"_s);
@@ -381,6 +380,7 @@ private slots:
         QCOMPARE(value[u"total"_s].toInt(), 1);
     }
 
+    // Cut off at any place, and nothing or all of it is pasted.
     void cutOff() {
         const QString svg = copied(u"all"_s);
         const auto revision = m_session->revision();
@@ -586,6 +586,169 @@ private slots:
         for (const auto& segment : pathOf(objects[0]).contours.front().segments())
             longest = std::max(longest, geom::distance(segment.start(), segment.end()));
         QVERIFY(std::abs(longest - 90) < 1e-4);
+    }
+
+    // Another program kept our attributes and changed what stands around the objects.
+    void changedAround_data() {
+        QTest::addColumn<QString>("from");
+        QTest::addColumn<QString>("to");
+        QTest::addColumn<QString>("code"); // of the note, or of the refusal
+        QTest::newRow("page moved") << u"translate(0 "_s << u"translate(5 "_s << u"not_live"_s;
+        QTest::newRow("page higher") << u"translate(0 "_s << u"translate(0 1"_s << u"not_live"_s;
+        QTest::newRow("path hidden") << u"<path "_s << u"<path display=\"none\" "_s << u"empty"_s;
+        QTest::newRow("path hidden by a style")
+            << u"<path "_s << u"<path style=\"display:none\" "_s << u"empty"_s;
+    }
+    void changedAround() {
+        QFETCH(const QString, from);
+        QFETCH(const QString, to);
+        QFETCH(const QString, code);
+        QString svg = copied(u"v1"_s);
+        const qsizetype at = svg.indexOf(from);
+        QVERIFY(at >= 0);
+        svg.replace(at, from.size(), to);
+        const auto other = newSession();
+        const QJsonObject value = run(*other, "svg.paste", {{u"on"_s, u"l1"_s}, {u"svg"_s, svg}});
+        const auto& objects = other->project().sheets.front()->layers.front()->objects;
+        if (value.contains(u"error"_s)) {
+            QCOMPARE(value[u"error"_s].toString(), code);
+            QVERIFY(objects.empty());
+            return;
+        }
+        QVERIFY2(codes(value).contains(code), qPrintable(codes(value).join(u' ')));
+        QCOMPARE(objects.size(), 1U);
+        QVERIFY(std::holds_alternative<std::monostate>(pathOf(objects.front()).live));
+    }
+
+    // The check is no secret. Whoever writes a right one can still not make a shape jump.
+    void checkOfAnother() {
+        const QString first = copied(u"v1"_s);
+        QString svg = first;
+        static const QRegularExpression radius(u"&quot;radius&quot;:1.7|\"radius\":1.7"_s);
+        QVERIFY(svg.contains(radius));
+        svg.replace(u"radius&quot;:1.7"_s, u"radius&quot;:2.7"_s);
+        svg.replace(u"radius\":1.7"_s, u"radius\":2.7"_s);
+        QVERIFY(svg != first);
+        const auto other = newSession();
+        const QJsonObject value = run(*other, "svg.paste", {{u"on"_s, u"l1"_s}, {u"svg"_s, svg}});
+        QCOMPARE(codes(value), QStringList{u"not_live"_s});
+        const auto& objects = other->project().sheets.front()->layers.front()->objects;
+        QCOMPARE(objects.size(), 1U);
+        QVERIFY(std::holds_alternative<std::monostate>(pathOf(objects.front()).live));
+    }
+
+    // Many layers that all go to one: the time grows with their number, not with its square,
+    // and the answer has one row.
+    void manyLayersOnOne() {
+        const auto svg = [](int layers) {
+            QString all = u"<svg xmlns=\"http://www.w3.org/2000/svg\" "
+                          "xmlns:inkscape=\"http://www.inkscape.org/namespaces/inkscape\" "
+                          "width=\"100mm\" height=\"100mm\" viewBox=\"0 0 100 100\">"_s;
+            for (int i = 0; i < layers; ++i)
+                all += u"<g inkscape:groupmode=\"layer\" inkscape:label=\"Layer 1\">"
+                       "<path d=\"M %1 1 h 1\"/></g>"_s.arg(i % 90);
+            return all + u"</svg>"_s;
+        };
+        const QString before = names();
+        const QJsonObject value = paste(svg(20000), {{u"to_its_layers"_s, true}});
+        QCOMPARE(value[u"total"_s].toInt(), 20000);
+        QCOMPARE(value[u"layers_total"_s].toInt(), 1);
+        const QJsonArray rows = value[u"layers"_s].toArray();
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows[0][u"objects"_s].toInt(), 20000);
+        QCOMPARE(sheet().layers.size(), 2U);
+        must("project.undo", {});
+        QCOMPARE(names(), before);
+    }
+
+    // A project has no room for so many. Not even the layers that are there get something then.
+    void moreLayersThanAProjectHas() {
+        const QString svg = copied(u"v1"_s);
+        const qsizetype from = svg.indexOf(u"<g id=\"l1\""_s);
+        const qsizetype to = svg.indexOf(u"</g>"_s, from) + 4;
+        QVERIFY(from > 0 && to > from);
+        const QString layer = svg.sliced(from, to - from);
+        QString all = svg.first(to);
+        for (int i = 0; i < 65536; ++i)
+            all += QString(layer)
+                       .replace(u"l1"_s, u"l%1"_s.arg(i + 10))
+                       .replace(u"\"v1\""_s, u"\"v%1\""_s.arg(i + 10));
+        all += svg.sliced(to);
+        const Project before = m_session->project();
+        for (const bool toItsLayers : {true, false}) {
+            const QJsonObject value = paste(all, {{u"to_its_layers"_s, toItsLayers}});
+            QCOMPARE(value[u"error"_s].toString(), u"limit"_s);
+            QCOMPARE(differenceOf(m_session->project(), before), QString());
+        }
+    }
+
+    void parametersWithoutAKind() {
+        QString svg = copied(u"v1"_s);
+        static const QRegularExpression kind(u" h:kind=\"[^\"]*\""_s);
+        QVERIFY(svg.contains(kind));
+        QCOMPARE(codes(paste(svg.remove(kind))), QStringList{u"not_live"_s});
+    }
+
+    // Only a file can bring such a name.
+    void emptyNameOfALayer() {
+        Project given = m_session->project();
+        Sheet changed = *given.sheets.front();
+        Layer unnamed = *changed.layers[1];
+        unnamed.name.clear();
+        changed.layers[1] = std::make_shared<const Layer>(std::move(unnamed));
+        given.sheets.front() = std::make_shared<const Sheet>(std::move(changed));
+        QCOMPARE(problems(given), QStringList());
+        Session source(registry(), given);
+        QString svg = copied(source, u"all"_s);
+        svg.replace(u"translate(0 "_s, u"translate(1 "_s); // through the import
+        const auto other = newSession();
+        const QJsonObject value = run(
+            *other, "svg.paste", {{u"on"_s, u"l1"_s}, {u"svg"_s, svg}, {u"to_its_layers"_s, true}});
+        QVERIFY(!value.contains(u"error"_s));
+        QCOMPARE(other->project().sheets.front()->layers.back()->name, QString());
+    }
+
+    // What somebody else added to our objects is not kept by an import, and it says so.
+    void saysWhatItLeavesOut() {
+        QString svg = copied(u"v1"_s);
+        svg.replace(u"viewBox"_s, u"data-x"_s);
+        const qsizetype root = svg.indexOf(u"<svg "_s);
+        const qsizetype path = svg.indexOf(u"<path "_s);
+        QVERIFY(root >= 0 && path > root);
+        svg.insert(path + 6, u"x:mine=\"1\" style=\"fill:none\" "_s);
+        svg.insert(root + 5, u"xmlns:x=\"urn:other\" "_s);
+        const QJsonObject value = paste(svg);
+        QVERIFY2(codes(value).contains(u"other_attributes"_s),
+                 qPrintable(codes(value).join(u' ') + value[u"message"_s].toString()));
+    }
+
+    // At every place where a paste asks whether to go on: stopped there, nothing has changed.
+    void cancelled() {
+        struct Watch final : RunWatch {
+            mutable int asked = 0;
+            int stop = 0;
+            bool isCancelled() const override { return ++asked == stop; }
+            void progress(std::optional<double>, const QString&) override {}
+            std::optional<Error> admit(const Reply&, const Project*) override { return {}; }
+        };
+        const QJsonObject args{{u"on"_s, u"l1"_s}, {u"svg"_s, copied(u"all"_s)}};
+        const Project before = m_session->project();
+        const auto revision = m_session->revision();
+        Watch whole;
+        {
+            const auto other = newSession();
+            QVERIFY(other->run(u"svg.paste"_s, args, Author::Mcp, 0, &whole));
+        }
+        QVERIFY(whole.asked > 0);
+        for (int stop = 1; stop <= whole.asked; ++stop) {
+            Watch watch;
+            watch.stop = stop;
+            const auto reply = m_session->run(u"svg.paste"_s, args, Author::Mcp, 0, &watch);
+            QVERIFY(!reply);
+            QCOMPARE(reply.error().code, u"cancelled"_s);
+            QCOMPARE(m_session->revision(), revision);
+            QCOMPARE(differenceOf(m_session->project(), before), QString());
+        }
     }
 
     // The parameters say what is drawn, though nothing says that nobody touched it.

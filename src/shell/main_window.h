@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
+#include "shell/clipboard.h"
 #include "shell/project_tab.h"
 
 #include <QHash>
-#include "shell/clipboard.h"
-
 #include <QMainWindow>
 #include <QPointer>
 #include <QProcess>

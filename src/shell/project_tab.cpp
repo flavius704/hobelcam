@@ -2566,40 +2566,56 @@ void ProjectTab::takeTo(Clipboard& clipboard, bool isCut) {
         return;
     }
     const QString file = folder->filePath(text("drawing.svg"));
-    // The clipboard keeps what it has if this is refused.
-    const auto done = [this, isCut, folder, file, coming = clipboard.coming(),
-                       to = &clipboard](const QJsonObject& result) {
-        QFile written(file);
-        if (!written.open(QIODevice::ReadOnly)) {
-            emit said(written.errorString() + u' ' +
+    // Gives what went wrong. The clipboard keeps what it has until then.
+    const auto put = [folder, coming = clipboard.coming(),
+                      to = &clipboard](const QString& written) -> std::optional<QString> {
+        QFile drawing(written);
+        if (!drawing.open(QIODevice::ReadOnly))
+            return drawing.errorString();
+        to->put(drawing.readAll());
+        drawing.remove();
+        return std::nullopt;
+    };
+    const auto done = [this, isCut, file, put](const QJsonObject& result) {
+        if (const auto problem = put(file)) {
+            emit said(*problem + u' ' +
                       (isCut ? tr("What was cut is not on the clipboard. Undo brings it back.")
                              : tr("Nothing was copied.")));
             return;
         }
-        to->put(written.readAll());
         const int total =
             result.value(text("value")).toObject().value(text("total")).toInt();
         emit said(isCut ? tr("%n object(s) cut.", nullptr, total)
                         : tr("%n object(s) copied.", nullptr, total));
     };
     // What is selected now, unless something before it is still going to select what it makes.
-    const auto act = [this, isCut, isLater, aim, failed, file, done,
+    const auto act = [this, isCut, isLater, aim, failed, file,
+                      before = folder->filePath(text("before.svg")), put, done,
                       now = isLater ? Taken() : takenBy(*aim)] {
         const Taken taken = isLater ? takenBy(*aim) : now;
         if (taken.ids.empty())
             return cameToNothing();
-        const QJsonObject args{{text("file"), file}};
         if (isCut) {
             // The host refuses it too, but does not know which name the person sees.
             if (!taken.locked.isNull())
                 return sayRefused(tr("The layer \"%1\" is locked.").arg(taken.locked) + u' ' +
                                   failed);
-            m_copy->change(taken.ids, text("svg.cut"), args, failed, done);
+            // The answer to the cut is lost if the host ends before it comes, and then nothing
+            // else would have the objects. So they are on the clipboard before the cut is sent:
+            // one command goes after the other. What the cut gives counts, as somebody can have
+            // changed them in between.
+            m_client->command(text("svg.copy"),
+                              {{text("objects"), taken.objects}, {text("file"), before}},
+                              [put, before](const ProjectClient::Outcome& outcome) {
+                                  // If this failed, the cut says so.
+                                  if (!refusal(outcome))
+                                      put(before);
+                              });
+            m_copy->change(taken.ids, text("svg.cut"), {{text("file"), file}}, failed, done);
             return;
         }
-        QJsonObject all = args;
-        all.insert(text("objects"), taken.objects);
-        m_client->command(text("svg.copy"), all,
+        m_client->command(text("svg.copy"),
+                          {{text("objects"), taken.objects}, {text("file"), file}},
                           [this, failed, done](const ProjectClient::Outcome& outcome) {
                               if (const auto* error = refusal(outcome))
                                   return sayRefused(error->message + u' ' + failed);

@@ -369,8 +369,13 @@ doc::Result<doc::Pasted> readClip(const doc::CommandContext& context,
             svg.remove(0, end + 2);
     if (!request.file.isEmpty()) {
         auto bytes = contentOf(context, request.file, io::SvgOptions{}.mostBytes);
-        if (!bytes)
-            return bytes.error();
+        if (!bytes) {
+            Error error = bytes.error();
+            // The window puts it in a file of its own, of which nobody knows.
+            if (error.code == u"limit")
+                error.message = QStringLiteral("The SVG is too large.");
+            return error;
+        }
         svg = std::move(bytes).value();
     }
     if (!context.goesOn(std::nullopt, QStringLiteral("Reading the SVG")))

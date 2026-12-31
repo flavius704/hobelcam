@@ -32,7 +32,8 @@ struct SvgNode {
     SvgNamespace space = SvgNamespace::Svg;
     QString name;
     std::vector<SvgAttribute> attributes;
-    QString text; // only of <style>
+    bool hasOthers = false; // attributes of programs that are not in SvgNamespace
+    QString text;           // only of <style>
     QString id;
     QSet<QString> classes;
     std::size_t parent = kNone;

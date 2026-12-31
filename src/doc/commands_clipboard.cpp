@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <iterator>
+#include <ranges>
 #include <utility>
 
 namespace hobel::doc::detail {
@@ -17,6 +18,8 @@ using geom::Vec2;
 
 // How many objects are handled between two questions whether the command goes on.
 constexpr std::int64_t kObjectsAtATime = 4096;
+// And how many segments, as one object can have very many.
+constexpr std::int64_t kSegmentsAtATime = 65536;
 
 Result<Sheet> copiedPart(const CommandContext& context, const Arguments& arguments) {
     const auto places = chosenObjects(context, arguments);
@@ -87,7 +90,8 @@ public:
 
 private:
     Result<bool> check(ObjectPtr& object) {
-        if (++m_done % kObjectsAtATime == 0 && !goesOn())
+        ++m_done;
+        if (++m_since >= kObjectsAtATime && !goesOn())
             return CommandContext::cancelled();
         if (const auto* group = std::get_if<Group>(&object->content)) {
             Group checked = *group;
@@ -100,10 +104,9 @@ private:
             return true;
         }
         const Path& path = std::get<Path>(object->content);
-        if (std::holds_alternative<std::monostate>(path.live) ||
-            m_pasted.unchanged.contains(object->id))
+        if (std::holds_alternative<std::monostate>(path.live))
             return true;
-        const auto fits = isAsItsParameters(path);
+        const auto fits = isAsItsParameters(path, m_pasted.unchanged.contains(object->id));
         if (!fits)
             return fits.error();
         // Without a check nobody knows. Then it stays, as when a project is opened.
@@ -119,9 +122,17 @@ private:
 
     // Nothing if that cannot be known here, for example because a font is missing. An error only
     // if the command is cancelled.
-    Result<std::optional<bool>> isAsItsParameters(const Path& path) {
+    Result<std::optional<bool>> isAsItsParameters(const Path& path, bool isUnchanged) {
+        for (const geom::Contour& contour : path.contours)
+            m_since += std::int64_t(contour.segments().size()) * kObjectsAtATime / kSegmentsAtATime;
+        if (m_since >= kObjectsAtATime && !goesOn())
+            return CommandContext::cancelled();
         if (const auto outline = outlineOf(path.live, path.matrix))
             return std::optional(geom::isSameOutline(path.contours, {*outline}));
+        // The font of the same name can be another version here. The outline is right then, and
+        // the text stays live, as when a project is opened.
+        if (isUnchanged)
+            return std::optional<bool>(true);
         const auto text = textOutline(m_context, path, m_parts.outliner, m_parts.curveOutliner);
         if (!goesOn())
             return CommandContext::cancelled();
@@ -129,7 +140,8 @@ private:
                     : std::nullopt;
     }
 
-    bool goesOn() const {
+    bool goesOn() {
+        m_since = 0;
         return m_context.goesOn(double(std::min(m_done, m_total)) / double(m_total),
                                 QStringLiteral("Checking the objects"));
     }
@@ -139,6 +151,7 @@ private:
     Pasted& m_pasted;
     std::int64_t m_total; // more than 0
     std::int64_t m_done = 0;
+    std::int64_t m_since = 0; // the work since the last question, in objects
 };
 
 Error lockedLayer(const Layer& layer, const char* argument) {
@@ -160,10 +173,11 @@ geom::Bounds boundsOf(const Pasted& pasted) {
     return all;
 }
 
-// Where the objects of one layer go.
+// What one layer of the sheet gets. Each is made once, as a drawing can have very many layers
+// that all go on one.
 struct Target {
     std::optional<std::size_t> place; // on the sheet before, or a new layer
-    PastedLayer* from = nullptr;
+    std::vector<const PastedLayer*> from;
 };
 
 Result<QJsonObject> paste(CommandContext& context, const Arguments& arguments,
@@ -215,9 +229,10 @@ Result<QJsonObject> paste(CommandContext& context, const Arguments& arguments,
     // Every layer is looked at before anything is pasted on one.
     const auto known = layersByName(before);
     std::vector<Target> targets;
+    std::vector<std::optional<std::size_t>> targetOf(before.layers.size());
     std::int64_t added = 0;
     for (PastedLayer& layer : pasted.layers) {
-        Target target{activeIndex, &layer};
+        Target target{activeIndex, {&layer}};
         if (toItsLayers && layer.isNamed) {
             layer.layer.name = storableName(layer.layer.name);
             if (const auto same = known.constFind(layer.layer.name); same != known.cend())
@@ -229,7 +244,15 @@ Result<QJsonObject> paste(CommandContext& context, const Arguments& arguments,
             ++added;
         else if (before.layers[*target.place]->locked)
             return lockedLayer(*before.layers[*target.place], source);
-        targets.push_back(target);
+        if (target.place) {
+            std::optional<std::size_t>& same = targetOf[*target.place];
+            if (same) {
+                targets[*same].from.push_back(&layer);
+                continue;
+            }
+            same = targets.size();
+        }
+        targets.push_back(std::move(target));
     }
     if (const auto room = roomForLayers(context.project(), added, source); !room)
         return room.error();
@@ -242,14 +265,16 @@ Result<QJsonObject> paste(CommandContext& context, const Arguments& arguments,
         move = geom::Transform::translation(arguments.pair("centre") -
                                             0.5 * (bounds.min + bounds.max));
     }
+    const auto objectsOf = [](const PastedLayer* layer) -> const std::vector<ObjectPtr>& {
+        return layer->layer.objects;
+    };
     std::vector<Id> ids;
     auto after = std::make_shared<Sheet>(before);
     QJsonArray layers;
     for (const Target& target : targets) {
-        const Layer& from = target.from->layer;
         std::vector<ObjectPtr> objects;
-        objects.reserve(from.objects.size());
-        for (const ObjectPtr& object : from.objects) {
+        for (const ObjectPtr& object :
+             target.from | std::views::transform(objectsOf) | std::views::join) {
             if (qint64(ids.size()) % kObjectsAtATime == 0 &&
                 !context.goesOn(std::nullopt, QStringLiteral("Placing the objects")))
                 return CommandContext::cancelled();
@@ -267,12 +292,14 @@ Result<QJsonObject> paste(CommandContext& context, const Arguments& arguments,
             ids.push_back(placed.value()->id);
             objects.push_back(std::move(placed).value());
         }
-        std::size_t place = target.place.value_or(after->layers.size());
+        const qint64 count = qint64(objects.size());
+        const std::size_t place = target.place.value_or(after->layers.size());
         if (target.place) {
             after->layers[place] = edited(*after->layers[place], [&](Layer& layer) {
                 std::ranges::move(std::move(objects), std::back_inserter(layer.objects));
             });
         } else {
+            const Layer& from = target.from.front()->layer;
             const auto created = newLayer(context, from.name, from.colour);
             if (!created)
                 return created.error();
@@ -287,7 +314,7 @@ Result<QJsonObject> paste(CommandContext& context, const Arguments& arguments,
                                       {QStringLiteral("name"), layer.name},
                                       {QStringLiteral("new"), !target.place.has_value()},
                                       {QStringLiteral("visible"), layer.visible},
-                                      {QStringLiteral("objects"), qint64(from.objects.size())}});
+                                      {QStringLiteral("objects"), count}});
     }
     context.project().sheets[sheetIndex] = std::move(after);
 
@@ -371,8 +398,8 @@ std::vector<Command> clipboardCommands(const ClipParts& parts) {
         {Field::integer("total", "How many top-level objects were pasted.").require(),
          Field::of(ValueType::Id, "ids", "The first 1024 of them.").many().require(),
          Field::of(ValueType::Object, "layers",
-                   "The first 1024 layers that got something, for each one of the SVG: id, name, "
-                   "new, visible, and objects, the number of them.")
+                   "The first 1024 layers that got something: id, name, new, visible, and objects, "
+                   "the number of them.")
              .many()
              .require(),
          Field::integer("layers_total", "How many of these there are.").require(),

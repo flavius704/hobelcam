@@ -20,10 +20,10 @@ namespace hobel::doc {
 struct ImportedObject {
     std::vector<geom::Contour> contours;
     // Only of our own SVG on the clipboard:
-    std::shared_ptr<const Path> live; // with its parameters, if they may still be right
-    std::optional<bool> isUnchanged;  // whether another program left it as it was, if known
+    std::shared_ptr<const Path> live = {}; // with its parameters, if they may still be right
+    std::optional<bool> isUnchanged = {};  // whether another program left it as it was, if known
     bool wasLive = false;             // and is an ordinary path now
-    std::optional<std::size_t> group; // in ImportedDrawing::groups
+    std::optional<std::size_t> group = {}; // in ImportedDrawing::groups
 };
 
 struct ImportedLayer {
@@ -33,7 +33,7 @@ struct ImportedLayer {
     bool visible = true;
     bool locked = false;
     std::vector<ImportedObject> objects; // back to front
-    std::optional<Layer> stored; // our own entry of it, without objects. Only on the clipboard
+    std::optional<Layer> stored = {}; // our own entry of it, without objects. Only on the clipboard
 };
 
 // Something that is not in the result as it was in the file, once for each kind of thing.
