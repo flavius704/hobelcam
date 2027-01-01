@@ -8,6 +8,7 @@
 #include "geom/transform.h"
 #include "text/anchors.h"
 #include "text/font_table.h"
+#include "text/glyf.h"
 
 #include <QFont>
 #include <QFontDatabase>
@@ -903,9 +904,10 @@ public:
             const auto glyphs = run.glyphIndexes();
             const auto starts = run.stringIndexes();
             // Spaced text has a run for every letter, and the table can be large.
-            if (!m_anchors || raw != m_anchorsOf) {
+            if (!m_anchors || raw != m_tablesOf) {
                 m_anchors.emplace(raw.fontTable("GPOS"));
-                m_anchorsOf = raw;
+                m_drawn.emplace(GlyfTables::of(raw));
+                m_tablesOf = raw;
             }
             const auto positions =
                 m_anchors->setRight(glyphs, line.accentedAt(starts), run.positions());
@@ -921,7 +923,8 @@ public:
                         m_missing << name;
                     continue;
                 }
-                const QPainterPath path = raw.pathForGlyph(glyphs[i]);
+                const auto drawn = m_drawn->path(glyphs[i]);
+                const QPainterPath path = drawn ? *drawn : raw.pathForGlyph(glyphs[i]);
                 if (path.isEmpty() && m_font.hasPictures) {
                     const auto characters = letter.toUcs4();
                     if (!std::all_of(characters.begin(), characters.end(), isBlank))
@@ -993,8 +996,9 @@ public:
 
 private:
     QString m_family;
-    QRawFont m_anchorsOf;
+    QRawFont m_tablesOf;
     std::optional<Anchors> m_anchors;
+    std::optional<GlyfOutlines> m_drawn;
     const Font& m_font;
     Converter m_converter;
     QSet<Placed> m_placed;
