@@ -245,7 +245,7 @@ private:
         shop.run("layer.set-active", {{str("id"), shop.client().view()->sheets[0].layers[1].id}});
         shop.run(how, {{str("id"), str("l1")}, {str(field), value}});
     }
-    void compareWithSlow(const char* program = HOBEL_PROGRAM) {
+    void compareWithSlow(const char* program = HOBEL_PROGRAM, const char* fault = nullptr) {
         QFETCH(const QStringList, orders);
         const auto drawn = [&](bool isAtOnce, QStringList& messages) {
             Shop shop(3, program);
@@ -299,6 +299,8 @@ private:
         const QStringList is = drawn(true, quickly);
         if (is != wanted)
             qInfo() << "slowly" << wanted << slowly << "at once" << is << quickly;
+        if (fault)
+            QEXPECT_FAIL("", fault, Abort);
         QCOMPARE(is, wanted);
     }
 
@@ -490,6 +492,108 @@ private slots:
         row("nothing, draw, cut", {"nothing", "draw", "Cut"});
     }
     void pastedFromNothing() { compareWithSlow(); }
+    // Something is about to be selected, but the person has chosen nothing since. So these orders
+    // are about nothing, and what follows them is about what was done before.
+    void orderedAboutNothing_data() {
+        QTest::addColumn<QStringList>("orders");
+        row("draw, nothing, group, arrow", {"draw", "nothing", "Group", "arrow"});
+        row("copy, paste, nothing, arrow, other one, arrow, cut",
+            {"first one", "Copy", "Paste", "nothing", "arrow", "other one", "arrow", "Cut"});
+    }
+    void orderedAboutNothing() { compareWithSlow(); }
+    void followedByUndo_data() {
+        QTest::addColumn<QStringList>("orders");
+        row("arrow", {"first one", "Copy", "Paste", "nothing", "arrow", "Undo"});
+        row("arrow, twice", {"first one", "Copy", "Paste", "nothing", "arrow", "Undo", "Undo"});
+        row("duplicate", {"first one", "Copy", "Paste", "nothing", "Duplicate", "Undo"});
+        row("delete", {"first one", "Copy", "Paste", "nothing", "Delete", "Undo"});
+        row("drawn", {"draw", "nothing", "arrow", "Undo"});
+        row("copy", {"first one", "Copy", "Paste", "Copy", "Undo"});
+    }
+    void followedByUndo() { compareWithSlow(HOBEL_PROGRAM, "Undo does nothing, see M5-78"); }
+    void followedByPaste_data() {
+        QTest::addColumn<QStringList>("orders");
+        row("copy", {"first one", "Copy", "Paste", "nothing", "Copy", "Paste"});
+        row("cut", {"first one", "Copy", "Paste", "nothing", "Cut", "Paste"});
+        row("paste again",
+            {"first one", "Cut", "Paste", "nothing", "Cut", "Paste", "shown", "Paste"});
+    }
+    void followedByPaste() { compareWithSlow(HOBEL_PROGRAM, "Paste is refused, see M5-78"); }
+    // Each that the menu has for what is selected, with nothing selected until the Paste comes.
+    void anyOrderFromNothing_data() {
+        QTest::addColumn<QStringList>("orders");
+        for (const char* order :
+             {"Copy", "Group", "Unite", "Send to Back", "Bring to Front",
+              "Rotate a Quarter to the Left", "Mirror Left and Right", "draw", "Redo"})
+            row(order, {"first ones", "Cut", "Paste", order, "arrow", "Paste"});
+        row("undo it", {"first ones", "Cut", "Paste", "arrow", "Undo", "Duplicate"});
+        row("other one", {"first one", "Cut", "Paste", "arrow", "other one", "arrow", "Cut"});
+        row("in a row", {"first one", "Cut", "Paste", "Cut", "Paste", "Duplicate", "Cut", "Paste"});
+    }
+    void anyOrderFromNothing() { compareWithSlow(); }
+    // What comes on the sheet that was left is not what is ordered about on the other one.
+    void orderedOnAnotherSheet() {
+        Shop shop(3);
+        shop.run("sheet.add", {{str("name"), str("Two")}});
+        QVERIFY(shop.settles());
+        shop.click({10, 25});
+        for (const char* order : {"Copy", "Paste"})
+            shop.act(str(order));
+        emit shop.window.findChild<SidePanel*>()->sheetAsked(shop.client().view()->sheets[1].id);
+        QTest::keyClick(&shop.canvas(), Qt::Key_Right);
+        for (const char* order : {"Cut", "Delete", "Rotate a Quarter to the Left"})
+            shop.act(str(order));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.drawing().size(), 4);
+        for (const QString& each : shop.drawing())
+            QVERIFY2(each.contains(str("0.00,10.00 ")), qPrintable(each));
+    }
+    // The key goes down before there is anything to move, and up after it has come.
+    void arrowHeldUntilItIsThere() {
+        Shop shop(1);
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        for (const char* order : {"Cut", "Paste"})
+            shop.act(str(order));
+        QTest::keyPress(&shop.canvas(), Qt::Key_Right);
+        QVERIFY(until([&] { return shop.drawing().size() == 1; }));
+        QTest::qWait(100);
+        QTest::keyPress(&shop.canvas(), Qt::Key_Right);
+        QTest::keyRelease(&shop.canvas(), Qt::Key_Right);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.drawing(), QStringList{str("12.00,10.00 62.00,40.00 *")});
+    }
+    // Whatever becomes of it, the menu does not go on offering orders about nothing.
+    void nothingComesAnyMore_data() {
+        QTest::addColumn<QStringList>("orders");
+        row("paste, undo", {"first one", "Copy", "Paste", "Undo"});
+        row("duplicate, undo", {"first one", "Duplicate", "Undo"});
+        row("draw, undo", {"draw", "Undo"});
+        row("strip, undo", {"first one", "take the tool", "copy with it", "Undo", "Select"});
+        row("paste, paste", {"first one", "Copy", "Paste", "Paste", "arrow", "Cut"});
+        row("nothing to unite", {"first one", "Unite"});
+        row("nothing to ungroup", {"first one", "Ungroup"});
+    }
+    void nothingComesAnyMore() {
+        for (const char* program : {HOBEL_PROGRAM, HOBEL_LATE_VIEWS_HOST}) {
+            QFETCH(const QStringList, orders);
+            Shop shop(3, program);
+            for (const QString& order : orders)
+                if (order == u"take the tool")
+                    shop.takeTransformTool();
+                else if (order == u"copy with it")
+                    shop.press("copyBy");
+                else
+                    shop.order(order);
+            QVERIFY(shop.settles());
+            QTest::keyClick(&shop.canvas(), Qt::Key_Escape);
+            QVERIFY(shop.settles());
+            QTest::qWait(50);
+            for (QAction* one : shop.window.findChildren<QAction*>())
+                if (one->text().section(u'\t', 0, 0).remove(u'&') == u"Cut")
+                    QVERIFY2(!one->isEnabled(), program);
+        }
+    }
     void undoneBeforeItIsThere_data() {
         QTest::addColumn<QStringList>("orders");
         // Undo takes back a Paste that still waits, and then nothing is selected, as later on.
