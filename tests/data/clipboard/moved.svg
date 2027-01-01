@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created with Inkscape (http://www.inkscape.org/) -->
+
+<svg
+   version="1.1"
+   id="svg1"
+   xml:space="preserve"
+   width="982.67719"
+   height="395.26328"
+   xmlns:h="urn:hobelcam:1"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg"><defs
+     id="defs1" /><g
+     id="l1"
+     transform="matrix(3.7795276,0,0,-3.7795276,-57.795277,428.05856)"><path
+       id="v1"
+       d="m 20.291667,8.6770833 h 90.000003 a 5,5 0 0 1 5,4.9999997 v 40 a 5,5 0 0 1 -5,5 H 20.291667 a 5,5 0 0 1 -5,-5 v -40 a 5,5 0 0 1 5,-4.9999997 z"
+       h:bulges="0.41421356237309503 0.41421356237309503 0.41421356237309503 0.41421356237309503"
+       h:kind="rectangle"
+       h:params="{&quot;x&quot;:10,&quot;y&quot;:10,&quot;width&quot;:100,&quot;height&quot;:50,&quot;radius&quot;:5,&quot;matrix&quot;:[1,0,0,1,0,0]}"
+       h:check="9616ca2fcfc3dd25b215c032b3887952c7dd5640" /><path
+       id="v2"
+       d="M 19.227214,113.25716 H 17.254557 V 98.677083 h 1.972657 v 6.943357 h 7.167968 v -6.943357 h 1.972657 v 14.580077 h -1.972657 v -5.97656 h -7.167968 z m 15.039062,0 H 32.29362 V 98.677083 h 1.972656 z"
+       h:kind="text"
+       h:params="{&quot;text&quot;:&quot;HI&quot;,&quot;family&quot;:&quot;DejaVu Sans&quot;,&quot;style&quot;:&quot;&quot;,&quot;weight&quot;:400,&quot;italic&quot;:false,&quot;em&quot;:20,&quot;align&quot;:&quot;left&quot;,&quot;letter_spacing&quot;:0,&quot;line_spacing&quot;:1.2,&quot;x&quot;:10,&quot;y&quot;:100,&quot;matrix&quot;:[1,0,0,1,0,0]}"
+       h:check="2e0279bb4e13d9ed52f7cf23be5cf4ae3a4136ff" /><g
+       id="v5"
+       h:group="1"
+       transform="translate(5.2916667,-1.3229167)"><path
+         id="v3"
+         d="m 200,10 h 40 v 30 h -40 z"
+         h:kind="rectangle"
+         h:params="{&quot;x&quot;:200,&quot;y&quot;:10,&quot;width&quot;:40,&quot;height&quot;:30,&quot;radius&quot;:0,&quot;matrix&quot;:[1,0,0,1,0,0]}"
+         h:check="9595a56519a3eb40ffc4779a4be4e6de1ad5bdf7" /><path
+         id="v4"
+         d="m 270,25 a 10,10 0 0 1 -20,0 10,10 0 0 1 20,0 z"
+         h:bulges="1 1"
+         h:kind="ellipse"
+         h:params="{&quot;cx&quot;:260,&quot;cy&quot;:25,&quot;rx&quot;:10,&quot;ry&quot;:10,&quot;matrix&quot;:[1,0,0,1,0,0]}"
+         h:check="514d333cdf9c36744293b59310015a70e5773c9b" /></g></g></svg>

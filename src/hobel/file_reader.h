@@ -15,4 +15,9 @@ namespace hobel::host {
 doc::Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
                                               const doc::ImportRequest& request);
 
+// What was copied, for svg.paste: a doc::ClipReader. SVG is recognised by its content. Refused with
+// not_svg for anything else, damaged if some of it is missing, and as the readers refuse.
+doc::Result<doc::Pasted> readClip(const doc::CommandContext& context,
+                                  const doc::ClipRequest& request);
+
 } // namespace hobel::host

@@ -7,6 +7,7 @@
 #include "geom/tolerance.h"
 #include "shell/canvas.h"
 #include "shell/check_panel.h"
+#include "shell/clipboard.h"
 #include "shell/draw_panel.h"
 #include "shell/import_dialog.h"
 #include "shell/letter_maker.h"
@@ -32,6 +33,7 @@
 #include <QSettings>
 #include <QSplitter>
 #include <QStackedLayout>
+#include <QTemporaryDir>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -1196,6 +1198,8 @@ void ProjectTab::showBroken() {
         }
         broken.ids = std::move(left);
     }
+    if (broken.known)
+        broken.ids.unite(newSince(*broken.known));
     for (const auto& each : m_aims)
         if (const auto aim = each.lock(); aim && aim->what == broken.before)
             aim->what.ids = broken.ids;
@@ -2338,22 +2342,26 @@ void ProjectTab::openImport(const QString& path) {
     m_importing->open();
 }
 
+IdSet ProjectTab::newSince(const proto::View& before) const {
+    IdSet known;
+    for (const proto::ViewSheet& sheet : before.sheets)
+        for (const proto::ViewLayer& layer : sheet.layers)
+            for (const proto::DrawablePtr& drawable : layer.drawables)
+                known.insert(drawable->id);
+    IdSet ids;
+    if (const proto::ViewSheet* sheet = shownSheet())
+        for (const proto::ViewLayer& layer : sheet->layers)
+            for (const proto::DrawablePtr& drawable : layer.drawables)
+                if (!known.contains(drawable->id))
+                    ids.insert(drawable->id);
+    return ids;
+}
+
 void ProjectTab::showImported() {
     // What follows leads to showView() again.
     Imported done = *std::exchange(m_imported, std::nullopt);
-    if (std::cmp_greater(done.total, done.ids.size())) {
-        // The rest is what was not there before.
-        IdSet known;
-        for (const proto::ViewSheet& sheet : done.before->sheets)
-            for (const proto::ViewLayer& layer : sheet.layers)
-                for (const proto::DrawablePtr& drawable : layer.drawables)
-                    known.insert(drawable->id);
-        if (const proto::ViewSheet* sheet = shownSheet())
-            for (const proto::ViewLayer& layer : sheet->layers)
-                for (const proto::DrawablePtr& drawable : layer.drawables)
-                    if (!known.contains(drawable->id))
-                        done.ids.insert(drawable->id);
-    }
+    if (std::cmp_greater(done.total, done.ids.size()))
+        done.ids.unite(newSince(*done.before));
     m_canvas->selectOnly(done.ids);
     m_canvas->reveal(done.bounds);
     m_canvas->setFocus();
@@ -2376,22 +2384,38 @@ void ProjectTab::exportSelected() {
         return;
     // What is hidden or locked too, as nothing happens to it. And now, not once the name is
     // chosen: others can change what is selected meanwhile.
-    QStringList ids;
-    bool isAll = true;
-    for (const proto::ViewLayer& layer : sheet->layers)
-        for (const proto::DrawablePtr& drawable : layer.drawables)
-            if (m_copy->selection()->contains(drawable->id))
-                ids << drawable->id;
-            else
-                isAll = false;
-    if (ids.isEmpty()) {
+    const Taken taken = takenBy({selection(), sheet->id});
+    if (taken.ids.empty()) {
         emit said(tr("What is selected is on another sheet."));
         return;
     }
+    askExport(
+        {tr("Export Selected"), {{text("sheet"), sheet->id}, {text("objects"), taken.objects}}},
+        nameToExport());
+}
+
+ProjectTab::Taken ProjectTab::takenBy(const Aim& aim) const {
+    Taken taken;
+    QStringList ids;
+    bool isAll = true;
+    for (const proto::ViewSheet& sheet : m_copy->view()->sheets) {
+        if (sheet.id != aim.sheet)
+            continue;
+        for (const proto::ViewLayer& layer : sheet.layers)
+            for (const proto::DrawablePtr& drawable : layer.drawables) {
+                if (!aim.what.ids.contains(drawable->id)) {
+                    isAll = false;
+                    continue;
+                }
+                ids << drawable->id;
+                taken.ids.push_back(drawable->id);
+                if (layer.locked)
+                    taken.locked = layer.name;
+            }
+    }
     // Naming each of very many would not fit into one message.
-    const QString objects = isAll ? text("sheet=") + sheet->id : ids.join(u' ');
-    askExport({tr("Export Selected"), {{text("sheet"), sheet->id}, {text("objects"), objects}}},
-              nameToExport());
+    taken.objects = isAll ? text("sheet=") + aim.sheet : ids.join(u' ');
+    return taken;
 }
 
 QString ProjectTab::nameToExport() const {
@@ -2486,6 +2510,10 @@ void ProjectTab::exported(const QString& path, const QJsonObject& value) {
                             static_cast<int>(value.value(text("total")).toInteger()))
                              .arg(QFileInfo(path).fileName());
     emit said(done);
+    tellMore(done, tr("Not exactly as in the project:"), value);
+}
+
+void ProjectTab::tellMore(const QString& done, const QString& about, const QJsonObject& value) {
     const QJsonArray notes = value.value(text("notes")).toArray();
     if (notes.isEmpty())
         return;
@@ -2504,9 +2532,173 @@ void ProjectTab::exported(const QString& path, const QJsonObject& value) {
     box->setAttribute(Qt::WA_DeleteOnClose);
     // The names of kinds of objects in it come from a file.
     box->setTextFormat(Qt::PlainText);
-    box->setText(done + text("\n\n") + tr("Not exactly as in the project:") + u'\n' +
-                 lines.join(u'\n'));
+    box->setText(done + text("\n\n") + about + u'\n' + lines.join(u'\n'));
     box->open();
+}
+
+// ---- The clipboard
+
+// A drawing goes between the window and the host in a file, as it can be larger than a message.
+// It is in a folder that nobody else can read, and is gone as soon as it was read.
+
+void ProjectTab::copySelected(Clipboard& clipboard) {
+    takeTo(clipboard, false);
+}
+
+void ProjectTab::cutSelected(Clipboard& clipboard) {
+    takeTo(clipboard, true);
+}
+
+void ProjectTab::takeTo(Clipboard& clipboard, bool isCut) {
+    m_canvas->leaveGesture(); // first, as the view may go with it
+    if (!isReady() || !shownSheet() || !hasSelection())
+        return;
+    const bool isLater = !m_coming.expired();
+    const auto aim = takeAim();
+    if (!isLater && takenBy(*aim).ids.empty()) {
+        emit said(tr("What is selected is on another sheet."));
+        return;
+    }
+    const QString failed = isCut ? tr("Nothing was cut.") : tr("Nothing was copied.");
+    const auto folder = std::make_shared<QTemporaryDir>();
+    if (!folder->isValid()) {
+        emit said(folder->errorString() + u' ' + failed);
+        return;
+    }
+    const QString file = folder->filePath(text("drawing.svg"));
+    // Gives what went wrong. The clipboard keeps what it has until then.
+    const auto put = [folder, coming = clipboard.coming(),
+                      to = &clipboard](const QString& written) -> std::optional<QString> {
+        QFile drawing(written);
+        if (!drawing.open(QIODevice::ReadOnly))
+            return drawing.errorString();
+        to->put(drawing.readAll());
+        drawing.remove();
+        return std::nullopt;
+    };
+    const auto done = [this, isCut, file, put](const QJsonObject& result) {
+        if (const auto problem = put(file)) {
+            emit said(*problem + u' ' +
+                      (isCut ? tr("What was cut is not on the clipboard. Undo brings it back.")
+                             : tr("Nothing was copied.")));
+            return;
+        }
+        const int total = result.value(text("value")).toObject().value(text("total")).toInt();
+        emit said(isCut ? tr("%n object(s) cut.", nullptr, total)
+                        : tr("%n object(s) copied.", nullptr, total));
+    };
+    // What is selected now, unless something before it is still going to select what it makes.
+    const auto act = [this, isCut, isLater, aim, failed, file, put, done,
+                      now = isLater ? Taken() : takenBy(*aim)] {
+        const Taken taken = isLater ? takenBy(*aim) : now;
+        if (taken.ids.empty())
+            return cameToNothing();
+        if (isCut) {
+            // The host refuses it too, but does not know which name the person sees.
+            if (!taken.locked.isNull())
+                return sayRefused(tr("The layer \"%1\" is locked.").arg(taken.locked) + u' ' +
+                                  failed);
+            // The answer to the cut is lost if the host ends before it comes, and then nothing
+            // else would have the objects. So they are on the clipboard before the cut is sent:
+            // one command goes after the other. What the cut gives counts, as somebody can have
+            // changed them in between. A preview and no copy, since it is refused where the cut
+            // is, and then the clipboard keeps what it has.
+            m_copy->change(taken.ids, text("svg.cut"), {{text("file"), file}}, failed, done,
+                           [put, file](const ProjectClient::Outcome& outcome) {
+                               // If this failed, the cut says so.
+                               if (!refusal(outcome))
+                                   put(file);
+                           });
+            return;
+        }
+        m_client->command(text("svg.copy"),
+                          {{text("objects"), taken.objects}, {text("file"), file}},
+                          [this, failed, done](const ProjectClient::Outcome& outcome) {
+                              if (const auto* error = refusal(outcome))
+                                  return sayRefused(error->message + u' ' + failed);
+                              done(std::get<QJsonObject>(outcome));
+                          });
+    };
+    inTurn({isLater ? Waiting::Kind::Selected
+            : isCut ? Waiting::Kind::Edit
+                    : Waiting::Kind::File,
+            act});
+}
+
+void ProjectTab::paste(Clipboard& clipboard, PasteTo to) {
+    m_canvas->leaveGesture(); // first, as the view may go with it
+    const proto::ViewLayer* layer = isReady() ? activeLayer() : nullptr;
+    if (!layer)
+        return;
+    QJsonObject args{{text("on"), layer->id}};
+    if (to == PasteTo::ItsLayers)
+        args.insert(text("to_its_layers"), true);
+    if (to == PasteTo::Pointer) {
+        const geom::Vec2 at = m_canvas->placeToPut();
+        args.insert(text("centre"), QJsonArray{at.x, at.y});
+    }
+    // An order after this one is about what is pasted.
+    const auto aim = takeAim();
+    clipboard.whenHere(this, [this, args, aim, coming = coming(), from = &clipboard]() mutable {
+        const QString failed = tr("Nothing was pasted.");
+        const QByteArray svg = from->drawing();
+        if (svg.isEmpty()) {
+            emit said(tr("There is no drawing on the clipboard."));
+            return;
+        }
+        const auto folder = std::make_shared<QTemporaryDir>();
+        QFile file(folder->filePath(text("drawing.svg")));
+        if (!folder->isValid() || !file.open(QIODevice::WriteOnly) ||
+            file.write(svg) != svg.size() || !file.flush()) {
+            emit said((folder->isValid() ? file.errorString() : folder->errorString()) + u' ' +
+                      failed);
+            return;
+        }
+        file.close();
+        args.insert(text("file"), file.fileName());
+        inTurn(
+            {Waiting::Kind::Edit, [this, args, aim, coming, folder, failed] {
+                 const auto reply = [this, aim, coming, folder, failed, before = m_client->view()](
+                                        const ProjectClient::Outcome& outcome) {
+                     if (const auto* error = refusal(outcome))
+                         return sayRefused(error->message + u' ' + failed);
+                     const QJsonObject& result = std::get<QJsonObject>(outcome);
+                     const QJsonObject value = result.value(text("value")).toObject();
+                     Broken made{result.value(text("revision")).toInteger(), {}, aim->what, coming};
+                     for (const QJsonValue& id : value.value(text("ids")).toArray())
+                         made.ids.insert(id.toString());
+                     if (std::cmp_greater(value.value(text("total")).toInteger(), made.ids.size()))
+                         made.known = before;
+                     m_broken = std::move(made);
+                     pasted(value);
+                     // The view with it comes later than the reply, or was here first.
+                     if (m_client->view())
+                         showView();
+                 };
+                 m_copy->run(text("svg.paste"), args, reply);
+             }});
+    });
+}
+
+void ProjectTab::pasted(const QJsonObject& value) {
+    QString done = tr("%n object(s) pasted.", nullptr, value.value(text("total")).toInt());
+    QStringList hidden;
+    for (const QJsonValue& layer : value.value(text("layers")).toArray())
+        if (!layer[text("visible")].toBool())
+            hidden << u'"' + layer[text("name")].toString() + u'"';
+    if (hidden.size() == 1)
+        done += u' ' + tr("The layer %1 is hidden, so what was pasted on it cannot be seen.")
+                           .arg(hidden.first());
+    else if (!hidden.isEmpty())
+        done += u' ' + tr("These layers are hidden, so what was pasted on them cannot be seen: %1.")
+                           .arg(hidden.join(text(", ")));
+    const QJsonArray notes = value.value(text("notes")).toArray();
+    if (notes.size() == 1) {
+        emit said(done + u' ' + notes.first()[text("message")].toString());
+        return;
+    }
+    emit said(done);
+    tellMore(done, tr("Not exactly as in the SVG:"), value);
 }
 
 // ---- Undo

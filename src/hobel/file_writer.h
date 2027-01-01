@@ -17,4 +17,7 @@ doc::Result<std::vector<doc::ImportNote>> writeDrawing(const doc::CommandContext
 doc::Result<bool> writeWholeFile(const doc::CommandContext& context, const QByteArray& bytes,
                                  const doc::FileRequest& request);
 
+// The SVG for the clipboard: a doc::ClipWriter.
+doc::Result<QByteArray> writeClip(const doc::Sheet& sheet);
+
 } // namespace hobel::host

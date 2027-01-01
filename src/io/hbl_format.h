@@ -20,6 +20,11 @@ inline constexpr int kMajorVersion = 1;
 
 inline constexpr char kSvgNamespace[] = "http://www.w3.org/2000/svg";
 inline constexpr char kHobelNamespace[] = "urn:hobelcam:1";
+inline constexpr char kInkscapeNamespace[] = "http://www.inkscape.org/namespaces/inkscape";
+// Pixels of SVG in a millimetre, 96 / 25.4. On the clipboard the drawing is scaled with this and
+// has no viewBox: Inkscape does not look at the viewBox of what it pastes and would take the
+// numbers for pixels. The coordinates stay millimetres.
+inline constexpr char kClipScale[] = "3.7795275590551181";
 inline constexpr char kXmlNamespace[] = "http://www.w3.org/XML/1998/namespace";
 
 inline constexpr char kMimetypeEntry[] = "mimetype";
@@ -58,6 +63,19 @@ StoredArc storedArc(geom::Vec2 start, geom::Vec2 end, double bulge);
 enum class SvgElement { Root, Wrapper, Layer, Group, Path };
 // Whether this version gives the attribute a meaning on the element, or a fixed value.
 bool isKnownAttribute(SvgElement element, QStringView namespaceUri, QStringView name);
+
+// The attributes h:layer, h:group and h:check, which only SVG on the clipboard has, see clipSvg(),
+// and those that name a layer for Inkscape.
+bool isClipAttribute(SvgElement element, QStringView namespaceUri, QStringView name);
+// Other programs hide things by it. A project keeps it and shows them all the same. SVG on the
+// clipboard never has it, so there it is the work of another program, see clipSvg().
+bool isLookAttribute(QStringView namespaceUri, QStringView name);
+// The name of a layer as inkscape:label has it: with a space for each character that XML lacks.
+QString layerLabel(const QString& name);
+// h:check of a path: whether another program changed any of these. All unescaped, and the bulges
+// empty if there are none.
+QByteArray pathCheck(QByteArrayView d, QByteArrayView bulges, QByteArrayView kind,
+                     QByteArrayView params);
 
 // h:kind of a live shape or text. Empty for an ordinary path.
 QString kindName(const doc::Live& live);

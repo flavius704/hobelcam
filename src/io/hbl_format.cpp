@@ -3,6 +3,8 @@
 
 #include "geom/compare.h"
 
+#include <QCryptographicHash>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -222,6 +224,47 @@ bool isKnownAttribute(SvgElement element, QStringView namespaceUri, QStringView 
         break;
     }
     return in({"id", "d"});
+}
+
+bool isClipAttribute(SvgElement element, QStringView namespaceUri, QStringView name) {
+    switch (element) {
+    case SvgElement::Layer:
+        return (namespaceUri == QLatin1String(kHobelNamespace) && name == u"layer") ||
+               (namespaceUri == QLatin1String(kInkscapeNamespace) &&
+                (name == u"groupmode" || name == u"label"));
+    case SvgElement::Group:
+        return namespaceUri == QLatin1String(kHobelNamespace) && name == u"group";
+    case SvgElement::Path:
+        return namespaceUri == QLatin1String(kHobelNamespace) && name == u"check";
+    case SvgElement::Root:
+    case SvgElement::Wrapper:
+        break;
+    }
+    return false;
+}
+
+bool isLookAttribute(QStringView namespaceUri, QStringView name) {
+    return namespaceUri.isEmpty() &&
+           (name == u"style" || name == u"display" || name == u"visibility");
+}
+
+QString layerLabel(const QString& name) {
+    QString label;
+    for (const char32_t c : name.toUcs4()) {
+        const QString one = QString::fromUcs4(&c, 1);
+        label += isXmlText(one) ? one : QStringLiteral(" ");
+    }
+    return label;
+}
+
+QByteArray pathCheck(QByteArrayView d, QByteArrayView bulges, QByteArrayView kind,
+                     QByteArrayView params) {
+    QCryptographicHash hash(QCryptographicHash::Sha1);
+    for (const QByteArrayView part : {d, bulges, kind, params}) {
+        hash.addData(part);
+        hash.addData(QByteArrayView("\n")); // which none of them has
+    }
+    return hash.result().toHex();
 }
 
 QString kindName(const doc::Live& live) {

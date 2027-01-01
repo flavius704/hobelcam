@@ -4,6 +4,8 @@
 #include "geom/compare.h"
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
+#include "io/hbl_format.h"
+#include "io/hbl_read.h"
 #include "io/import_builder.h"
 #include "io/svg_path.h"
 #include "io/svg_style.h"
@@ -75,6 +77,16 @@ constexpr std::array kTexts{
                "wrong place.",
                "%1 \"%2\" elements have a transform that is not understood. They may be in the "
                "wrong place."},
+    ImportText{"pixels", "The size is given in pixels. They were taken as 1/96 inch, 0.2646 mm.",
+               ""},
+    ImportText{"deep_groups",
+               "1 group is inside too many others. What it holds is in the one around it.",
+               "%1 groups are inside too many others. What they hold is in the ones around them."},
+    ImportText{"other_attributes",
+               "1 object or layer has something of a newer HobelCAM or of another program, which "
+               "was left out.",
+               "%1 objects or layers have something of a newer HobelCAM or of another program, "
+               "which was left out."},
     ImportText{"styles",
                "The style \"%2\" is not understood. Something may be hidden, or have another "
                "colour.",
@@ -124,6 +136,8 @@ struct Around {
     Viewport viewport;
     Window* window = nullptr;
     std::optional<std::size_t> layer;
+    std::optional<std::size_t> group; // of ours
+    int groups = 0;                   // around it
     bool hidden = false;
     bool copy = false; // of a "use" element
     int depth = 0;
@@ -146,6 +160,10 @@ private:
     bool drawUse(std::size_t node, const Around& around);
     bool drawInView(std::size_t node, Around around, const SvgNode* use);
     bool drawShape(std::size_t node, const Around& around);
+    void noteOthers(const SvgNode& node, SvgElement element);
+    // As it was, if it is one of our paths and only our own transforms are around it.
+    std::shared_ptr<const doc::Path> ownPath(const SvgNode& node, const Around& around,
+                                             std::optional<bool>& isUnchanged) const;
     // Of the views that do not show all of it.
     // False when a limit is passed.
     bool noteWindows(const std::vector<geom::Contour>& contours, Window* window);
@@ -290,7 +308,11 @@ bool Reader::drawShape(std::size_t index, const Around& around) {
 
     std::vector<geom::Contour> contours;
     qint64 tinyPieces = 0;
-    for (const SvgSubpath& subpath : outline->subpaths) {
+    std::optional<bool> isUnchanged;
+    const std::shared_ptr<const doc::Path> own = ownPath(node, around, isUnchanged);
+    if (own)
+        contours = own->contours;
+    for (const SvgSubpath& subpath : own ? std::vector<SvgSubpath>() : outline->subpaths) {
         CleanContour clean = cleanContour(subpath.segments, subpath.closed);
         if (clean.contour) {
             contours.push_back(*std::move(clean.contour));
@@ -338,6 +360,18 @@ bool Reader::drawShape(std::size_t index, const Around& around) {
         return true;
     case ImportBuilder::Added::Yes:
         break;
+    }
+    if (m_options.isClipboard) {
+        doc::ImportedObject& added = m_builder.layers()[layer].objects.back();
+        added.group = around.group;
+        if (own && !std::holds_alternative<std::monostate>(own->live)) {
+            added.live = own;
+            added.isUnchanged = isUnchanged;
+        } else {
+            added.wasLive = node.attribute(u"kind", SvgNamespace::Hobel) ||
+                            node.attribute(u"params", SvgNamespace::Hobel);
+        }
+        noteOthers(node, SvgElement::Path);
     }
     if (colour)
         m_layerHasColour[layer] = 1;
@@ -559,6 +593,17 @@ bool Reader::draw(std::size_t index, const Around& around) {
         if (const std::optional<QString> name = layerNameOf(node)) {
             inside.layer = addLayer(node, *name, around, inside.look.displayed);
             inside.look.displayed = true;
+            inside.group.reset();
+            inside.groups = 0;
+        } else if (m_options.isClipboard && node.attribute(u"group", SvgNamespace::Hobel)) {
+            noteOthers(node, SvgElement::Group);
+            if (inside.groups < doc::kDeepestGroup) {
+                inside.group = m_builder.groups().size();
+                ++inside.groups;
+                m_builder.groups().push_back(around.group);
+            } else {
+                m_builder.note("deep_groups");
+            }
         }
     }
     inside.hidden = around.hidden || !inside.look.displayed;
@@ -611,6 +656,9 @@ QString Reader::freeName(const QString& name, std::optional<std::size_t> parent)
     QString wanted = name.simplified();
     if (wanted.isEmpty())
         wanted = QStringLiteral("Layer");
+    // Objects from the clipboard look for the layer of this name, so it stays as it is.
+    if (m_options.isClipboard)
+        return wanted;
     // A long name before each of many layers would fill the memory.
     if (m_names.contains(wanted) && parent)
         if (const QString& outer = m_builder.layers()[*parent].name; outer.size() <= kLongestBefore)
@@ -632,6 +680,15 @@ std::size_t Reader::addLayer(const SvgNode& node, const QString& name, const Aro
     layer.name = freeName(name, around.layer);
     layer.visible = displayed;
     layer.locked = node.value(u"insensitive", SvgNamespace::Sodipodi) == u"true";
+    if (const QString* entry = node.attribute(u"layer", SvgNamespace::Hobel);
+        entry && m_options.isClipboard) {
+        layer.stored = readLayerEntry(entry->toUtf8());
+        // Another program can have changed the name that it shows.
+        const QString* label = node.attribute(u"label", SvgNamespace::Inkscape);
+        if (layer.stored && label && *label != layerLabel(layer.stored->name))
+            layer.stored->name = layer.name;
+        noteOthers(node, SvgElement::Layer);
+    }
     std::vector<ImportedLayer>& layers = m_builder.layers();
     if (around.layer) {
         layer.visible = layer.visible && layers[*around.layer].visible;
@@ -640,6 +697,41 @@ std::size_t Reader::addLayer(const SvgNode& node, const QString& name, const Aro
     layers.push_back(std::move(layer));
     m_layerHasColour.push_back(0);
     return layers.size() - 1;
+}
+
+// What a project keeps of our own elements without knowing it, but an import does not.
+void Reader::noteOthers(const SvgNode& node, SvgElement element) {
+    const auto isOurs = [](const SvgAttribute& each) { return each.space == SvgNamespace::Hobel; };
+    const auto isNew = [&](const SvgAttribute& each) {
+        const QString uri = QLatin1String(kHobelNamespace);
+        return isOurs(each) && !isKnownAttribute(element, uri, each.name) &&
+               !isClipAttribute(element, uri, each.name);
+    };
+    if (std::ranges::any_of(node.attributes, isNew) ||
+        (node.hasOthers && std::ranges::any_of(node.attributes, isOurs)))
+        m_builder.note("other_attributes");
+}
+
+std::shared_ptr<const doc::Path> Reader::ownPath(const SvgNode& node, const Around& around,
+                                                 std::optional<bool>& isUnchanged) const {
+    const auto own = [&](QStringView name) -> std::optional<QByteArray> {
+        const QString* value = node.attribute(name, SvgNamespace::Hobel);
+        return value ? std::optional(value->toUtf8()) : std::nullopt;
+    };
+    const Transform& t = around.toSheet;
+    if (!m_options.isClipboard || around.copy || node.name != u"path" ||
+        (!node.attribute(u"bulges", SvgNamespace::Hobel) &&
+         !node.attribute(u"kind", SvgNamespace::Hobel)) ||
+        !geom::isSame(Vec2{t.a, t.b}, {1, 0}, geom::tol::kSameWay) ||
+        !geom::isSame(Vec2{t.c, t.d}, {0, 1}, geom::tol::kSameWay) ||
+        !geom::isSame({t.e, t.f}, Vec2{}))
+        return {};
+    PathRead read = readPath(
+        {node.value(u"d").toUtf8(), own(u"bulges"), own(u"kind"), own(u"params"), own(u"check")});
+    if (read.error)
+        return {};
+    isUnchanged = read.isUnchanged;
+    return std::make_shared<const doc::Path>(std::move(read.path));
 }
 
 // Where the page of the file comes to on the sheet, and how large it is.
@@ -682,8 +774,18 @@ void Reader::placePage() {
                 tall = isPhysical(height) ? height->value : height->value * pixel;
         }
     }
-    m_known = said || m_options.millimetresPerUnit;
-    if (const std::optional<double> given = m_options.millimetresPerUnit; given || !said) {
+    std::optional<double> given = m_options.millimetresPerUnit;
+    if (m_options.isClipboard && !given && !said) {
+        given = pixel;
+        // One with a box can be drawn at another size. A percentage says nothing here.
+        if (box && (width || height))
+            given = pixel * (width ? width->value / box->width : height->value / box->height);
+        // Inkscape means it so, and copies nothing else.
+        if (!m_tree.namespaces.contains(QLatin1String(kInkscapeNamespace)))
+            m_builder.note("pixels");
+    }
+    m_known = said || given;
+    if (given || !said) {
         const double unit = given.value_or(1);
         if (said && std::abs(*said / unit - 1) > 1e-6)
             m_builder.note("other_units", roundedText(*said) + QStringLiteral(" mm"));

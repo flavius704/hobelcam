@@ -540,6 +540,10 @@ public:
     std::optional<FileError> error;
     std::vector<HblNote> notes;
     bool repaired = false;
+    // As in SheetSvg.
+    QSet<doc::Id> unchanged;
+    QSet<doc::Id> changed;
+    bool isClip = false; // in the form for the clipboard, see kClipScale
 
     VectorsReader(QByteArrayView text, const doc::Sheet& sheet, Ids& ids, Totals& totals)
         : m_xml(text), m_sheet(sheet), m_entry(vectorsEntry(sheet.id)), m_ids(ids),
@@ -553,6 +557,11 @@ public:
             layers.push_back(*layer);
         if (!root(sheet, layers) || (m_xml.next() != Token::Finished && !failXml()))
             return std::nullopt;
+        // Nothing else says what is meant here, so it counts what other programs show.
+        if (m_page && isClip) {
+            unsupported(QStringLiteral("The page or a layer was changed."));
+            return std::nullopt;
+        }
         for (std::size_t i = 0; i < layers.size(); ++i)
             sheet.layers[i] = std::make_shared<const doc::Layer>(std::move(layers[i]));
 
@@ -585,8 +594,38 @@ public:
         return sheet;
     }
 
+    // One path without the SVG around it.
+    PathRead read(const PathAttributes& attributes) {
+        const auto given = [](const std::optional<QByteArray>& value) {
+            return value ? std::optional(Value{*value, 0, value->size()}) : std::nullopt;
+        };
+        PathRead result;
+        if (!path(result.path, {},
+                  {Value{attributes.d, 0, attributes.d.size()}, given(attributes.bulges),
+                   given(attributes.kind), given(attributes.params), given(attributes.check)}))
+            result.error = std::move(error);
+        if (attributes.check)
+            result.isUnchanged = !unchanged.isEmpty();
+        result.repairedArcs = !m_arcs.empty();
+        return result;
+    }
+
 private:
     using Token = XmlReader::Token;
+
+    // Of an attribute.
+    struct Value {
+        QByteArrayView text;
+        qint64 offset = 0;
+        qint64 size = 0; // as written
+    };
+    struct Values {
+        std::optional<Value> d;
+        std::optional<Value> bulges;
+        std::optional<Value> kind;
+        std::optional<Value> params;
+        std::optional<Value> check;
+    };
 
     // All give false, so that they can end a function.
     bool fail(const char* code, const QString& problem, const doc::Id& object, qint64 offset) {
@@ -635,6 +674,12 @@ private:
                 return &attribute;
         return nullptr;
     }
+    std::optional<Value> value(const char* name, const char* uri = kHobelNamespace) {
+        const XmlAttribute* attribute = find(name, uri);
+        return attribute
+                   ? std::optional(Value{attribute->value, attribute->offset, attribute->size})
+                   : std::nullopt;
+    }
     bool has(const char* name, QByteArrayView value) {
         const XmlAttribute* attribute = find(name);
         return attribute && attribute->value == value;
@@ -667,6 +712,9 @@ private:
                 continue;
             if (attribute.namespaceUri.isEmpty() && name == u"transform")
                 return unsupported(QStringLiteral("An element has a transform."), id);
+            // Only of another program, which shows the drawing by it.
+            if (isClip && isLookAttribute(attribute.namespaceUri, name))
+                return unsupported(QStringLiteral("An element looks another way."), id);
             others.push_back({attribute.namespaceUri, name, QString::fromUtf8(attribute.value),
                               QString::fromUtf8(attribute.prefix)});
             used.insert(others.back().prefix);
@@ -698,7 +746,12 @@ private:
             return attribute && attribute->value.endsWith("mm") &&
                    numberIn(QByteArrayView(attribute->value).chopped(2)) == expected;
         };
+        // With the scale of the clipboard it would mean another size.
+        if (isClip && find("viewBox"))
+            return isStrange();
         const auto viewBox = [&] {
+            if (isClip)
+                return true;
             const XmlAttribute* attribute = find("viewBox");
             Words words(attribute ? QByteArrayView(attribute->value) : QByteArrayView());
             for (const double expected : {0.0, 0.0, sheet.size.width, sheet.size.height})
@@ -723,8 +776,9 @@ private:
         return wrapped || wrong(QStringLiteral("The group around the layers is missing."));
     }
 
-    // "translate(0 H) scale(1 -1)". The coordinates are those before it, so its H need not
-    // be right, but any other transform would give them another meaning.
+    // "translate(0 H) scale(1 -1)", on the clipboard behind "scale(kClipScale)". The coordinates
+    // are those before it, so its H need not be right, but any other transform would give them
+    // another meaning.
     bool flip(double height) {
         const XmlAttribute* attribute = find("transform");
         if (!attribute)
@@ -733,6 +787,8 @@ private:
         for (const char c : {'(', ')', ','})
             text.replace(c, ' ');
         Words words(text);
+        if (isClip && (words.next() != "scale" || words.next() != kClipScale))
+            return false;
         if (words.next() != "translate" || numberIn(words.next()) != 0.0)
             return false;
         const auto stored = numberIn(words.next());
@@ -821,7 +877,9 @@ private:
                 object.content = std::move(content);
             } else {
                 doc::Path content;
-                if (!path(content, object.id))
+                if (!path(content, object.id,
+                          {value("d", ""), value("bulges"), value("kind"), value("params"),
+                           value("check")}))
                     return false;
                 object.content = std::move(content);
                 const Token end = m_xml.next();
@@ -873,13 +931,12 @@ private:
     }
 
     // The attributes of a path.
-    bool path(doc::Path& path, const doc::Id& id) {
-        const XmlAttribute* d = find("d");
+    bool path(doc::Path& path, const doc::Id& id, const Values& values) {
+        const auto& [d, stored, kind, params, check] = values;
         if (!d)
             return wrong(QStringLiteral("The object has no outline."), id);
-        const XmlAttribute* stored = find("bulges", kHobelNamespace);
         bool wasRepaired = false;
-        auto contours = outline(d->value, stored ? std::optional(stored->value) : std::nullopt, id,
+        auto contours = outline(d->text, stored ? std::optional(stored->text) : std::nullopt, id,
                                 d->offset, wasRepaired);
         if (!contours)
             return false;
@@ -887,19 +944,21 @@ private:
         if (wasRepaired)
             m_arcs.push_back(id);
 
-        const XmlAttribute* kind = find("kind", kHobelNamespace);
-        const XmlAttribute* params = find("params", kHobelNamespace);
         if (!kind && !params)
             return true;
         if (!kind || !params)
             return wrong(QStringLiteral("The object has a kind without parameters, or parameters "
                                         "without a kind."),
                          id);
-        return parameters(path, QString::fromUtf8(kind->value), *params, id);
+        if (check) {
+            const QByteArray right = pathCheck(d->text, stored ? stored->text : QByteArrayView(),
+                                               kind->text, params->text);
+            (check->text == right ? unchanged : changed).insert(id);
+        }
+        return parameters(path, QString::fromUtf8(kind->text), *params, id);
     }
 
-    bool parameters(doc::Path& path, const QString& kind, const XmlAttribute& params,
-                    const doc::Id& id) {
+    bool parameters(doc::Path& path, const QString& kind, const Value& params, const doc::Id& id) {
         if (params.size > kLargestParameters)
             return tooMany("Bytes in the parameters of an object", params.size, kLargestParameters,
                            id);
@@ -913,7 +972,7 @@ private:
             }
             return false;
         };
-        const ParsedJson json = parseJson(params.value);
+        const ParsedJson json = parseJson(params.text.toByteArray());
         if (json.error)
             return refuse(*json.error);
         std::optional<FileError> problem;
@@ -991,6 +1050,12 @@ private:
     std::vector<doc::Id> m_unknown;
 };
 
+// Never taken by the ids of a project, so that any number is fine.
+doc::NextIds allIds() {
+    constexpr qint64 most = std::numeric_limits<qint64>::max();
+    return {most, most, most};
+}
+
 std::optional<doc::Colour> colourIn(const QString& text) {
     const auto digit = [](QChar c) {
         return c >= u'0' && c <= u'9'   ? c.unicode() - u'0'
@@ -1008,6 +1073,27 @@ std::optional<doc::Colour> colourIn(const QString& text) {
         parts[std::size_t(i)] = 16 * high + low;
     }
     return doc::Colour{std::uint8_t(parts[0]), std::uint8_t(parts[1]), std::uint8_t(parts[2])};
+}
+
+// The entry of a layer in sheet.json.
+doc::Layer layerIn(const JsonValue& value, const QString& entry, const doc::Id& sheet, Ids& ids,
+                   std::optional<FileError>& error) {
+    doc::Layer layer;
+    Members own(value, entry, error);
+    own.of(sheet);
+    layer.id = own.string("id");
+    if (const auto problem = ids.take(layer.id, doc::IdKind::Layer))
+        own.fail(value, *problem);
+    own.of(layer.id);
+    layer.name = own.title("name");
+    const auto colour = colourIn(own.string("colour"));
+    if (!colour)
+        own.fail(value, QStringLiteral("The colour is not written as #RRGGBB."));
+    layer.colour = colour.value_or(doc::Colour{});
+    layer.visible = own.boolean("visible");
+    layer.locked = own.boolean("locked");
+    layer.unknown = own.rest();
+    return layer;
 }
 
 // Only the first bytes: the size of the image and that it is a PNG at all.
@@ -1202,21 +1288,7 @@ private:
         for (const JsonValue& value : layers) {
             if (m_error)
                 return sheet;
-            doc::Layer layer;
-            Members own(value, entry, m_error);
-            own.of(id);
-            layer.id = own.string("id");
-            if (const auto problem = m_ids.take(layer.id, doc::IdKind::Layer))
-                own.fail(value, *problem);
-            own.of(layer.id);
-            layer.name = own.title("name");
-            const auto colour = colourIn(own.string("colour"));
-            if (!colour)
-                own.fail(value, QStringLiteral("The colour is not written as #RRGGBB."));
-            layer.colour = colour.value_or(doc::Colour{});
-            layer.visible = own.boolean("visible");
-            layer.locked = own.boolean("locked");
-            layer.unknown = own.rest();
+            doc::Layer layer = layerIn(value, entry, id, m_ids, m_error);
             active = active || layer.id == sheet.activeLayer;
             sheet.layers.push_back(std::make_shared<const doc::Layer>(std::move(layer)));
         }
@@ -1297,6 +1369,123 @@ private:
 
 HblRead readHbl(std::vector<ZipEntry> entries, const WriterInfo& writer) {
     return Reader(std::move(entries)).read(writer);
+}
+
+std::optional<doc::Layer> readLayerEntry(const QByteArray& text) {
+    const ParsedJson json = parseJson(text);
+    if (json.error)
+        return std::nullopt;
+    Ids ids;
+    ids.next = allIds();
+    std::optional<FileError> error;
+    doc::Layer layer = layerIn(json.root, {}, {}, ids, error);
+    return error ? std::nullopt : std::optional(std::move(layer));
+}
+
+PathRead readPath(const PathAttributes& attributes) {
+    const doc::Sheet none;
+    Ids ids;
+    Totals totals;
+    return VectorsReader({}, none, ids, totals).read(attributes);
+}
+
+namespace {
+
+// The size and the layers that the SVG names, for the reader that compares them with it.
+std::optional<doc::Sheet> frameOf(QByteArrayView text, Ids& ids,
+                                  std::optional<FileError>& tooMany) {
+    using Token = XmlReader::Token;
+    doc::Sheet sheet;
+    sheet.id = QStringLiteral("s1");
+    XmlReader xml(text);
+    for (Token token = xml.next(); token != Token::Finished; token = xml.next()) {
+        if (token == Token::Failed)
+            return std::nullopt;
+        // The root, the group that turns the y axis up, and the layers.
+        if (token != Token::Start || xml.depth() > 3 || xml.depth() == 2)
+            continue;
+        for (const XmlAttribute& attribute : xml.attributes()) {
+            if (xml.depth() == 1 && attribute.namespaceUri.isEmpty() &&
+                (attribute.name == "width" || attribute.name == "height") &&
+                attribute.value.endsWith("mm")) {
+                if (const auto size = numberIn(QByteArrayView(attribute.value).chopped(2)))
+                    (attribute.name == "width" ? sheet.size.width : sheet.size.height) = *size;
+            } else if (xml.depth() == 3 && attribute.name == "layer" &&
+                       attribute.namespaceUri == QLatin1String(kHobelNamespace)) {
+                const ParsedJson json = parseJson(attribute.value);
+                std::optional<FileError> error = json.error;
+                doc::Layer layer;
+                if (!error)
+                    layer = layerIn(json.root, {}, {}, ids, error);
+                if (error)
+                    return std::nullopt;
+                if (qint64(sheet.layers.size()) >= doc::kMostLayers) {
+                    tooMany = overLimit("Layers", doc::kMostLayers + 1, doc::kMostLayers, {});
+                    return std::nullopt;
+                }
+                sheet.layers.push_back(std::make_shared<const doc::Layer>(std::move(layer)));
+            }
+        }
+    }
+    return sheet;
+}
+
+void takeOff(SvgElement element, doc::Attributes& attributes) {
+    std::erase_if(attributes, [element](const doc::Attribute& attribute) {
+        return isClipAttribute(element, attribute.namespaceUri, attribute.name);
+    });
+}
+
+doc::ObjectPtr withoutClip(const doc::ObjectPtr& object) {
+    doc::Object plain = *object;
+    if (auto* group = std::get_if<doc::Group>(&plain.content)) {
+        takeOff(SvgElement::Group, plain.unknown);
+        for (doc::ObjectPtr& child : group->children)
+            child = withoutClip(child);
+    } else {
+        takeOff(SvgElement::Path, plain.unknown);
+    }
+    return std::make_shared<const doc::Object>(std::move(plain));
+}
+
+} // namespace
+
+SheetSvg readSheetSvg(QByteArrayView text) {
+    SheetSvg result;
+    Ids ids;
+    ids.next = allIds();
+    const std::optional<doc::Sheet> frame = frameOf(text, ids, result.error);
+    if (result.error)
+        return result;
+    if (!frame || frame->layers.empty()) {
+        result.error = failure("unsupported", QStringLiteral("The layers are not named."), {});
+        return result;
+    }
+    Totals totals;
+    VectorsReader reader(text, *frame, ids, totals);
+    reader.isClip = true;
+    std::optional<doc::Sheet> sheet = reader.read();
+    if (!sheet) {
+        result.error = std::move(reader.error);
+        return result;
+    }
+    for (doc::LayerPtr& layer : sheet->layers) {
+        doc::Layer plain = *layer;
+        // The name that people see in a text editor.
+        for (const doc::Attribute& attribute : plain.unknownAttributes)
+            if (attribute.namespaceUri == QLatin1String(kInkscapeNamespace) &&
+                attribute.name == u"label" && attribute.value != layerLabel(plain.name))
+                plain.name = attribute.value;
+        takeOff(SvgElement::Layer, plain.unknownAttributes);
+        for (doc::ObjectPtr& object : plain.objects)
+            object = withoutClip(object);
+        layer = std::make_shared<const doc::Layer>(std::move(plain));
+    }
+    result.sheet = *std::move(sheet);
+    result.notes = std::move(reader.notes);
+    result.unchanged = std::move(reader.unchanged);
+    result.changed = std::move(reader.changed);
+    return result;
 }
 
 } // namespace hobel::io

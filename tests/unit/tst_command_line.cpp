@@ -61,8 +61,15 @@ const doc::Registry& commands() {
                                  const doc::FileRequest&) -> doc::Result<bool> {
             qFatal("Nothing here may write a file");
         };
-        if (!doc::addProgramCommands(all,
-                                     {noFonts, noCurves, noFiles, noWriting, noPictures, noSaving}))
+        const auto noCopying = [](const doc::Sheet&) -> doc::Result<QByteArray> {
+            qFatal("Nothing here may copy");
+        };
+        const auto noPasting = [](const doc::CommandContext&,
+                                  const doc::ClipRequest&) -> doc::Result<doc::Pasted> {
+            qFatal("Nothing here may paste");
+        };
+        if (!doc::addProgramCommands(all, {noFonts, noCurves, noFiles, noWriting, noPictures,
+                                           noSaving, noCopying, noPasting}))
             qFatal("The commands do not fit together");
         return all;
     }();

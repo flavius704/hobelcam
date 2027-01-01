@@ -62,8 +62,15 @@ const doc::Registry& commands() {
                                  const doc::FileRequest&) -> doc::Result<bool> {
             qFatal("Nothing here may write a file");
         };
-        if (!doc::addProgramCommands(all,
-                                     {noFonts, noCurves, noFiles, noWriting, noPictures, noSaving}))
+        const auto noCopying = [](const doc::Sheet&) -> doc::Result<QByteArray> {
+            qFatal("Nothing here may copy");
+        };
+        const auto noPasting = [](const doc::CommandContext&,
+                                  const doc::ClipRequest&) -> doc::Result<doc::Pasted> {
+            qFatal("Nothing here may paste");
+        };
+        if (!doc::addProgramCommands(all, {noFonts, noCurves, noFiles, noWriting, noPictures,
+                                           noSaving, noCopying, noPasting}))
             qFatal("The commands do not fit together");
         // Only the slow host knows them.
         for (const char* name : {"test.slow", "test.deaf"}) {
@@ -589,6 +596,7 @@ private slots:
             {str("shape.rectangle"), obj({{"object", "v1"}, {"width", 7}})},
             {str("shape.star"), obj({{"object", "v1"}, {"outer", 7}})},
             {str("shape.text"), obj({{"object", "v1"}, {"em", 7}})},
+            {str("svg.paste"), obj({{"on", "l1"}, {"file", file("w/a.svg")}})},
             {str("transform.move"), obj({{"objects", "v1"}, {"by", QJsonArray{1, 2}}})}};
         int done = 0;
         for (const doc::Command* command : commands().all()) {

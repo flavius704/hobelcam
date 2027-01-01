@@ -49,6 +49,8 @@ public:
     void reveal(const geom::Bounds& area);
     // The same scale with this place in the middle, unless it is in the picture already.
     void show(geom::Vec2 place);
+    // Under the pointer, or in the middle of the picture if it is somewhere else.
+    geom::Vec2 placeToPut() const;
     void lookCloser(geom::Vec2 place);
     // Circles around places that the person is to look at. Gone when another sheet is shown.
     void setPlaces(std::vector<geom::Vec2> places);
@@ -199,6 +201,7 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void enterEvent(QEnterEvent* event) override;
     void leaveEvent(QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
@@ -324,6 +327,7 @@ private:
     bool m_takesClick = false;
     bool m_isHolding = false;
     bool m_wasTaken = false;          // the last click
+    std::optional<QPointF> m_mouse;   // where the pointer is while it is over the canvas
     std::optional<QPointF> m_pointer; // while it is over the canvas and picks or points
     Marks m_pointed;
     std::optional<geom::Vec2> m_reference;

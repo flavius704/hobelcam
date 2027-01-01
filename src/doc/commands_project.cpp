@@ -178,6 +178,11 @@ Result<bool> addProgramCommands(Registry& registry, ProgramParts parts) {
                       addShapeCommands})
         if (const auto added = add(registry); !added)
             return added;
+    if (const auto added = addClipboardCommands(registry, {std::move(parts.clipWriter),
+                                                           std::move(parts.clipReader), parts.files,
+                                                           parts.outliner, parts.curveOutliner});
+        !added)
+        return added;
     if (const auto added = addTextCommands(registry, std::move(parts.outliner)); !added)
         return added;
     if (const auto added = addCurveTextCommands(registry, std::move(parts.curveOutliner)); !added)
@@ -244,6 +249,12 @@ Result<bool> addExportCommand(Registry& registry, DrawingWriter writer) {
     if (!writer)
         return refusal("internal_error", QStringLiteral("project.export needs a writer."));
     return registry.add(exportCommand(std::move(writer)));
+}
+
+Result<bool> addClipboardCommands(Registry& registry, ClipParts parts) {
+    if (!parts.write || !parts.read || !parts.files || !parts.outliner || !parts.curveOutliner)
+        return refusal("internal_error", QStringLiteral("svg.copy and svg.paste need all parts."));
+    return addAll(registry, clipboardCommands(parts));
 }
 
 Result<bool> addViewCommands(Registry& registry, SheetPainter painter, FileWriter files) {

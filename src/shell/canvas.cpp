@@ -491,7 +491,18 @@ void Canvas::mousePressEvent(QMouseEvent* event) {
     showCursor();
 }
 
+geom::Vec2 Canvas::placeToPut() const {
+    return m_scene.camera.toSheet(m_mouse.value_or(QRectF(rect()).center()));
+}
+
+void Canvas::enterEvent(QEnterEvent* event) {
+    m_mouse = event->position();
+}
+
 void Canvas::mouseMoveEvent(QMouseEvent* event) {
+    // One that is held outside the canvas still sends where it is.
+    m_mouse = rect().contains(event->position().toPoint()) ? std::optional(event->position())
+                                                           : std::nullopt;
     m_heldAt = event->position();
     if (m_dragged) {
         Camera camera = m_scene.camera;
@@ -576,6 +587,7 @@ void Canvas::mouseDoubleClickEvent(QMouseEvent* event) {
 }
 
 void Canvas::leaveEvent(QEvent* /*event*/) {
+    m_mouse.reset();
     if (m_hand)
         m_hand->pointerLeft();
     if (m_drawing || m_isPicking)

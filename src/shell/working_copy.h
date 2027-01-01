@@ -50,10 +50,11 @@ public:
     void reorder(const std::vector<doc::Id>& ids, const QString& to);
     // Any other command with the argument objects. It shows only once the host has done it too.
     // If `args` has objects already, `ids` are all that it needs unchanged. `failed` follows the
-    // reason if it is refused, and `done` gets the whole result if not.
+    // reason if it is refused, and `done` gets the whole result if not. With `tried` the host gets
+    // a preview of it right before, which it refuses for the same reasons.
     using Done = std::function<void(const QJsonObject& result)>;
     void change(const std::vector<doc::Id>& ids, const QString& command, const QJsonObject& args,
-                const QString& failed, Done done);
+                const QString& failed, Done done, ProjectClient::Reply tried = {});
     // The same for one that moves, turns or sizes them that way, which shows at once. It is about a
     // place that was chosen by the picture, so it is not done if one before it is refused.
     void pull(const std::vector<doc::Id>& ids, const QString& command, const QJsonObject& args,
@@ -112,6 +113,7 @@ private:
         std::vector<proto::DrawablePtr> shapes = {}; // what becomes of each of them
         Done done = {};
         std::function<void()> lost = {};
+        ProjectClient::Reply tried = {};
         // The one it made, once the host has said so.
         std::optional<std::int64_t> revision = {};
         std::int64_t number = 0; // of the command

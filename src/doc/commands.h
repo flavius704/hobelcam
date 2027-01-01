@@ -4,6 +4,7 @@
 #include "doc/command.h"
 #include "doc/document.h"
 #include "doc/imported.h"
+#include "doc/pasted.h"
 #include "geom/contour.h"
 
 #include <functional>
@@ -112,6 +113,24 @@ using FileWriter = std::function<Result<bool>(const CommandContext& context,
 // view.render, which works with these.
 Result<bool> addViewCommands(Registry& registry, SheetPainter painter, FileWriter files);
 
+// The SVG for the clipboard, see io::clipSvg().
+using ClipWriter = std::function<Result<QByteArray>(const Sheet& sheet)>;
+// What was copied: the text itself, or a file with it where the text is too large for a message.
+struct ClipRequest {
+    QByteArray svg;
+    QString file; // an absolute path, or empty
+};
+using ClipReader = std::function<Result<Pasted>(const CommandContext& context, const ClipRequest&)>;
+// What svg.copy, svg.cut and svg.paste work with.
+struct ClipParts {
+    ClipWriter write;
+    ClipReader read;
+    FileWriter files;
+    TextOutliner outliner;
+    CurveTextOutliner curveOutliner;
+};
+Result<bool> addClipboardCommands(Registry& registry, ClipParts parts);
+
 // What the commands need of the program beyond src/doc.
 struct ProgramParts {
     TextOutliner outliner;
@@ -120,6 +139,8 @@ struct ProgramParts {
     DrawingWriter writer;
     SheetPainter painter;
     FileWriter files;
+    ClipWriter clipWriter = {};
+    ClipReader clipReader = {};
 };
 // All of these, which are the commands of the program.
 Result<bool> addProgramCommands(Registry& registry, ProgramParts parts);

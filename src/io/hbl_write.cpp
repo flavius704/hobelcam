@@ -125,14 +125,30 @@ JsonText projectText(const doc::Project& project) {
     return finished(json, problem, entry);
 }
 
+// The entry of a layer in sheet.json. Gives the problem, if the format cannot hold it.
+std::optional<QString> addLayer(JsonWriter& json, const doc::Layer& layer) {
+    if (layer.name.contains(QChar(u'\0')))
+        return QStringLiteral("The name of %1 has a NUL character.").arg(layer.id);
+    json.beginObject();
+    json.name(u"id").string(layer.id);
+    json.name(u"name").string(layer.name);
+    json.name(u"colour").string(colourText(layer.colour));
+    json.name(u"visible").boolean(layer.visible);
+    json.name(u"locked").boolean(layer.locked);
+    auto problem =
+        addUnknown(json, layer.unknown, {"id", "name", "colour", "visible", "locked"}, 3);
+    json.endObject();
+    return problem;
+}
+
 JsonText sheetText(const doc::Sheet& sheet) {
     const QString entry = sheetEntry(sheet.id);
     const auto refusal = [&entry](const QString& problem, const doc::Id& id) {
         return JsonText{invalidProject(problem, entry, id), {}};
     };
-    const QString nul = QStringLiteral("The name of %1 has a NUL character.");
     if (sheet.name.contains(QChar(u'\0')))
-        return refusal(nul.arg(sheet.id), sheet.id);
+        return refusal(QStringLiteral("The name of %1 has a NUL character.").arg(sheet.id),
+                       sheet.id);
     JsonWriter json;
     json.beginObject();
     json.name(u"id").string(sheet.id);
@@ -140,20 +156,9 @@ JsonText sheetText(const doc::Sheet& sheet) {
     addSize(json, sheet.size);
     json.name(u"active").string(sheet.activeLayer);
     json.name(u"layers").beginArray();
-    for (const doc::LayerPtr& layer : sheet.layers) {
-        if (layer->name.contains(QChar(u'\0')))
-            return refusal(nul.arg(layer->id), layer->id);
-        json.beginObject();
-        json.name(u"id").string(layer->id);
-        json.name(u"name").string(layer->name);
-        json.name(u"colour").string(colourText(layer->colour));
-        json.name(u"visible").boolean(layer->visible);
-        json.name(u"locked").boolean(layer->locked);
-        if (const auto problem =
-                addUnknown(json, layer->unknown, {"id", "name", "colour", "visible", "locked"}, 3))
+    for (const doc::LayerPtr& layer : sheet.layers)
+        if (const auto problem = addLayer(json, *layer))
             return refusal(*problem, layer->id);
-        json.endObject();
-    }
     json.endArray();
     if (const auto problem =
             addUnknown(json, sheet.unknown, {"id", "name", "size", "active", "layers"}, 1))
@@ -478,11 +483,13 @@ class SvgLines {
 public:
     enum class For {
         File,
-        Size, // long namespace URIs are left out and only counted
+        Clipboard, // with the attributes of isClipAttribute()
+        Size,      // long namespace URIs are left out and only counted
     };
 
     SvgLines(QByteArray& out, LongUris& uris, For purpose)
-        : m_out(out), m_uris(uris), m_isForSize(purpose == For::Size) {}
+        : m_out(out), m_uris(uris), m_isForSize(purpose == For::Size),
+          m_isForClipboard(purpose == For::Clipboard) {}
 
     // Bytes that are missing in the buffer.
     qint64 leftOut() const { return m_leftOut; }
@@ -499,14 +506,17 @@ public:
         attribute("xmlns:h", kHobelNamespace);
         attribute("width", width + "mm");
         attribute("height", height + "mm");
-        attribute("viewBox", "0 0 " + width + ' ' + height);
+        if (!m_isForClipboard)
+            attribute("viewBox", "0 0 " + width + ' ' + height);
         unknown(sheet.rootAttributes);
         finish(false);
     }
     void openWrapper(const doc::Sheet& sheet) {
         start("g", SvgElement::Wrapper, sheet.id);
+        const std::string scale =
+            m_isForClipboard ? "scale(" + std::string(kClipScale) + ") " : std::string();
         attribute("transform",
-                  "translate(0 " + geom::formatNumber(sheet.size.height) + ") scale(1 -1)");
+                  scale + "translate(0 " + geom::formatNumber(sheet.size.height) + ") scale(1 -1)");
         attribute("fill", "none");
         attribute("stroke-width", "0.1");
         unknown(sheet.wrapperAttributes);
@@ -518,12 +528,17 @@ public:
         attribute("stroke", colourText(layer.colour).toUtf8());
         if (!layer.visible)
             attribute("display", "none");
-        unknown(layer.unknownAttributes);
+        if (m_isForClipboard)
+            nameLayer(layer);
+        else
+            unknown(layer.unknownAttributes);
         finish(layer.objects.empty());
     }
     void openGroup(const doc::Object& group) {
         start("g", SvgElement::Group, group.id);
         attribute("id", group.id.toUtf8());
+        if (m_isForClipboard)
+            attribute("h:group", "1");
         unknown(group.unknown);
         finish(false);
     }
@@ -546,6 +561,9 @@ public:
         m_segments += outline.segments;
         if (!outline.isInRange)
             refuse(farCoordinate());
+        const QByteArray d = m_isForClipboard && !std::holds_alternative<std::monostate>(path.live)
+                                 ? m_out.sliced(m_value)
+                                 : QByteArray();
         endValue(kLargestAttribute, "Bytes in the outline of an object");
         if (!outline.bulges.isEmpty()) {
             beginValue("h:bulges");
@@ -563,10 +581,13 @@ public:
             }
             if (problem)
                 refuse(*problem);
-            attribute("h:kind", kindName(path.live).toUtf8());
+            const QByteArray kind = kindName(path.live).toUtf8();
+            attribute("h:kind", kind);
             beginValue("h:params");
             escape(parameters, m_out);
             endValue(kLargestParameters, "Bytes in the parameters of an object");
+            if (m_isForClipboard)
+                attribute("h:check", pathCheck(d, outline.bulges, kind, parameters));
         } else if (!path.unknownParams.empty()) {
             refuse(QStringLiteral("An ordinary path has parameters."));
         }
@@ -584,6 +605,21 @@ public:
         for (const doc::ObjectPtr& child : std::get<doc::Group>(object.content).children)
             this->object(*child);
         close("g");
+    }
+
+    // Everything.
+    void sheet(const doc::Sheet& sheet) {
+        openRoot(sheet);
+        openWrapper(sheet);
+        for (const doc::LayerPtr& layer : sheet.layers) {
+            openLayer(*layer);
+            for (const doc::ObjectPtr& object : layer->objects)
+                this->object(*object);
+            if (!layer->objects.empty())
+                close("g");
+        }
+        close("g");
+        close("svg");
     }
 
 private:
@@ -639,6 +675,37 @@ private:
         endValue(kLargestAttribute, "Bytes in an attribute", m_uris.look(uri).bytes);
     }
 
+    // For Inkscape, which shows a group as a layer then, and for pasting, which makes the layer
+    // again where there is none of that name.
+    void nameLayer(const doc::Layer& layer) {
+        JsonWriter json;
+        const std::optional<QString> problem = addLayer(json, layer);
+        const JsonText entry = finished(json, problem, {});
+        if (entry.error)
+            return refuse(entry.error->message);
+        doc::Attributes attributes;
+        for (const doc::Attribute& attribute : layer.unknownAttributes)
+            if (!isClipAttribute(SvgElement::Layer, attribute.namespaceUri, attribute.name))
+                attributes.push_back(attribute);
+        const QString uri = QLatin1String(kInkscapeNamespace);
+        // The prefix can mean something else in a layer that came from elsewhere.
+        QString prefix = QStringLiteral("inkscape");
+        const auto isTaken = [&](const doc::Attribute& attribute) {
+            return attribute.namespaceUri == QLatin1String(doc::kXmlnsNamespace)
+                       ? attribute.name == prefix && attribute.value != uri
+                       : attribute.prefix == prefix && attribute.namespaceUri != uri;
+        };
+        while (std::ranges::any_of(attributes, isTaken))
+            prefix += u'_';
+        attributes.push_back({uri, QStringLiteral("groupmode"), QStringLiteral("layer"), prefix});
+        attributes.push_back({uri, QStringLiteral("label"), layerLabel(layer.name), prefix});
+        attributes.push_back({QLatin1String(kHobelNamespace), QStringLiteral("layer"),
+                              QString::fromUtf8(entry.bytes.trimmed()), QStringLiteral("h")});
+        m_isNaming = true;
+        unknown(attributes);
+        m_isNaming = false;
+    }
+
     // For a file the order in it, by the bytes of UTF-8. For a size any order will do.
     bool isBefore(const doc::Attribute& a, const doc::Attribute& b) {
         if (m_uris.areEqual(a.namespaceUri, b.namespaceUri))
@@ -655,6 +722,13 @@ private:
         std::map<QString, QString, Utf8Order> declarations; // URI by prefix
         std::vector<const doc::Attribute*> others;
         for (const doc::Attribute& attribute : attributes) {
+            // What is shown here must not be hidden where it is pasted.
+            if (m_isForClipboard && isLookAttribute(attribute.namespaceUri, attribute.name))
+                continue;
+            // Only from other SVG that got into a project. Ours are the right ones.
+            if (m_isForClipboard && !m_isNaming &&
+                isClipAttribute(m_element, attribute.namespaceUri, attribute.name))
+                continue;
             // The value of a declaration is a URI.
             const bool declares = attribute.namespaceUri == QLatin1String(doc::kXmlnsNamespace);
             if (!isXmlName(attribute.name) ||
@@ -721,6 +795,8 @@ private:
     QByteArray& m_out;
     LongUris& m_uris;
     const bool m_isForSize;
+    const bool m_isForClipboard;
+    bool m_isNaming = false; // the attributes of isClipAttribute() are ours
     qint64 m_leftOut = 0;
     std::optional<FileError> m_error;
     qint64 m_segments = 0;
@@ -1148,17 +1224,7 @@ HblEntries hblEntries(const doc::Project& project, const WriterInfo& writer,
         QByteArray svg;
         svg.reserve(size->size);
         SvgLines lines(svg, uris, SvgLines::For::File);
-        lines.openRoot(*sheet);
-        lines.openWrapper(*sheet);
-        for (const doc::LayerPtr& layer : sheet->layers) {
-            lines.openLayer(*layer);
-            for (const doc::ObjectPtr& object : layer->objects)
-                lines.object(*object);
-            if (!layer->objects.empty())
-                lines.close("g");
-        }
-        lines.close("g");
-        lines.close("svg");
+        lines.sheet(*sheet);
         // The sizes were counted without this, so it should not happen. If it does, the file
         // would lack something.
         if (lines.error())
@@ -1176,6 +1242,16 @@ HblEntries hblEntries(const doc::Project& project, const WriterInfo& writer,
     for (const QString& name : extensionNames(project))
         add(name, project.extensions.at(name));
     return result;
+}
+
+ClipSvg clipSvg(const doc::Sheet& sheet) {
+    ClipSvg made;
+    LongUris uris;
+    SvgLines lines(made.bytes, uris, SvgLines::For::Clipboard);
+    lines.sheet(sheet);
+    if (lines.error())
+        return {lines.error(), {}};
+    return made;
 }
 
 } // namespace hobel::io

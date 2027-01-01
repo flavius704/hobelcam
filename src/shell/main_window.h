@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
+#include "shell/clipboard.h"
 #include "shell/project_tab.h"
 
 #include <QHash>
@@ -43,6 +44,7 @@ public:
     ProjectTab* currentProject() const; // or null
 
 protected:
+    bool event(QEvent* event) override;
     void changeEvent(QEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
 
@@ -63,6 +65,7 @@ private:
     void closeNext();
 
     Hosts m_hosts;
+    Clipboard m_clipboard;
     QStackedWidget* m_pages;
     QTabWidget* m_tabs;
     QAction* m_save = nullptr;
@@ -73,6 +76,10 @@ private:
     QAction* m_close = nullptr;
     QAction* m_undo = nullptr;
     QAction* m_redo = nullptr;
+    QAction* m_cut = nullptr;
+    QAction* m_copy = nullptr;
+    QAction* m_duplicate = nullptr;
+    std::vector<QAction*> m_paste;
     QAction* m_delete = nullptr;
     QAction* m_selectAll = nullptr;
     QAction* m_selectNone = nullptr;

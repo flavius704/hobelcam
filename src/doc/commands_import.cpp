@@ -33,37 +33,6 @@ const char* const kByColour = "colour";
 // How many objects are placed between two questions whether to go on.
 constexpr std::int64_t kObjectsAtATime = 4096;
 
-// Files can hold what a name may not (nameArgument()).
-QString storableName(const QString& name) {
-    QString clean;
-    clean.reserve(name.size());
-    for (qsizetype i = 0; i < name.size(); ++i) {
-        const QChar c = name[i];
-        if (c.isHighSurrogate() && i + 1 < name.size() && name[i + 1].isLowSurrogate()) {
-            clean += c;
-            clean += name[++i];
-        } else {
-            clean += c.isSurrogate() || c.isNull() ? QChar(QChar::ReplacementCharacter) : c;
-        }
-    }
-    return clean;
-}
-
-// Where the layers of a sheet are by their names, the upper one of several with the same.
-QHash<QString, std::size_t> layersByName(const Sheet& sheet) {
-    QHash<QString, std::size_t> all;
-    for (std::size_t i = 0; i < sheet.layers.size(); ++i)
-        all.insert(sheet.layers[i]->name, i);
-    return all;
-}
-
-std::int64_t layerCount(const Project& project) {
-    std::int64_t count = 0;
-    for (const auto& sheet : project.sheets)
-        count += std::int64_t(sheet->layers.size());
-    return count;
-}
-
 // Puts the objects of a drawing on a sheet.
 class Placer {
 public:
@@ -167,16 +136,10 @@ Result<QJsonObject> importFile(CommandContext& context, const Arguments& argumen
         return own.isEmpty() ? fileName : own;
     };
 
-    // Past this the project could not be saved any more.
     const std::int64_t added = std::ranges::count_if(
         drawing.layers, [&](const ImportedLayer& layer) { return !known.contains(nameOf(layer)); });
-    if (const std::int64_t all = layerCount(context.project()) + added;
-        added > 0 && all > kMostLayers)
-        return refusal("out_of_range",
-                       QStringLiteral("This would make %1 layers in the project, more than %2.")
-                           .arg(all)
-                           .arg(kMostLayers),
-                       QStringLiteral("Put what is in the file on fewer layers first."), "file");
+    if (const auto room = roomForLayers(context.project(), added, "file"); !room)
+        return room.error();
 
     Placer placer(context, by, made.objects);
     auto after = std::make_shared<Sheet>(before);

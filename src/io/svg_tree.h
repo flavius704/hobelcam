@@ -18,7 +18,7 @@
 // prefixes nobody declared, and files that end too early.
 namespace hobel::io {
 
-enum class SvgNamespace { Svg, XLink, Inkscape, Sodipodi, Illustrator, Serif, Other };
+enum class SvgNamespace { Svg, XLink, Inkscape, Sodipodi, Illustrator, Serif, Hobel, Other };
 
 struct SvgAttribute {
     SvgNamespace space; // Svg for a name without a prefix
@@ -32,7 +32,8 @@ struct SvgNode {
     SvgNamespace space = SvgNamespace::Svg;
     QString name;
     std::vector<SvgAttribute> attributes;
-    QString text; // only of <style>
+    bool hasOthers = false; // attributes of programs that are not in SvgNamespace
+    QString text;           // only of <style>
     QString id;
     QSet<QString> classes;
     std::size_t parent = kNone;

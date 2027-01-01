@@ -47,6 +47,7 @@ public:
     bool failed() const { return m_result.error.has_value(); }
 
     std::vector<ImportedLayer>& layers() { return m_result.layers; }
+    std::vector<std::optional<std::size_t>>& groups() { return m_result.groups; }
     const geom::Bounds& bounds() const { return m_result.bounds; }
     qint64 objects() const { return m_objects; }
     qint64 segmentsLeft() const;

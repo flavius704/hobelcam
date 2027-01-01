@@ -2052,6 +2052,79 @@ Objects keep their coordinates, so some may end up off the sheet.
 
 Changes the document. One undo step.
 
+## svg
+
+### svg.copy
+
+Give objects as SVG, for the clipboard.
+
+```
+hobel svg copy <project.hbl>
+```
+
+The SVG is that of a project file, with live shapes, texts and groups, in mm and with the coordinates of the sheet. It has the layers of the objects with their settings, and other programs show it too. All objects have to be on one sheet. Refused with not_found if the selector names none, with wrong_sheet if they are on several, and with limit if the SVG is too large for a message: then give a file.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+| `file` | file |  | A new file for the SVG instead of the result, for one that is too large for a message. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `total` | integer | required | How many top-level objects were copied. |
+| `svg` | text |  | The SVG, unless it went to a file. |
+
+### svg.cut
+
+Give objects as SVG, for the clipboard, and delete them.
+
+```
+hobel svg cut <project.hbl>
+```
+
+The SVG is that of a project file, with live shapes, texts and groups, in mm and with the coordinates of the sheet. It has the layers of the objects with their settings, and other programs show it too. All objects have to be on one sheet. Refused with not_found if the selector names none, with wrong_sheet if they are on several, and with limit if the SVG is too large for a message: then give a file. Refused with locked if one of them is on a locked layer. After a refusal nothing is deleted. A preview deletes nothing, but gives the SVG or writes the file.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+| `file` | file |  | A new file for the SVG instead of the result, for one that is too large for a message. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `total` | integer | required | How many top-level objects were copied. |
+| `svg` | text |  | The SVG, unless it went to a file. |
+
+Changes the document. One undo step.
+
+### svg.paste
+
+Put SVG from the clipboard on a sheet.
+
+```
+hobel svg paste <project.hbl>
+```
+
+SVG of svg.copy keeps everything. A live shape or text that another program changed becomes an ordinary path as it looks there, with the note not_live. Any other SVG is read as by project.import, but a pixel is 1/96 inch if the size is in pixels. Refused with locked if one of the layers is, with empty if there is nothing to paste, with not_svg or damaged, and with limit or out_of_range if it is too much. After a refusal nothing is pasted.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `on` | id | required | The layer that it goes on top of. |
+| `svg` | text |  | The SVG, of svg.copy or of any program. |
+| `file` | file |  | A file with the SVG instead, for one that is too large for a message. |
+| `to_its_layers` | true\|false | default false | Put each object on the layer with the name it came from, on the sheet of the layer "on". That one gets only what the SVG has on no layer. A layer that the sheet lacks is made with its colour and settings, above the others. |
+| `centre` | x,y | mm | Where the middle of everything goes. Without it nothing moves. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `total` | integer | required | How many top-level objects were pasted. |
+| `ids` | id | required, can be repeated | The first 1024 of them. |
+| `layers` | object | required, can be repeated | The first 1024 layers that got something: id, name, new, visible, and objects, the number of them. |
+| `layers_total` | integer | required | How many of these there are. |
+| `notes` | object | required, can be repeated | The first 1024 kinds of things that are not as they were in the SVG: code, what, count and message. |
+| `notes_total` | integer | required | How many kinds there are. |
+
+Changes the document. One undo step.
+
 ## transform
 
 ### transform.align

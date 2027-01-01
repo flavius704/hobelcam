@@ -104,7 +104,8 @@ public:
     std::int64_t command(const QString& name, const QJsonObject& args, Reply reply,
                          Controls controls = {});
     // The same without changing the project: the reply says what the command would do.
-    std::int64_t preview(const QString& name, const QJsonObject& args, Reply reply);
+    std::int64_t preview(const QString& name, const QJsonObject& args, Reply reply,
+                         Controls controls = {});
     // Asks the host to stop it, and the reply says whether that came in time. One that still
     // waits here is dropped without a reply, and so is an undo() that is meant for it. Nothing
     // happens if it was answered already.

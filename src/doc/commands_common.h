@@ -9,6 +9,7 @@
 #include "doc/session.h"
 #include "geom/goes_on.h"
 
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 
@@ -115,6 +116,12 @@ Result<std::vector<ObjectPlace>> editableObjects(const CommandContext& context,
                                                  const Arguments& arguments,
                                                  const char* name = "objects");
 
+// The sheet with only the objects that the argument "objects" names, and only the layers that
+// have any of them. Refused with not_found if it names none, and with wrong_sheet if one is on
+// another sheet.
+Result<Sheet> chosenPart(const CommandContext& context, const Arguments& arguments,
+                         const Sheet& whole);
+
 // The object with every contour mapped by `transform`, a live shape or text with the
 // transform in its matrix. Refused with degenerate if the transform has no inverse
 // or a contour would shrink to a point, and with out_of_range if a coordinate would
@@ -177,6 +184,12 @@ Error pastLimit(ProjectLimit limit, Totals all, const char* argument = "");
 // already if somebody else wrote the project: then it can get less, and more of the other.
 Result<bool> withinLimits(Totals were, Totals all, const char* argument = "");
 Result<bool> roomFor(const Project& project, Totals made, const char* argument);
+// The same if `added` more layers would take it past kMostLayers. Then it could not be saved.
+Result<bool> roomForLayers(const Project& project, std::int64_t added, const char* argument);
+// A name from a file, without what a name may not have (nameArgument()).
+QString storableName(const QString& name);
+// Where the layers of a sheet are by their names, the upper one of several with the same.
+QHash<QString, std::size_t> layersByName(const Sheet& sheet);
 
 // For commands that make new contours from paths, whatever they were before.
 
@@ -250,6 +263,11 @@ inline constexpr int kMostCorners = 10000;
 // The outline of a shape under its matrix, or nothing if these values do not make one. Not for a
 // text, which needs fonts, nor for what has no numbers.
 std::optional<geom::Contour> outlineOf(const Live& live, const geom::Transform& matrix);
+// The same for a text, in commands_text.cpp. Refused as the outliners refuse, with not_a_text if it
+// is none, and when the command is cancelled.
+Result<std::vector<geom::Contour>> textOutline(const CommandContext& context, const Path& path,
+                                               const TextOutliner& outliner,
+                                               const CurveTextOutliner& curveOutliner);
 // What one argument cannot say: the radius of round corners and the inner one of a star depend on
 // another number. Refused with out_of_range. A radius that is the largest one but for its last
 // digits becomes that, for every reader of the file.
@@ -292,6 +310,7 @@ std::vector<Command> textCommands(TextOutliner outliner);
 std::vector<Command> curveTextCommands(CurveTextOutliner outliner);
 Command importCommand(DrawingReader reader);
 Command exportCommand(DrawingWriter writer);
+std::vector<Command> clipboardCommands(const ClipParts& parts);
 Command renderCommand(SheetPainter painter, FileWriter files);
 Command checkCommand();
 // The first kMostPerPage of them as results.

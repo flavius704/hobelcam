@@ -6,6 +6,7 @@
 #include "io/zip.h"
 
 #include <QByteArray>
+#include <QSet>
 #include <QString>
 
 #include <memory>
@@ -62,5 +63,35 @@ struct HblRead {
 
 // The entries are those that readZip() gave with hblLimits().
 HblRead readHbl(std::vector<ZipEntry> entries, const WriterInfo& writer);
+
+// What clipSvg() wrote, read as strictly as a sheet of a file.
+struct SheetSvg {
+    std::optional<FileError> error; // with the codes of HblRead
+    doc::Sheet sheet;               // with the size and the layers that the SVG names
+    std::vector<HblNote> notes;
+    // Of live objects, by their h:check. One without it is in neither.
+    QSet<doc::Id> unchanged;
+    QSet<doc::Id> changed;
+};
+SheetSvg readSheetSvg(QByteArrayView text);
+
+// One path of such SVG by itself, by its attributes.
+struct PathAttributes {
+    QByteArray d;
+    std::optional<QByteArray> bulges;
+    std::optional<QByteArray> kind;
+    std::optional<QByteArray> params;
+    std::optional<QByteArray> check;
+};
+struct PathRead {
+    std::optional<FileError> error;
+    doc::Path path;
+    std::optional<bool> isUnchanged; // by the check, if it has one
+    bool repairedArcs = false;       // as the note repaired_arcs
+};
+PathRead readPath(const PathAttributes& attributes);
+
+// The attribute h:layer: a layer without objects. Nothing if it is damaged.
+std::optional<doc::Layer> readLayerEntry(const QByteArray& text);
 
 } // namespace hobel::io

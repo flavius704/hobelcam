@@ -10,6 +10,7 @@
 #include "hobel/file_error.h"
 #include "hobel/ghostscript.h"
 #include "io/ai_read.h"
+#include "io/clip_svg.h"
 #include "io/dxf_read.h"
 #include "io/pdf_read.h"
 #include "io/svg_read.h"
@@ -357,6 +358,34 @@ Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
             "unknown_format",
             QStringLiteral("This is not an SVG, DXF, DWG, PDF, AI, EPS, CDR or WMF file."));
     return refused(drawing);
+}
+
+doc::Result<doc::Pasted> readClip(const doc::CommandContext& context,
+                                  const doc::ClipRequest& request) {
+    QByteArray svg = request.svg.trimmed();
+    // What a declaration says of the encoding was true of a file. This came as text.
+    if (svg.startsWith("<?xml "))
+        if (const qsizetype end = svg.indexOf("?>"); end >= 0)
+            svg.remove(0, end + 2);
+    if (!request.file.isEmpty()) {
+        auto bytes = contentOf(context, request.file, io::SvgOptions{}.mostBytes);
+        if (!bytes) {
+            Error error = bytes.error();
+            // The window puts it in a file of its own, of which nobody knows.
+            if (error.code == u"limit")
+                error.message = QStringLiteral("The SVG is too large.");
+            return error;
+        }
+        svg = std::move(bytes).value();
+    }
+    if (!context.goesOn(std::nullopt, QStringLiteral("Reading the SVG")))
+        return doc::CommandContext::cancelled();
+    if (!looksLikeSvg(svg))
+        return Error{QStringLiteral("not_svg"), QStringLiteral("This is not SVG."), {}, {}};
+    io::ClipRead read = io::readClipSvg(svg);
+    if (read.error)
+        return asError(*read.error);
+    return std::move(read.pasted);
 }
 
 } // namespace hobel::host
