@@ -2221,7 +2221,9 @@ private slots:
         QPointer<QMessageBox> box;
         QVERIFY(until([&] { return (box = question(shop.window)) != nullptr; }));
         QVERIFY(box->text().startsWith(str("Save the changes")));
-        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        // The question does not wait for the picture.
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        QVERIFY(box);
         QVERIFY(ReviewWindowOlder::press(box, "Save"));
         QVERIFY(until([&] { return !shop.window.project(0); }));
         QVERIFY(contentOf("p.hbl") != before);
