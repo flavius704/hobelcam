@@ -7,9 +7,11 @@
 #include "doc_samples.h"
 #include "hobel/file_reader.h"
 #include "hobel/file_writer.h"
+#include "io/hbl_write.h"
 #include "support/test_main.h"
 #include "text/outline.h"
 
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -304,6 +306,58 @@ private slots:
         QCOMPARE(group->children.size(), std::size_t(1));
         const auto* path = std::get_if<Path>(&group->children[0]->content);
         QVERIFY(path && !std::holds_alternative<std::monostate>(path->live)); // still a rectangle
+    }
+
+    // Left out of the clipboard only, and only these: not what merely has such a name.
+    void keepsTheLooksElsewhere() {
+        const QString tools = u"urn:example:tools"_s;
+        const hobel::doc::Attributes all = {
+            {QString(), u"style"_s, u"display:none"_s}, {QString(), u"display"_s, u"none"_s},
+            {QString(), u"visibility"_s, u"hidden"_s},  {tools, u"style"_s, u"rough"_s, u"t"_s},
+            {QString(), u"Display"_s, u"wide"_s},       {QString(), u"styles"_s, u"two"_s}};
+        const auto from = project();
+        run(*from, "draw.rectangle",
+            {{u"on"_s, u"l1"_s}, {u"corner"_s, QJsonArray{0, 0}}, {u"size"_s, QJsonArray{5, 5}}});
+        Object object = *objectsOf(*from, 0).front();
+        object.unknown = all;
+        Session session(registry(), withObjects({std::make_shared<const Object>(object)}));
+        const auto copied = run(session, "svg.copy", {{u"objects"_s, u"all"_s}});
+        QCOMPARE(copied[u"error"_s].toString(), QString());
+        QCOMPARE(objectsOf(session, 0).front()->unknown, all);
+
+        const io::HblEntries written = io::hblEntries(session.project(), {u"Test"_s, u"1"_s});
+        QVERIFY(!written.error);
+        QByteArray file;
+        for (const io::ZipEntry& each : written.entries)
+            file += each.bytes;
+        for (const char* one : {" style=\"display:none\"", " display=\"none\"",
+                                " visibility=\"hidden\"", " t:style=\"rough\""})
+            QVERIFY2(file.contains(one), one);
+
+        run(session, "svg.paste", {{u"on"_s, u"l1"_s}, {u"svg"_s, copied[u"svg"_s]}});
+        QCOMPARE(objectsOf(session, 0).size(), std::size_t(2));
+        QVERIFY(isLive(objectsOf(session, 0).back()));
+        // Sorted, as always when they are written.
+        const hobel::doc::Attributes& left = objectsOf(session, 0).back()->unknown;
+        QCOMPARE(left.size(), std::size_t(3));
+        QVERIFY(std::is_permutation(left.begin(), left.end(), all.begin() + 3));
+    }
+
+    // The preview's file is still there if the window could not remove it.
+    void doesNotCutIntoAFileThatIsThere() {
+        Session session(registry(), hobel::test::emptyProject());
+        run(session, "draw.rectangle",
+            {{u"on"_s, u"l1"_s}, {u"corner"_s, QJsonArray{0, 0}}, {u"size"_s, QJsonArray{5, 5}}});
+        const QTemporaryDir dir;
+        QJsonObject args{{u"objects"_s, u"all"_s}, {u"file"_s, dir.filePath(u"drawing.svg"_s)}};
+        args[u"dry_run"_s] = true;
+        QVERIFY(!run(session, "svg.cut", args).contains(u"error"_s));
+        args.remove(u"dry_run"_s);
+        QCOMPARE(run(session, "svg.cut", args)[u"error"_s].toString(), u"already_exists"_s);
+        QCOMPARE(objectsOf(session, 0).size(), std::size_t(1));
+        QVERIFY(QFile::remove(args[u"file"_s].toString()));
+        QVERIFY(!run(session, "svg.cut", args).contains(u"error"_s));
+        QCOMPARE(objectsOf(session, 0).size(), std::size_t(0));
     }
 
     // More than 256 MiB from few objects, as their parameters are so long. They share their memory.

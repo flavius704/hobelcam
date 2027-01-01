@@ -4692,6 +4692,128 @@ private slots:
         QCOMPARE(there.count(str("<path ")), isChanged ? 0 : 1200);
     }
 
+    // Right after another command of this window, which the picture does not show yet.
+    void cutsWhatIsStillOnItsWay_data() {
+        QTest::addColumn<int>("rows");
+        QTest::newRow("few") << 1;
+        QTest::newRow("more than are named one by one") << 30;
+    }
+    void cutsWhatIsStillOnItsWay() {
+        QFETCH(const int, rows);
+        onClipboard(str("mine"));
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "transform.array",
+                     obj({{"objects", "v1"},
+                          {"kind", "grid"},
+                          {"columns", 40},
+                          {"rows", rows},
+                          {"spacing", QJsonArray{10, 10}}})),
+                 QString());
+        const auto count = std::size_t(40 * rows);
+        QVERIFY(has(shop, count));
+        action(shop.window, "Select All")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return action(shop.window, "Cut")->isEnabled(); }));
+        const QString before = frameOf(shop, 0);
+        shop.key(Qt::Key_Right); // moves them
+        action(shop.window, "Cut")->trigger();
+        QVERIFY(has(shop, 0));
+        QCOMPARE(QApplication::clipboard()->text().count(str("<path ")), qsizetype(count));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(has(shop, count));
+        QVERIFY(frameOf(shop, 0) != before);
+
+        // The copies are selected once they are made, and only they are cut.
+        onClipboard(str("mine"));
+        action(shop.window, "Select All")->trigger();
+        QVERIFY(shop.settles());
+        action(shop.window, "Duplicate")->trigger();
+        action(shop.window, "Cut")->trigger();
+        QVERIFY(until([&] {
+            return QApplication::clipboard()->text().count(str("<path ")) == qsizetype(count);
+        }));
+        QVERIFY(has(shop, count));
+        QVERIFY(objectIn(shop.project().view(), "v1"));
+        // Nothing waits any more.
+        QVERIFY(until([&] { return action(shop.window, "Paste")->isEnabled(); }));
+        action(shop.window, "Paste")->trigger();
+        QVERIFY(has(shop, 2 * count));
+    }
+
+    // While something of this window was still on its way, another program changed it.
+    void doesNotCutWhatChangedMeanwhile() {
+        onClipboard(str("mine"));
+        Workshop shop(1);
+        shop.click({10, 25});
+        QVERIFY(until([&] { return action(shop.window, "Cut")->isEnabled(); }));
+        shop.key(Qt::Key_Right);
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", "v1"}, {"by", QJsonArray{0, 50}}})));
+        action(shop.window, "Cut")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QCOMPARE(QApplication::clipboard()->text(), str("mine"));
+        // Now it has been seen.
+        action(shop.window, "Cut")->trigger();
+        QVERIFY(has(shop, 0));
+        QCOMPARE(QApplication::clipboard()->text().count(str("<path ")), 1);
+    }
+
+    // At which moment the folder between host and window takes no more changes.
+    void cutsWithoutAFolder_data() {
+        QTest::addColumn<bool>("isBeforeThePreview");
+        QTest::newRow("before the preview") << true;
+        QTest::newRow("once the clipboard has it") << false;
+    }
+    void cutsWithoutAFolder() {
+        QFETCH(const bool, isBeforeThePreview);
+        onClipboard(str("mine"));
+        Workshop shop(1);
+        shop.click({10, 25});
+        QVERIFY(until([&] { return action(shop.window, "Cut")->isEnabled(); }));
+        const QTemporaryDir temporary;
+        const QFile::Permissions closed = QFile::ReadOwner | QFile::ExeOwner;
+        {
+            const QTemporaryDir trial;
+            QFile::setPermissions(trial.path(), closed);
+            const bool isClosed = !QFile(trial.filePath(str("a"))).open(QIODevice::WriteOnly);
+            QFile::setPermissions(trial.path(), closed | QFile::WriteOwner);
+            if (!isClosed)
+                QSKIP("No folder can be closed on Windows, nor to an administrator.");
+        }
+        const QByteArray usual = qgetenv("TMPDIR");
+        const bool hadOne = qEnvironmentVariableIsSet("TMPDIR");
+        qputenv("TMPDIR", QFile::encodeName(temporary.path()));
+        const auto back =
+            qScopeGuard([&] { hadOne ? qputenv("TMPDIR", usual) : qunsetenv("TMPDIR"); });
+        QString folder;
+        const auto close = [&] {
+            const QStringList all =
+                QDir(temporary.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+            if (all.size() != 1)
+                return;
+            folder = temporary.filePath(all.front());
+            QFile::setPermissions(folder, closed);
+        };
+        const auto closing =
+            connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [&] { close(); });
+        action(shop.window, "Cut")->trigger();
+        if (isBeforeThePreview)
+            close();
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        disconnect(closing);
+        QVERIFY(!folder.isEmpty());
+        QFile::setPermissions(folder, closed | QFile::WriteOwner);
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QCOMPARE(QApplication::clipboard()->text() == str("mine"), isBeforeThePreview);
+        QVERIFY(shop.messages.last().endsWith(str("Nothing was cut.")));
+        // And then as ever.
+        action(shop.window, "Cut")->trigger();
+        QVERIFY(has(shop, 0));
+        QCOMPARE(QApplication::clipboard()->text().count(str("<path ")), 1);
+    }
+
     void pastesAtThePointer() {
         Workshop shop(1);
         shop.click({10, 25});
