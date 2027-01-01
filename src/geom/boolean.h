@@ -54,4 +54,10 @@ std::optional<std::vector<Contour>> combine(BooleanOperation operation, const Re
 std::optional<std::vector<Contour>> mergeOverlaps(const Region& region, const GoesOn& goesOn = {},
                                                   PartsLimit* limit = nullptr);
 
+// The same, and what it leaves out though it is wider than tol::kSamePoint in some place: up to
+// about three times that. Each on its own, counter-clockwise what is covered and clockwise a gap in
+// it. For what has to keep away from everything that was drawn.
+std::optional<std::vector<Contour>>
+mergeOverlaps(const Region& region, std::vector<Contour>& slivers, const GoesOn& goesOn = {});
+
 } // namespace hobel::geom

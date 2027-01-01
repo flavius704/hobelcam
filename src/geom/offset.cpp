@@ -977,9 +977,25 @@ private:
                         isExactlyLess(most, geom::distance(before.pointAt(1.0 - back), corner));
              ++i)
             back /= 2.0;
-        const Vec2 p = before.pointAt(1.0 - back);
-        const Vec2 q = after.pointAt(nearestParameter(after, p));
-        return cross(from, q - p) * m_side > 0.0;
+        const auto across = [&](double share) {
+            const Vec2 p = before.pointAt(1.0 - share);
+            return after.pointAt(nearestParameter(after, p)) - p;
+        };
+        // Near a corner combine() leaves edges as they are if they cross again within twice the
+        // tolerance. Which one is on which side is only told where they are farther apart than
+        // that, or else where they are farthest apart.
+        constexpr double kCrossed = 2.0 * tol::kSamePoint;
+        constexpr double kWhole = 0.9;
+        constexpr double kStepBack = 0.1;
+        Vec2 seen = across(back);
+        for (double share = back;
+             isNothing(length(seen), kCrossed) && isExactlyLess(share, kWhole);) {
+            share += std::min(share, kStepBack);
+            const Vec2 wider = across(share);
+            if (isExactlyLess(length(seen), length(wider)))
+                seen = wider;
+        }
+        return cross(from, seen) * m_side > 0.0;
     }
 
     bool goesOn(const Segment& a, const Segment& b) const {
@@ -1430,8 +1446,15 @@ std::optional<std::vector<Contour>> offset(const Region& region, double distance
         return std::nullopt;
     // The boundary of the merged region, not the given contours: an edge inside the
     // region, where two contours overlap, is no boundary and must not cut it back.
-    auto merged = mergeOverlaps(region, detail::stretch(goesOn, 0.0, kMerged));
-    if (!merged || isNothing(std::abs(distance)) || merged->empty())
+    std::vector<Contour> slivers;
+    auto merged = mergeOverlaps(region, slivers, detail::stretch(goesOn, 0.0, kMerged));
+    if (!merged || isNothing(std::abs(distance)))
+        return merged;
+    // Nothing that can be cut, but a tool must not run through it.
+    for (Contour& sliver : slivers)
+        if (isExactlyAtMost(0.0, sliver.signedArea() * distance))
+            merged->push_back(std::move(sliver));
+    if (merged->empty())
         return merged;
     OneSided moved(distance > 0.0 ? OneSided::Side::Out : OneSided::Side::In, std::abs(distance),
                    corners);
