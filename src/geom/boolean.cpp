@@ -108,6 +108,30 @@ Segment partOf(const Segment& s, double from, double to, Vec2 p, Vec2 q) {
     return Segment::line(p, q);
 }
 
+// Whether no place of the first one is farther than that from the other.
+bool staysWithin(const Segment& a, const Segment& b, double most) {
+    constexpr int kChecks = 7;
+    for (int i = 1; i <= kChecks; ++i) {
+        const Vec2 p = a.pointAt(double(i) / (kChecks + 1));
+        if (!isSame(p, b.pointAt(nearestParameter(b, p)), most))
+            return false;
+    }
+    return true;
+}
+
+// Whether a narrow contour is wider than tol::kSamePoint in some place.
+bool isSliver(const Contour& contour) {
+    const auto& all = contour.segments();
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        bool isApart = all.size() > 1;
+        for (std::size_t k = 0; isApart && k < all.size(); ++k)
+            isApart = k == i || !staysWithin(all[i], all[k], tol::kSamePoint);
+        if (isApart)
+            return true;
+    }
+    return false;
+}
+
 // Where a segment turns from rising to falling or from left to right.
 std::vector<double> turningPoints(const Segment& s) {
     std::vector<double> found;
@@ -219,7 +243,8 @@ private:
 
 class Combiner {
 public:
-    Combiner(const GoesOn& goesOn, PartsLimit& limit) : m_asking(goesOn), m_limit(limit) {
+    Combiner(const GoesOn& goesOn, PartsLimit& limit, std::vector<Contour>* slivers = nullptr)
+        : m_asking(goesOn), m_limit(limit), m_slivers(slivers) {
         m_limit.isExceeded = false;
         m_asking.begin(0.0, 0.0);
     }
@@ -238,6 +263,10 @@ private:
     // How often each of the two operands runs along an edge, against its direction
     // counted negative. Also used for winding numbers.
     using Count = std::array<int, 2>;
+    static void addTo(Count& sum, const Count& c, int factor) {
+        for (std::size_t k = 0; k < sum.size(); ++k)
+            sum[k] += factor * c[k];
+    }
 
     // Its end nodes are looked up once. Later a node can come up closer to an end,
     // and then neighbouring sources would no longer share it.
@@ -295,6 +324,16 @@ private:
     // Once it says no, every step ends early, and what they made is of no use.
     detail::Asking m_asking;
     PartsLimit& m_limit;
+    // What is left out though it is wider than tol::kSamePoint, if anyone asks for it.
+    std::vector<Contour>* m_slivers;
+    // Two pieces that cancel each other, but are so far apart in some place. The first one stays
+    // among the pieces, to see whether anything is around it.
+    struct Apart {
+        std::size_t piece;
+        Segment other;
+        Count count; // of the other one, along the first one
+    };
+    std::vector<Apart> m_apart;
 };
 
 bool Combiner::add(const Region& region, std::size_t operand) {
@@ -501,19 +540,14 @@ bool Combiner::cutOnce(bool onlyShorter) {
 // For pieces between the same two nodes. Both ends were moved by up to the
 // tolerance, so the distance in between can be twice that.
 bool Combiner::sameCourse(const Piece& a, const Piece& b) const {
-    constexpr int kChecks = 7;
-    for (int i = 1; i <= kChecks; ++i) {
-        const Vec2 p = a.shape.pointAt(double(i) / (kChecks + 1));
-        if (!isSame(p, b.shape.pointAt(nearestParameter(b.shape, p)), 2.0 * tol::kSamePoint))
-            return false;
-    }
-    return true;
+    return staysWithin(a.shape, b.shape, 2.0 * tol::kSamePoint);
 }
 
 // Replaces pieces on top of each other by the first of them.
 void Combiner::mergeEqual() {
     std::map<std::pair<std::size_t, std::size_t>, std::vector<std::size_t>> between;
     std::vector<Piece> kept;
+    std::vector<Apart> apart;
     m_asking.begin(kCut, kEqual);
     std::size_t done = 0;
     for (const Piece& p : m_pieces) {
@@ -529,11 +563,27 @@ void Combiner::mergeEqual() {
         }
         Piece& first = kept[*same];
         const int sign = first.start == p.start ? 1 : -1;
-        for (std::size_t k = 0; k < first.count.size(); ++k)
-            first.count[k] += sign * p.count[k];
+        Count along{};
+        addTo(along, p.count, sign);
+        addTo(first.count, along, 1);
+        if (m_slivers && !staysWithin(p.shape, first.shape, tol::kSamePoint))
+            apart.push_back({*same, p.shape, along});
     }
-    std::erase_if(kept, [](const Piece& p) { return p.count == Count{}; });
-    m_pieces = std::move(kept);
+    m_pieces.clear();
+    std::ranges::stable_sort(apart, {}, &Apart::piece);
+    auto next = apart.begin();
+    for (std::size_t i = 0; i < kept.size(); ++i) {
+        const auto from = next;
+        while (next != apart.end() && next->piece == i)
+            ++next;
+        const bool isGone = kept[i].count == Count{};
+        if (isGone && from == next)
+            continue;
+        if (isGone)
+            for (auto each = from; each != next; ++each)
+                m_apart.push_back({m_pieces.size(), each->other, each->count});
+        m_pieces.push_back(std::move(kept[i]));
+    }
 }
 
 // The winding numbers on the right of every piece, next to its point at `probe`.
@@ -622,10 +672,6 @@ void Combiner::countAlong(bool vertical, double probe, std::vector<Count>& count
         for (int& k : c)
             k *= sign;
         return c;
-    };
-    const auto addTo = [](Count& sum, const Count& c, int factor) {
-        for (std::size_t k = 0; k < sum.size(); ++k)
-            sum[k] += factor * c[k];
     };
     const auto highest = [&](std::size_t i) {
         return std::max(level(m_pieces[i].start), level(m_pieces[i].end));
@@ -719,6 +765,24 @@ std::vector<Combiner::Step> Combiner::outline(BooleanOperation operation,
         const bool insideLeft = inside(left);
         if (insideLeft != inside(right[i]))
             steps.push_back({i, insideLeft});
+    }
+    if (!m_slivers || m_asking.isStopped())
+        return steps;
+    m_slivers->clear(); // of another probe
+    for (const Apart& each : m_apart) {
+        const Segment& one = m_pieces[each.piece].shape;
+        const bool isBack = one.start() == each.other.end();
+        auto sliver =
+            Contour::fromSegments({one, isBack ? each.other : each.other.reversed()}, true);
+        if (!sliver)
+            continue;
+        // What is between the two is on the left of the one that is farther to the right.
+        const bool isForward = sliver->signedArea() > 0.0;
+        Count between = right[each.piece];
+        addTo(between, each.count, isForward ? -1 : 1);
+        const bool isCovered = inside(between);
+        if (isCovered != inside(right[each.piece]))
+            m_slivers->push_back(isForward == isCovered ? *sliver : sliver->reversed());
     }
     return steps;
 }
@@ -907,6 +971,8 @@ std::optional<std::vector<Contour>> Combiner::run(BooleanOperation operation,
             // What is left between edges that nearly coincide.
             if (isSomething(std::abs(contour->signedArea()), tol::kSamePoint * contour->length()))
                 result.push_back(*std::move(contour));
+            else if (m_slivers && isSliver(*contour))
+                m_slivers->push_back(*std::move(contour));
         }
         return result;
     }
@@ -928,6 +994,15 @@ std::optional<std::vector<Contour>> combine(BooleanOperation operation, const Re
 std::optional<std::vector<Contour>> mergeOverlaps(const Region& region, const GoesOn& goesOn,
                                                   PartsLimit* limit) {
     return combine(BooleanOperation::Union, region, {}, goesOn, limit);
+}
+
+std::optional<std::vector<Contour>>
+mergeOverlaps(const Region& region, std::vector<Contour>& slivers, const GoesOn& goesOn) {
+    PartsLimit usual;
+    Combiner combiner(goesOn, usual, &slivers);
+    if (!combiner.add(region, 0))
+        return std::nullopt;
+    return combiner.run(BooleanOperation::Union, {region.rule, FillRule::NonZero});
 }
 
 } // namespace hobel::geom
