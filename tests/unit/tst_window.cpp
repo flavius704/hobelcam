@@ -18184,6 +18184,9 @@ private slots:
         savedOnce(shop);
         takeTool(shop);
         const Numbers numbers{shop};
+        // No answer comes before the last key, or there would be nothing to wait for.
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(host.hold());
         turnAndWiden(numbers);
         action(shop.window, "Save")->trigger();
         action(shop.window, "Undo")->trigger();
@@ -18194,6 +18197,7 @@ private slots:
             shop.click({110, 25});
             QCOMPARE(shop.selected(), QStringList{str("v2")});
         }
+        QVERIFY(host.goOn());
         settleAll(shop);
         QCOMPARE(frameOf(shop, 0), str("-20.00,10.00 10.00,60.00"));
         QCOMPARE(shop.messages, QStringList{str("What was still waiting to be done was left out. "
@@ -21133,6 +21137,10 @@ private slots:
         const Numbers numbers{shop};
         numbers.part<QCheckBox>("proportional").setChecked(false);
         numbers.part<QComboBox>("unit").setCurrentIndex(0);
+        // Once the turn is done, an Undo behind a width that changes nothing rightly takes back the
+        // turn, so then no answer may come before the last key.
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(!isForNothing || host.hold());
         numbers.enter("angle", "90");
         numbers.enter("width", isForNothing ? "30" : "90");
         shop.canvas().setFocus();
@@ -21143,6 +21151,7 @@ private slots:
                 ->trigger();
             action(shop.window, "Save")->trigger();
         }
+        QVERIFY(host.goOn());
         settleAll(shop);
         settleAll(shop);
         QVERIFY2(objectsIn(shop.project()) == std::size_t(isThere ? 1 : 0),
@@ -21150,7 +21159,7 @@ private slots:
         // What was there before the order is never taken back.
         if (isThere)
             QVERIFY2(frameOf(shop, 0) != str("10.00,10.00 60.00,40.00"),
-                     qPrintable(frameOf(shop, 0)));
+                     qPrintable(frameOf(shop, 0) + u'|' + shop.messages.join(u'|')));
     }
 
     // A node that another outline touches. The same clicks have to choose the same, however fast
