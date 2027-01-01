@@ -25,6 +25,7 @@
 #include "support/peer.h"
 #include "support/process_control.h"
 #include "support/sandbox.h"
+#include "support/shown.h"
 #include "support/small_pdf.h"
 #include "support/waiting.h"
 #include "support/widget_test_main.h"
@@ -409,6 +410,8 @@ class WindowTest : public QObject {
                 *done = result ? result->value(str("revision")).toInteger() : 0;
             });
             const auto isShown = [&] {
+                if (!project().view())
+                    return false;
                 const std::int64_t shown = project().view()->revision;
                 return shown >= done->value_or(shown + 1) && shown == project().seen() &&
                        !window.project(0)->hasWaiting();
@@ -419,8 +422,8 @@ class WindowTest : public QObject {
             });
             if (!is)
                 qWarning() << "does not settle: the host is at" << done->value_or(-1) << "shown is"
-                           << project().view()->revision << "seen is" << project().seen()
-                           << "orders wait:" << window.project(0)->hasWaiting();
+                           << (project().view() ? project().view()->revision : -1) << "seen is"
+                           << project().seen() << "orders wait:" << window.project(0)->hasWaiting();
             return is;
         }
     };
@@ -18707,12 +18710,15 @@ private slots:
     // second one is made on a picture that has both. The first is refused, and so must be the
     // second: its numbers are of an outline that never was.
     void editOnARefusedOne() {
+        int left = 3000; // outlives the window, which answers what is open when it goes
         Workshop shop(1);
         takeNodes(shop);
         QVERIFY(shop.settles());
         shop.click({10, 40});
-        for (int i = 0; i < 300; ++i) // a slow check or the like
-            shop.project().command(str("project.info"), {}, [](const auto&) {});
+        // A slow check or the like. So many that the picture comes before the last answer, on a
+        // slow computer too.
+        for (int i = left; i > 0; --i)
+            shop.project().command(str("project.info"), {}, [&](const auto&) { --left; });
         shop.key(Qt::Key_P); // the start: 10,40 10,10 60,10 60,40
         QVERIFY(Nodes{shop}.shows("10,40 10,10 60,10 60,40"));
         const auto before = shop.project().seen();
@@ -18720,6 +18726,7 @@ private slots:
             "node.move",
             obj({{"object", "v1"}, {"nodes", QJsonArray{2}}, {"by", QJsonArray{50, 50}}})));
         QVERIFY(until([&] { return shop.project().seen() > before; }));
+        QVERIFY2(left > 0, "the picture came too late for this test");
         QCOMPARE(shop.messages, QStringList{}); // so the first still waits
         shop.click({60, 10});                   // the third in the picture
         shop.key(Qt::Key_D);
@@ -19134,9 +19141,8 @@ private slots:
     // ---- Review of f150df9
 
     static bool answersAll(ProjectClient& c) {
-        const auto done = std::make_shared<bool>(false);
-        c.command(str("project.info"), {}, [done](const auto&) { *done = true; });
-        return until([&] { return *done && c.view()->revision == c.seen(); });
+        const hobel::test::UpToDate all(c);
+        return until([&] { return all.isShownBy(c); });
     }
 
     // Steps, refused and dropped ones, questions, previews and any undo and redo, all asked for
@@ -19626,7 +19632,8 @@ private slots:
                             {"size", QJsonArray{50, 30}}}),
                        [&isAnswered](const auto&) { isAnswered = true; });
         };
-        int left = 150;
+        constexpr int kMany = 1500; // the picture has to come before the last answer
+        int left = kMany;
         const auto slow = [&](int n) {
             for (int i = 0; i < n; ++i)
                 c->command(str("project.info"), {}, [&](const auto&) { --left; });
@@ -19634,7 +19641,7 @@ private slots:
         bool isAnswered = false;
         if (isKnown)
             refused(isAnswered);
-        slow(150);
+        slow(kMany);
         if (!isKnown)
             refused(isAnswered);
         c->command(str("project.info"), {}, nothing);

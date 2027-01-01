@@ -10,6 +10,7 @@
 #include "shell/project_tab.h"
 #include "shell/transform_panel.h"
 #include "support/peer.h"
+#include "support/shown.h"
 #include "support/widget_test_main.h"
 
 #include <QAction>
@@ -96,14 +97,12 @@ struct Shop {
             qWarning() << objects() << "objects," << messages;
         return does;
     }
-    // Once everything has been answered.
+    // Once everything has been answered and is shown.
     bool settles() {
-        const auto done = std::make_shared<bool>(false);
-        const_cast<ProjectClient&>(client()).command(str("project.info"), {},
-                                                     [done](const auto&) { *done = true; });
+        const hobel::test::UpToDate all(const_cast<ProjectClient&>(client()));
         return until([&] {
             agent->pump();
-            return *done && client().view()->revision == client().seen();
+            return all.isShownBy(client());
         });
     }
     QStringList selected() const {
@@ -660,13 +659,8 @@ private slots:
         }));
         reopen->click();
         const auto answered = [&] {
-            const auto done = std::make_shared<bool>(false);
-            const_cast<ProjectClient&>(tab->client())
-                .command(str("project.info"), {}, [done](const auto&) { *done = true; });
-            return until([&] {
-                return *done && tab->client().view() &&
-                       tab->client().view()->revision == tab->client().seen();
-            });
+            const hobel::test::UpToDate all(const_cast<ProjectClient&>(tab->client()));
+            return until([&] { return all.isShownBy(tab->client()); });
         };
         QVERIFY(until([&] {
             return tab->client().state() == ProjectClient::State::Ready && tab->client().view();
@@ -771,7 +765,8 @@ private slots:
                     asked = box;
             return asked != nullptr;
         }));
-        QCOMPARE(shop.objects(), std::size_t(6));
+        // The picture may come after the answer.
+        QVERIFY(shop.has(6));
         QTest::mouseClick(asked->button(QMessageBox::Cancel), Qt::LeftButton);
         QVERIFY(shop.settles());
         QCOMPARE(shop.window.projectCount(), 1);
