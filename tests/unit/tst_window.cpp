@@ -74,6 +74,7 @@
 #include <QWindow>
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -10089,10 +10090,15 @@ private slots:
         QVERIFY(strip.becomes("nothing"));
         QCOMPARE(objectsIn(shop.project()), std::size_t(1));
         // If the refusal is here before the picture without the shape, the numbers are waiting
-        // again when it goes, and the window says that too.
+        // again when it goes, and the window says that too. Together it is the same.
         QVERIFY2(shop.messages.size() == 1 || shop.messages.size() == 2,
                  qPrintable(shop.messages.join(u'\n')));
-        QVERIFY(shop.messages.first().startsWith(str("Another program changed this")));
+        QCOMPARE(
+            shop.messages.join(u' '),
+            str("Another program changed this meanwhile: v1. Nothing was changed. What you have "
+                "typed about the shape is not applied yet. It is there again when you select "
+                "the shape with Change Shape. If it is deleted or of another kind now, use "
+                "Undo or Redo first. If it is in a group, ungroup it first."));
         // Nothing of it lands in the next one.
         shop.click({110, 20});
         QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
@@ -18892,12 +18898,13 @@ private slots:
 
     // The same, and what is there before is the step of another program.
     void undoOfWhatWasDroppedByAnother() {
+        int left = 300; // outlives the window, which answers what is open when it goes
         Workshop shop(1);
         takeNodes(shop);
         QVERIFY(shop.settles());
         shop.click({10, 40});
         for (int i = 0; i < 300; ++i) // a slow check or the like
-            shop.project().command(str("project.info"), {}, [](const auto&) {});
+            shop.project().command(str("project.info"), {}, [&](const auto&) { --left; });
         shop.key(Qt::Key_P);
         const auto before = shop.project().seen();
         QVERIFY(shop.isDoneUnseen(
@@ -18907,7 +18914,7 @@ private slots:
         // On a slow computer the picture can come after all the waiting commands. Then the edit is
         // already refused, and the undo has only one to think of.
         QVERIFY2(shop.messages.isEmpty() ||
-                     (shop.messages.size() == 1 &&
+                     (left == 0 && shop.messages.size() == 1 &&
                       shop.messages[0].startsWith(str("Another program changed this"))),
                  qPrintable(shop.messages.join(u'|')));
         shop.click({60, 10});
@@ -18915,6 +18922,70 @@ private slots:
         action(shop.window, "Undo")->trigger();
         QVERIFY(shop.settles() && shop.settles());
         QCOMPARE(Nodes::of(shop.project().view()), str("10,10 60,10 110,90 10,40"));
+    }
+
+    // What the other tests count on: once settles() says so, nothing changes any more, whatever was
+    // ordered and whatever another program did.
+    void nothingComesAfterSettling_data() {
+        QTest::addColumn<unsigned>("seed");
+        for (unsigned seed = 1; seed <= 12; ++seed)
+            QTest::addRow("%u", seed) << seed;
+    }
+    void nothingComesAfterSettling() {
+        QFETCH(const unsigned, seed);
+        std::mt19937 random(seed);
+        Workshop shop(3);
+        savedOnce(shop);
+        if (seed % 2 == 0)
+            action(shop.window, "Change Shape")->trigger();
+        const ShapeStrip strip{shop};
+        for (int round = 0; round < 6; ++round) {
+            QStringList story;
+            action(shop.window, "Select All")->trigger();
+            for (int i = 0; i < 5; ++i) {
+                constexpr std::array kOrders{"Delete",
+                                             "Undo",
+                                             "Redo",
+                                             "Duplicate",
+                                             "Save",
+                                             "Centre on Sheet",
+                                             "Select All",
+                                             "Group",
+                                             "Ungroup",
+                                             "Unite",
+                                             "Rotate a Quarter to the Left"};
+                const std::size_t which = random() % (kOrders.size() + 3);
+                if (which < kOrders.size()) {
+                    story << str(kOrders[which]);
+                    action(shop.window, kOrders[which])->trigger();
+                } else if (which == kOrders.size()) {
+                    story << str("another draws");
+                    QVERIFY(shop.isDoneUnseen("draw.rectangle", rectangle(300 + 5 * round)));
+                } else if (which == kOrders.size() + 1) {
+                    story << str("click");
+                    shop.click({10, 25});
+                } else {
+                    story << str("another selects");
+                    // Refused once there is no such shape.
+                    shop.agent->command("selection.set", obj({{"select", "v1"}}));
+                }
+            }
+            QVERIFY2(shop.settles(), qPrintable(story.join(u',')));
+            const auto state = [&] {
+                return str("revision %1 objects %2 selected %3 messages %4 strip %5 occupied %6 "
+                           "waits %7")
+                    .arg(shop.project().view()->revision)
+                    .arg(objectsIn(shop.project()))
+                    .arg(shop.selected().join(u'+'), shop.messages.join(u'|'), strip.shows())
+                    .arg(int(shop.project().isOccupied()))
+                    .arg(int(shop.window.project(0)->hasWaiting()));
+            };
+            const QString then = state();
+            QTest::qWait(100);
+            shop.agent->pump();
+            QVERIFY2(state() == then,
+                     qPrintable(story.join(u',') + u'\n' + then + u'\n' + state()));
+        }
     }
 
     // The second of three edits is refused and takes the third with it. Each undo is still meant
