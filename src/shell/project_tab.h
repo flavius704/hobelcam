@@ -170,6 +170,7 @@ private:
         bool isRedo = false;               // of the kind History
         bool isLeftOut = false;            // by "Close Without Waiting"
         std::optional<geom::Contour> piece = {}; // of the kind Click: what it is about
+        bool selects = false; // something new, which orders behind it can be about
     };
     // Lets an order about what is selected take its turn. `act` keeps the last argument until
     // its tool has selected something.

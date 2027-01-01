@@ -342,6 +342,60 @@ private slots:
     }
     void asWhenSlow() { compareWithSlow(); }
 
+    // A copy that still waits is left out if something else becomes selected. Then the Delete
+    // meant for the copy must not take what is selected instead.
+    void leftOutWithWhatFollows_data() {
+        QTest::addColumn<QString>("before");
+        QTest::addColumn<QString>("after");
+        QTest::newRow("draw, delete") << str("draw") << str("Delete");
+        QTest::newRow("unite, delete") << str("Unite") << str("Delete");
+        QTest::newRow("group, ungroup") << str("Group") << str("Ungroup");
+        QTest::newRow("duplicate, turn") << str("Duplicate") << str("Rotate a Quarter to the Left");
+    }
+    void leftOutWithWhatFollows() {
+        QFETCH(const QString, before);
+        QFETCH(const QString, after);
+        const auto drawn = [&](bool isWhole) {
+            Shop shop(3);
+            shop.click({10, 25});
+            shop.click({110, 25}, Qt::ShiftModifier);
+            if (before == u"draw")
+                shop.draw();
+            else
+                shop.act(before);
+            if (isWhole) {
+                shop.takeTransformTool();
+                shop.press("copyBy");
+                shop.act(after);
+            }
+            if (!shop.settles())
+                qFatal("No answer");
+            if (isWhole)
+                [&] {
+                    QVERIFY2(shop.messages.contains(
+                                 str("What was still waiting to be done was left out. What was to "
+                                     "follow was left out too.")),
+                             qPrintable(shop.messages.join(str("|"))));
+                }();
+            return shop.drawing();
+        };
+        const QStringList wanted = drawn(false);
+        QCOMPARE(drawn(true), wanted);
+    }
+
+    // What is left out was not to select anything, so what follows is still about the same.
+    void turnIsLeftOutAlone() {
+        Shop shop(3);
+        shop.click({10, 25});
+        shop.draw();
+        shop.takeTransformTool();
+        shop.press("moveBy");
+        shop.act(str("Delete"));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.drawing().size(), 3);
+    }
+
+    // What was pasted is selected when the picture shows it, as what was drawn or copied is.
     // In a function of its own, so that the parts of the test take about the same time.
     void moreAsWhenSlow_data() {
         QTest::addColumn<QStringList>("orders");

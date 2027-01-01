@@ -775,12 +775,22 @@ void ProjectTab::giveUp(Waiting::Kind kind) {
     const auto first = std::ranges::find(m_waiting, kind, &Waiting::kind);
     if (first == m_waiting.end())
         return;
-    const auto isHistory = [](const Waiting& each) { return each.kind == Waiting::Kind::History; };
-    m_hasLeftOut = std::any_of(first, m_waiting.end(), isHistory);
-    m_waiting.erase(
-        std::remove_if(first, m_waiting.end(),
-                       [&](const Waiting& each) { return each.kind == kind || isHistory(each); }),
-        m_waiting.end());
+    m_hasLeftOut = false;
+    // What was meant for what one of them was to select would take what is selected now instead.
+    bool isForNothing = false;
+    std::deque<Waiting> left(m_waiting.begin(), first);
+    for (auto each = first; each != m_waiting.end(); ++each) {
+        if (each->kind == kind) {
+            isForNothing = isForNothing || each->selects;
+            continue;
+        }
+        if (each->kind == Waiting::Kind::History ||
+            (isForNothing && each->kind == Waiting::Kind::Selected))
+            m_hasLeftOut = true;
+        else
+            left.push_back(std::move(*each));
+    }
+    m_waiting = std::move(left);
     sayRefused(tr("What was still waiting to be done was left out."));
 }
 
@@ -978,8 +988,11 @@ void ProjectTab::aboutSelected(AboutSelected act, const PathTool* tool, Waiting:
     if (takeSelected().empty())
         return;
     // Something else that is selected while this waits stays so.
-    inTurn({kind, [act = std::move(act), chosen = chosenBy(*takeAim()),
-                   coming = tool ? comingOf(*tool) : nullptr] { act(chosen, coming); }});
+    const Coming coming = tool ? comingOf(*tool) : nullptr;
+    inTurn({.kind = kind,
+            .act = [act = std::move(act), chosen = chosenBy(*takeAim()),
+                    coming] { act(chosen, coming); },
+            .selects = coming != nullptr});
 }
 
 void ProjectTab::aboutAim(std::shared_ptr<Aim> aim, AboutSelected act, Coming coming) {
@@ -1979,11 +1992,10 @@ void ProjectTab::transform(const TransformOrder& order) {
         m_entered = about;
         m_waitedAbout.push_back(about);
     }
-    inTurn({Waiting::Kind::Order,
-            [this, order, about,
-             coming = order.kind == TransformOrder::Kind::CopyBy ? coming() : nullptr] {
-                carryOut(order, *about);
-            }});
+    const Coming copies = order.kind == TransformOrder::Kind::CopyBy ? coming() : nullptr;
+    inTurn({.kind = Waiting::Kind::Order,
+            .act = [this, order, about, copies] { carryOut(order, *about); },
+            .selects = copies != nullptr});
 }
 
 void ProjectTab::carryOut(const TransformOrder& order, const Transformer& about) {
