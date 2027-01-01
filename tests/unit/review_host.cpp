@@ -111,7 +111,7 @@ public:
     }
 
     template <typename Condition> bool until(Condition condition, int ms = 20000) {
-        return QTest::qWaitFor(
+        return test::waitUntil(
             [&] {
                 pump();
                 return condition();

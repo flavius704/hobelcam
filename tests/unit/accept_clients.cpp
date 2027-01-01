@@ -19,7 +19,6 @@
 #include <QProcess>
 #include <QRandomGenerator>
 #include <QSet>
-#include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
 #include <QtEndian>
@@ -530,14 +529,20 @@ using ClientPtr = std::unique_ptr<Client>;
 // The folders of one test. Not below TMPDIR, whose length could make the socket's path too long.
 class Folder {
 public:
-    Folder() : m_root(u"/tmp/hc-accept-XXXXXX"_s) {
-        need(m_root.isValid(), u"There is no temporary folder"_s);
+    // Small letters only: on a disk that ignores case the protocol folds the paths.
+    Folder() : m_root(u"/tmp/hc-accept-"_s + randomId().first(12)) {
+        need(QDir().mkdir(m_root, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner),
+             u"There is no temporary folder"_s);
         for (const QString& name : {u"run"_s, u"state"_s, u"home"_s, u"work"_s})
             need(QDir().mkdir(path(name), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner),
                  u"Cannot make "_s + name);
     }
 
-    QString path(const QString& name) const { return m_root.filePath(name); }
+    ~Folder() { QDir(m_root).removeRecursively(); }
+    Folder(const Folder&) = delete;
+    Folder& operator=(const Folder&) = delete;
+
+    QString path(const QString& name) const { return m_root + u'/' + name; }
 
     QString project(const QString& name = u"job.hbl"_s) const {
         return QFileInfo(path(u"work"_s)).canonicalFilePath() + u'/' + name;
@@ -561,7 +566,7 @@ public:
     }
 
 private:
-    QTemporaryDir m_root;
+    QString m_root;
 };
 
 class Host {
@@ -1607,6 +1612,9 @@ void AcceptClients::closeOwnImport() {
     QCOMPARE(window->result(request).value("revision"_L1).toInteger(), 1);
 
     request = window->command("project.import"_L1, importing(drawing));
+    // Two connections have no order between them, so the circle could come first. Once this is
+    // answered, the host has the import.
+    needRefusal(window->refused("project.close"_L1), "clients_attached"_L1, true, clients);
     const qint64 waiting = agent->command("draw.circle"_L1, circle(u"l1"_s));
     activity(*window, "activity.queued"_L1, "draw.circle"_L1);
     needRefusal(window->refused("project.close"_L1), "clients_attached"_L1, true,

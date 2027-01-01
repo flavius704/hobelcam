@@ -59,6 +59,8 @@ template <typename Call> auto again(Call call) {
     return result;
 }
 
+constexpr int kTriesBesideAnother = 100;
+
 bool isMine(const struct stat& facts) {
     return facts.st_uid == ::geteuid() && (facts.st_mode & (S_IRWXG | S_IRWXO)) == 0;
 }
@@ -90,10 +92,16 @@ public:
 
     SystemResult<std::unique_ptr<HeldLock>> lock(const std::string& name) const override {
         // O_NONBLOCK, or a pipe of that name would wait for a writer.
-        Descriptor file(again([&] {
+        const auto open = [&] {
             return ::openat(m_folder.get(), name.c_str(),
                             O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
-        }));
+        };
+        int number = again(open);
+        // When two make the same new file at the same time, macOS tells one of them that there is
+        // none. It is there at the next try. For a folder that is gone the answer stays the same.
+        for (int i = 0; number < 0 && errno == ENOENT && i < kTriesBesideAnother; ++i)
+            number = again(open);
+        Descriptor file(number);
         struct stat facts;
         if (!file || ::fstat(file.get(), &facts) != 0)
             return lastError();
@@ -252,9 +260,10 @@ bool isInUse(const std::filesystem::path& socket) {
         ::fcntl(mine.get(), F_SETFL, O_NONBLOCK) != 0)
         return true;
     const auto* where = static_cast<const sockaddr*>(static_cast<const void*>(&address));
-    // Only this answer means that nobody will ever accept. A full queue is another one.
+    // Only these answers mean that nobody will ever accept. A full queue is another one. For a file
+    // that is no socket Linux says "refused", macOS that it is none.
     return ::connect(mine.get(), where, sizeof address) == 0 ||
-           (errno != ECONNREFUSED && errno != ENOENT);
+           (errno != ECONNREFUSED && errno != ENOENT && errno != ENOTSOCK);
 }
 
 #ifdef __linux__

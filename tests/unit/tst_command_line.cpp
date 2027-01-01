@@ -535,7 +535,13 @@ private slots:
         QCOMPARE(renamed.err, QByteArray());
         const Ran shown = hobel(words({"project", "info", "\u0160onas.hbl"}));
         QCOMPARE(shown.err, QByteArray());
-        QVERIFY2(shown.out.contains("\u0104\u017euolas \U0001fab5"), shown.out.constData());
+#ifdef Q_OS_MACOS // where QProcess takes the letters of arguments apart
+        const QString out = QString::fromUtf8(shown.out).normalized(QString::NormalizationForm_C);
+#else
+        const QString out = QString::fromUtf8(shown.out);
+#endif
+        QVERIFY2(out.contains(QString::fromUtf8("\u0104\u017euolas \U0001fab5")),
+                 shown.out.constData());
     }
 
     void exitCodes() {

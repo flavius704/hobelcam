@@ -254,8 +254,13 @@ private slots:
         if (exists)
             write(file("to.hbl"), "of somebody else");
         const QStringList there = files();
-        const QString draft = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) +
-                              str("/hobelcam/") + to.key() + str(".json.new");
+#ifdef Q_OS_WIN
+        const QString run = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+#else // Qt on macOS does not look at the variable, the program does
+        const QString run = qEnvironmentVariable("XDG_RUNTIME_DIR");
+#endif
+        QVERIFY(Registry::open()); // makes the folder with the rights it needs
+        const QString draft = run + str("/hobelcam/") + to.key() + str(".json.new");
         QVERIFY(QDir().mkpath(draft + str("/x")));
         QCOMPARE(codeOf(saveAs(*gui, str("to.hbl"), true)), str("runtime_dir_failed"));
         QCOMPARE(files(), there);
@@ -624,7 +629,11 @@ private slots:
         QVERIFY(gui && doneAt(draw(*gui)) == 1);
         const QString code = codeOf(save(*gui));
         QCOMPARE(code, QString());
+#ifdef Q_OS_MACOS // where Qt composes every name it reads from a disk
+        QCOMPARE(files(), QStringList{name.normalized(QString::NormalizationForm_C)});
+#else
         QCOMPARE(files(), QStringList{name});
+#endif
         QCOMPARE(doneAt(saveAs(*gui, str("copy.hbl"))), 1);
         gui = start(existing(name), Mode::Open);
         QVERIFY(gui && doneAt(draw(*gui)) == 1);

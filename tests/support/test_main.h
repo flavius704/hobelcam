@@ -2,6 +2,7 @@
 #pragma once
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QString>
 #include <QStringList>
@@ -26,20 +27,25 @@ inline bool applyTestLocale() {
     return true;
 }
 
-// Hosts write recovery journals. Those of the tests, and of the hosts they start, must not go
-// to the user's own.
+// Hosts write recovery journals and the record of what is open. Those of the tests, and of the
+// hosts they start, must not go to the user's own, and what one test leaves there must not stop
+// another.
 class PrivateState {
 public:
     PrivateState() {
-        if (!m_folder.isValid())
+        if (!m_folder.isValid() || !m_run.isValid())
             qFatal("There is no temporary folder.");
         qputenv("XDG_STATE_HOME", QFile::encodeName(m_folder.path()));
+        // On Windows everybody has the one registry of the user, see Registry::open().
+        qputenv("XDG_RUNTIME_DIR", QFile::encodeName(m_run.path()));
         // See proto/test_folder.h.
         qputenv("HOBEL_TEST_FOLDERS", "1");
     }
 
 private:
     QTemporaryDir m_folder;
+    // Short, or the sockets would not fit into it.
+    QTemporaryDir m_run{QDir::tempPath() + QStringLiteral("/hr-XXXXXX")};
 };
 
 // On Windows a test program writes nothing to the log of ctest. With HOBEL_TEST_OUTPUT it writes to
