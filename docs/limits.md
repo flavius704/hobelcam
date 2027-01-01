@@ -58,7 +58,7 @@ What is narrower than 0.000001 mm encloses nothing. When shapes are merged, the 
 drop is left out up to where its two sides are that far apart. Between two curves a part of its own
 can be left out that is up to about 0.000003 mm wide. An offset that grows goes around that too,
 one that shrinks keeps away from a gap as thin, and both leave out only what is no wider than
-0.000001 mm.
+about 0.000002 mm.
 
 ## In the source
 

@@ -110,11 +110,17 @@ Error noOutlineAt(double distance) {
         "distance");
 }
 
-// The area the objects cover together, each path by itself with the even-odd rule. Without
-// overlaps, so that it means the same under both rules. Open contours are refused, or put into
-// `lines` if it is given.
+// What is thinner than can be cut, in an area that is merged.
+enum class Thin {
+    Dropped, // the area has no overlaps then, and means the same under both rules
+    Kept     // only for geom::offset, which merges what it is given and keeps away from it
+};
+
+// The area the objects cover together, each path by itself with the even-odd rule. Open contours
+// are refused, or put into `lines` if it is given.
 Result<Region> areaOf(Work& work, Stretch stretch, const std::vector<ObjectPtr>& objects,
-                      const char* argument, std::vector<Contour>* lines = nullptr) {
+                      const char* argument, Thin thin = Thin::Dropped,
+                      std::vector<Contour>* lines = nullptr) {
     std::vector<ObjectPtr> paths;
     for (const ObjectPtr& object : objects)
         collectPaths(object, paths);
@@ -139,15 +145,20 @@ Result<Region> areaOf(Work& work, Stretch stretch, const std::vector<ObjectPtr>&
                                QStringLiteral("Close it, or leave it out by adding the term "
                                               "\"closed\" to the selector."),
                                argument);
-        auto merged =
-            geom::mergeOverlaps({std::move(closed), FillRule::EvenOdd}, work.during(here));
+        if (thin == Thin::Kept && paths.size() == 1)
+            return Region{std::move(closed), FillRule::EvenOdd};
+        std::vector<Contour> slivers;
+        const Region drawn{std::move(closed), FillRule::EvenOdd};
+        auto merged = thin == Thin::Kept ? geom::mergeOverlaps(drawn, slivers, work.during(here))
+                                         : geom::mergeOverlaps(drawn, work.during(here));
         if (!merged)
             return work.failed(notComputable(argument));
         std::ranges::move(*merged, std::back_inserter(all.contours));
+        std::ranges::move(slivers, std::back_inserter(all.contours));
     }
     // Each path now winds once around what it covers and never backwards, so what the sum winds
     // around at all is what any of them covers.
-    if (paths.size() > 1) {
+    if (paths.size() > 1 && thin == Thin::Dropped) {
         auto merged = geom::mergeOverlaps(all, work.during(stretch.part(0.4, 1.0)));
         if (!merged)
             return work.failed(notComputable(argument));
@@ -469,7 +480,7 @@ Result<QJsonObject> offsetObjects(CommandContext& context, const Arguments& argu
         const Stretch whole = Stretch().step(i, places.value().size());
         made.emplace_back();
         std::vector<Contour> lines;
-        const auto area = areaOf(work, whole.part(0.0, 0.2), {place.object}, "objects",
+        const auto area = areaOf(work, whole.part(0.0, 0.2), {place.object}, "objects", Thin::Kept,
                                  arguments.has("lines") ? &lines : nullptr);
         if (!area) {
             Error error = area.error();
@@ -490,8 +501,13 @@ Result<QJsonObject> offsetObjects(CommandContext& context, const Arguments& argu
                 auto contours =
                     geom::offset(area.value(), distances[k], corners,
                                  work.during(whole.part(0.2, split).step(k, distances.size())));
-                if (!contours)
-                    return work.failed(noOutlineAt(distance));
+                if (!contours) {
+                    // Another distance does not help with an area that is not clear by itself.
+                    const bool isClear =
+                        geom::mergeOverlaps(area.value(), work.during(whole.part(0.2, split)))
+                            .has_value();
+                    return work.failed(isClear ? noOutlineAt(distance) : notComputable("objects"));
+                }
                 paths.push_back(*std::move(contours));
             }
         }
