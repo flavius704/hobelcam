@@ -418,7 +418,9 @@ void ReviewAnchors::damagedForManyAccents() {
     const test::WorkTimer timer;
     for (int i = 0; i < calls; ++i)
         QCOMPARE(anchors.setRight(glyphs, starts, places), places);
-    QVERIFY2(timer.isWithin(2000), qPrintable(QString::number(timer.elapsed())));
+    // Much less than without a limit in the program, and enough for the sanitizers: reading bytes
+    // is about a hundred times slower with them.
+    QVERIFY2(timer.isWithin(4000), qPrintable(QString::number(timer.elapsed())));
 }
 
 int main(int argc, char** argv) {
