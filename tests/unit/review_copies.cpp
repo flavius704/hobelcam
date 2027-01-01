@@ -865,7 +865,6 @@ private slots:
         const auto revision = shop.client().view()->revision;
         for (QLineEdit* field : shop.strip<NodePanel>()->findChildren<QLineEdit*>())
             QTest::keyClick(field, Qt::Key_X);
-        QTest::keyClick(&shop.canvas(), Qt::Key_X, Qt::ControlModifier);
         QVERIFY(shop.settles());
         QCOMPARE(shop.client().view()->revision, revision);
         // Between two chosen nodes, of a live rectangle, as one step.
@@ -885,6 +884,20 @@ private slots:
         const QJsonObject one = shop.agent->command("query.get", obj({{"object", str("v1")}}));
         QVERIFY(one.value(str("value"))[str("object")].toObject().contains(str("shape")));
         QCOMPARE(shop.messages, QStringList{});
+        // With Ctrl it is Cut, and that is about the whole shape.
+        shop.click({40, 10});
+        QVERIFY(shop.nodeButton("removeSegments").isEnabled());
+        const auto before = shop.client().view()->revision;
+        QTest::keyClick(&shop.canvas(), Qt::Key_X, Qt::ControlModifier);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.client().view()->revision, before + 1);
+        QCOMPARE(shop.objects(), 0);
+        shop.act("Undo");
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.client().view()->revision, before + 2);
+        QCOMPARE(shop.objects(), 1);
+        QCOMPARE(contours()[0].segments().size(), std::size_t(4));
+        QVERIFY(contours()[0].closed());
     }
 };
 
