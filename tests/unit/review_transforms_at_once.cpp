@@ -8,19 +8,23 @@
 #include "shell/project_client.h"
 #include "shell/project_tab.h"
 #include "shell/shape_panel.h"
+#include "shell/side_panel.h"
 #include "shell/transform_panel.h"
 #include "support/peer.h"
 #include "support/shown.h"
 #include "support/widget_test_main.h"
 
 #include <QAction>
+#include <QClipboard>
 #include <QCursor>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSettings>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QToolButton>
 
@@ -235,6 +239,12 @@ private:
             all << str(one);
         QTest::newRow(name) << all;
     }
+    // What is selected on it stays selected, and the next thing is drawn on another one.
+    static void leaveFirstLayer(Shop& shop, const char* how, const char* field, bool value) {
+        shop.run("layer.add", {{str("sheet"), str("s1")}, {str("name"), str("Two")}});
+        shop.run("layer.set-active", {{str("id"), shop.client().view()->sheets[0].layers[1].id}});
+        shop.run(how, {{str("id"), str("l1")}, {str(field), value}});
+    }
     void compareWithSlow(const char* program = HOBEL_PROGRAM) {
         QFETCH(const QStringList, orders);
         const auto drawn = [&](bool isAtOnce, QStringList& messages) {
@@ -246,6 +256,8 @@ private:
                     QTest::keyClick(&shop.canvas(), Qt::Key_Right);
                 else if (order == u"other one")
                     shop.click({210, 25});
+                else if (order == u"second one")
+                    shop.click({110, 25});
                 else if (order == u"nothing")
                     QTest::keyClick(&shop.canvas(), Qt::Key_Escape);
                 else if (order == u"first one")
@@ -264,7 +276,11 @@ private:
                 else if (order == u"shown") {
                     if (!shop.settles())
                         qFatal("No answer");
-                } else if (order == u"another deletes v1")
+                } else if (order == u"hide")
+                    leaveFirstLayer(shop, "layer.show", "visible", false);
+                else if (order == u"lock")
+                    leaveFirstLayer(shop, "layer.lock", "locked", true);
+                else if (order == u"another deletes v1")
                     shop.client().command(str("arrange.delete"), {{str("objects"), str("v1")}},
                                           [](const auto&) {});
                 else
@@ -290,6 +306,8 @@ private slots:
     void init() {
         QSettings().remove(str("transformTool"));
         QSettings().remove(str("view/snap"));
+        // Or what Paste does depends on what was tried before.
+        QGuiApplication::clipboard()->clear();
     }
 
     // Orders given at once leave what they leave when each waits for the one before.
@@ -341,6 +359,380 @@ private slots:
         row("group, undo, turn", {"Group", "Undo", left});
     }
     void asWhenSlow() { compareWithSlow(); }
+
+    // A copy that still waits is left out if something else becomes selected. Then the Delete
+    // meant for the copy must not take what is selected instead.
+    void leftOutWithWhatFollows_data() {
+        QTest::addColumn<QString>("before");
+        QTest::addColumn<QString>("after");
+        QTest::newRow("draw, delete") << str("draw") << str("Delete");
+        QTest::newRow("unite, delete") << str("Unite") << str("Delete");
+        QTest::newRow("group, ungroup") << str("Group") << str("Ungroup");
+        QTest::newRow("duplicate, turn") << str("Duplicate") << str("Rotate a Quarter to the Left");
+    }
+    void leftOutWithWhatFollows() {
+        QFETCH(const QString, before);
+        QFETCH(const QString, after);
+        const auto drawn = [&](bool isWhole) {
+            Shop shop(3);
+            shop.click({10, 25});
+            shop.click({110, 25}, Qt::ShiftModifier);
+            if (before == u"draw")
+                shop.draw();
+            else
+                shop.act(before);
+            if (isWhole) {
+                shop.takeTransformTool();
+                shop.press("copyBy");
+                shop.act(after);
+            }
+            if (!shop.settles())
+                qFatal("No answer");
+            if (isWhole)
+                [&] {
+                    QVERIFY2(shop.messages.contains(
+                                 str("What was still waiting to be done was left out. What was to "
+                                     "follow was left out too.")),
+                             qPrintable(shop.messages.join(str("|"))));
+                }();
+            return shop.drawing();
+        };
+        const QStringList wanted = drawn(false);
+        QCOMPARE(drawn(true), wanted);
+    }
+
+    // What is left out was not to select anything, so what follows is still about the same.
+    void turnIsLeftOutAlone() {
+        Shop shop(3);
+        shop.click({10, 25});
+        shop.draw();
+        shop.takeTransformTool();
+        shop.press("moveBy");
+        shop.act(str("Delete"));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.drawing().size(), 3);
+    }
+
+    // What was pasted is selected when the picture shows it, as what was drawn or copied is.
+    void pastedAmongOthers_data() {
+        QTest::addColumn<QStringList>("orders");
+        row("paste, delete", {"Copy", "shown", "Paste", "Delete"});
+        row("paste, arrow", {"Copy", "shown", "Paste", "arrow"});
+        row("paste, draw, delete", {"Copy", "shown", "Paste", "draw", "Delete"});
+        row("draw, paste, delete", {"Copy", "shown", "draw", "Paste", "Delete"});
+        row("paste, paste, delete", {"Copy", "shown", "Paste", "Paste", "Delete"});
+        row("paste, draw, undo, delete", {"Copy", "shown", "Paste", "draw", "Undo", "Delete"});
+        row("unite, paste, delete", {"Copy", "shown", "Unite", "Paste", "Delete"});
+        row("paste, unite, delete", {"Copy", "shown", "Paste", "Unite", "Delete"});
+        row("paste, duplicate, delete", {"Copy", "shown", "Paste", "Duplicate", "Delete"});
+        // With nothing selected while it is on its way.
+        row("cut, paste, delete", {"Cut", "shown", "Paste", "Delete"});
+        row("nothing, draw, delete", {"nothing", "shown", "draw", "Delete"});
+        row("nothing, delete", {"nothing", "shown", "Delete"});
+    }
+    void pastedAmongOthers() { compareWithSlow(); }
+
+    // With nothing selected while the first of them is on its way.
+    void deletedFromNothing_data() {
+        QTest::addColumn<QStringList>("orders");
+        row("draw, delete, delete", {"nothing", "shown", "draw", "Delete", "Delete"});
+        row("draw, undo, delete", {"nothing", "shown", "draw", "Undo", "Delete"});
+        row("draw, other one, delete", {"nothing", "shown", "draw", "other one", "Delete"});
+        row("draw, draw, delete", {"nothing", "shown", "draw", "draw", "Delete"});
+        row("draw, delete, draw, delete", {"nothing", "shown", "draw", "Delete", "draw", "Delete"});
+        row("draw, nothing, delete", {"nothing", "shown", "draw", "nothing", "Delete"});
+        row("unite, nothing, draw, delete", {"Unite", "nothing", "draw", "Delete"});
+        row("cut, paste, paste, delete", {"Cut", "shown", "Paste", "Paste", "Delete"});
+        // Undo takes back a Delete that still waits, and then what was pasted stays selected.
+        row("cut, paste, delete, undo", {"Cut", "Paste", "Delete", "Undo", "nothing"});
+        // What is selected then is gone already.
+        row("copy, delete, undo, undo, draw, delete",
+            {"copy", "shown", "Delete", "Undo", "Undo", "draw", "Delete"});
+        row("hidden, draw, delete", {"first one", "hide", "shown", "draw", "Delete"});
+        row("hidden, paste, delete", {"first one", "Copy", "hide", "shown", "Paste", "Delete"});
+        row("locked, draw, delete", {"first one", "lock", "shown", "draw", "Delete"});
+        row("locked, paste, delete", {"first one", "Copy", "lock", "shown", "Paste", "Delete"});
+        row("locked, delete", {"first one", "lock", "shown", "Delete"});
+    }
+    void deletedFromNothing() { compareWithSlow(); }
+    // Paste waits for what is still on its way to the clipboard, and what comes next does not.
+    void pastedBeforeItIsThere_data() {
+        QTest::addColumn<QStringList>("orders");
+        row("copy, paste", {"first one", "Copy", "Paste"});
+        row("cut, paste", {"first one", "Cut", "Paste"});
+        row("cut, paste, delete", {"first one", "Cut", "Paste", "Delete"});
+        row("copy, paste, delete", {"first one", "Copy", "Paste", "Delete"});
+        row("copy, paste, arrow", {"first one", "Copy", "Paste", "arrow"});
+        row("copy, paste twice", {"first one", "Copy", "Paste", "Paste", "arrow"});
+        row("each copies what was pasted",
+            {"first one", "Copy", "Paste", "arrow", "Copy", "Paste", "arrow", "Cut", "Paste"});
+        row("copy, paste, duplicate", {"first one", "Copy", "Paste", "Duplicate", "Delete"});
+        row("copy, paste, group", {"first ones", "Copy", "Paste", "Group", "arrow"});
+        row("copy, paste, unite", {"first ones", "Copy", "Paste", "Unite", "arrow"});
+        // Undo takes back a Paste that still waits, and then the original stays selected.
+        row("copy, paste, undo", {"first one", "Copy", "Paste", "Undo", "nothing"});
+        row("cut, paste, undo, undo", {"first one", "Cut", "Paste", "Undo", "Undo", "nothing"});
+        row("copy, paste, other one, delete",
+            {"first one", "Copy", "Paste", "other one", "Delete"});
+        row("draw, copy, paste, arrow", {"draw", "Copy", "Paste", "arrow"});
+        // An arrow key does nothing as long as nothing is selected, but Delete waits.
+        row("copy, delete, paste, delete", {"first one", "Copy", "Delete", "Paste", "Delete"});
+        row("copy, shown, delete, paste, delete",
+            {"first one", "Copy", "shown", "Delete", "Paste", "Delete"});
+        row("copy, shown, delete, paste", {"first one", "Copy", "shown", "Delete", "Paste"});
+    }
+    void pastedBeforeItIsThere() { compareWithSlow(); }
+    void pastedAmongOtherOrders_data() {
+        QTest::addColumn<QStringList>("orders");
+        // What is gone is not what the person selects by selecting nothing.
+        row("cut, paste, nothing", {"first one", "Cut", "Paste", "nothing"});
+        row("cut, paste, nothing, delete", {"first one", "Cut", "Paste", "nothing", "Delete"});
+        row("copy, delete, paste, nothing, delete",
+            {"first one", "Copy", "Delete", "Paste", "nothing", "Delete"});
+        row("cut both, paste, other one, arrow",
+            {"first ones", "Cut", "Paste", "other one", "arrow"});
+        row("cut, paste, cut, paste, paste, arrow",
+            {"first ones", "Cut", "Paste", "Cut", "Paste", "Paste", "arrow"});
+        // One of the two is gone when it is pasted.
+        row("copy both, another deletes one, paste, the other, delete",
+            {"first ones", "Copy", "shown", "another deletes v1", "Paste", "second one", "Delete"});
+        row("copy, lock, cut, paste, delete",
+            {"first one", "Copy", "lock", "first one", "Cut", "Paste", "Delete"});
+        row("copy, paste, redo, arrow", {"first one", "Copy", "Paste", "Redo", "arrow"});
+        // Undo takes back one after the other, and the next Paste is a new one.
+        row("copy, paste, delete, undo, undo",
+            {"first one", "Copy", "Paste", "Delete", "Undo", "Undo", "nothing"});
+        row("copy, paste, arrow, undo, undo",
+            {"first one", "Copy", "Paste", "arrow", "Undo", "Undo", "nothing"});
+        row("copy, paste, undo, paste, arrow",
+            {"first one", "Copy", "Paste", "Undo", "Paste", "arrow"});
+    }
+    void pastedAmongOtherOrders() { compareWithSlow(); }
+    // Given up with the tool it waited behind, and then what the clipboard had is not taken.
+    void copiedAndGivenUp() {
+        QGuiApplication::clipboard()->setText(
+            str("<svg xmlns='http://www.w3.org/2000/svg' width='9mm' height='9mm'>"
+                "<path d='M0 0H5V5Z'/></svg>"));
+        Shop shop(3);
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        const QStringList before = shop.drawing();
+        shop.takeTransformTool();
+        shop.press("copyBy");
+        shop.press("copyBy");
+        for (const char* order : {"Copy", "Paste", "Delete", "Select"})
+            shop.act(str(order));
+        QVERIFY(shop.settles());
+        QStringList is = shop.drawing();
+        is.replaceInStrings(str(" *"), QString());
+        for (QString one : before)
+            QVERIFY(is.contains(one.remove(str(" *"))));
+        QVERIFY(!is.join(u'|').contains(str(" 5.00,")));
+    }
+    void pastedWithLatePictures_data() { pastedBeforeItIsThere_data(); }
+    void pastedWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+    // Closing waits for it, and what was there before is never taken instead.
+    void deletedBeforeClosing_data() {
+        QTest::addColumn<QStringList>("orders");
+        QTest::addColumn<bool>("isLate");
+        QTest::addColumn<QString>("answer");
+        QTest::addColumn<int>("left");
+        const QString close = str("Close Project");
+        const QStringList drawn{str("draw"), str("Delete"), close};
+        const QStringList pasted{str("first one"), str("Cut"),    str("shown"),
+                                 str("Paste"),     str("Delete"), close};
+        const QStringList after{str("draw"), close, str("Delete")};
+        for (const bool isLate : {false, true})
+            for (const char* answer : {"Save", "Cancel"}) {
+                const auto add = [&](const char* name, const QStringList& orders, int left) {
+                    QTest::addRow("%s, %s%s", name, answer, isLate ? ", late" : "")
+                        << orders << isLate << str(answer) << left;
+                };
+                add("draw, delete, close", drawn, 2);
+                add("cut, paste, delete, close", pasted, 1);
+                add("draw, close, delete", after, 2);
+                add("close, delete", {close, str("Delete")}, 2);
+            }
+    }
+    void deletedBeforeClosing() {
+        QFETCH(const QStringList, orders);
+        QFETCH(const bool, isLate);
+        QFETCH(const QString, answer);
+        QFETCH(const int, left);
+        const QTemporaryDir folder;
+        const QString path = folder.filePath(str("a.hbl"));
+        Shop shop(2, isLate ? HOBEL_LATE_VIEWS_HOST : HOBEL_PROGRAM);
+        shop.run("project.save-as", {{str("path"), path}});
+        // Something to ask about, whatever comes of the orders.
+        shop.run("sheet.add", {{str("name"), str("Two")}});
+        const QStringList before = shop.drawing();
+        QCOMPARE(before.size(), 2);
+        for (const QString& order : orders)
+            if (order == u"shown")
+                QVERIFY(shop.settles());
+            else
+                shop.order(order);
+        QPushButton* button = nullptr;
+        QVERIFY(until([&] {
+            for (QMessageBox* box : shop.window.findChildren<QMessageBox*>())
+                for (QPushButton* one : box->findChildren<QPushButton*>())
+                    if (box->isVisible() && one->text().remove(u'&') == answer)
+                        button = one;
+            return button != nullptr;
+        }));
+        button->click();
+        if (answer == u"Save") {
+            QVERIFY(until([&] { return shop.window.projectCount() == 0; }));
+            shop.window.openProject(path);
+            QVERIFY(until([&] {
+                return shop.window.projectCount() == 1 && shop.client().view() != nullptr;
+            }));
+        }
+        QVERIFY(shop.settles());
+        QStringList is = shop.drawing();
+        is.replaceInStrings(str(" *"), QString());
+        QCOMPARE(is.size(), left);
+        for (const QString& one : std::as_const(is))
+            QVERIFY(before.contains(one));
+    }
+    // What is selected on another sheet is not in the way of what is drawn on this one.
+    void deletedOnAnotherSheet_data() { manyPasted_data(); }
+    void deletedOnAnotherSheet() {
+        QFETCH(const bool, isAtOnce);
+        Shop shop(1);
+        shop.run("sheet.add", {{str("name"), str("Two")}});
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        emit shop.window.findChild<SidePanel*>()->sheetAsked(shop.client().view()->sheets[1].id);
+        shop.draw();
+        if (!isAtOnce)
+            QVERIFY(shop.settles());
+        shop.act(str("Delete"));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.drawing().size(), 1);
+        QVERIFY(std::ranges::all_of(shop.client().view()->sheets[1].layers,
+                                    [](const auto& layer) { return layer.drawables.empty(); }));
+    }
+    // Delete is about nodes then, and none are chosen of what has just been pasted.
+    void deletedAmongNodes_data() {
+        QTest::addColumn<QStringList>("orders");
+        row("nodes, delete", {"first one", "Edit Nodes", "shown", "Delete"});
+        row("all nodes, delete",
+            {"first one", "Edit Nodes", "shown", "Select All", "shown", "Delete"});
+        row("nodes, paste, delete",
+            {"first one", "Copy", "Edit Nodes", "shown", "Paste", "Delete"});
+        row("nothing, nodes, paste, delete",
+            {"first one", "Copy", "shown", "nothing", "Edit Nodes", "shown", "Paste", "Delete"});
+        row("nodes, cut, paste, delete",
+            {"first one", "Edit Nodes", "shown", "Cut", "shown", "Paste", "Delete"});
+    }
+    void deletedAmongNodes() { compareWithSlow(); }
+
+    // What the person sees selected may not suffer from orders that were meant for a copy.
+    void originalsStay_data() {
+        QTest::addColumn<QStringList>("orders");
+        QTest::addColumn<bool>("isLate");
+        const auto add = [](const char* name, std::initializer_list<const char*> orders,
+                            bool isLate) {
+            QStringList all;
+            for (const char* one : orders)
+                all << str(one);
+            QTest::newRow(name) << all << isLate;
+        };
+        add("arrow", {"arrow"}, false);
+        add("arrow, delete", {"arrow", "Delete"}, false);
+        add("delete, delete", {"Delete", "Delete"}, false);
+        add("duplicate, delete", {"Duplicate", "Delete"}, false);
+        add("unite, delete", {"Unite", "Delete"}, false);
+        add("move, copy, delete", {"move with it", "copy with it", "Delete"}, false);
+        add("copy, move, delete", {"copy with it", "move with it", "Delete"}, false);
+        add("delete, undo", {"Delete", "Undo"}, false);
+        add("cut", {"Cut"}, false);
+        add("to the front", {"Bring to Front", "Delete"}, false);
+        add("paste, delete", {"Paste", "Delete"}, false);
+        add("late, delete", {"Delete"}, true);
+        add("late, arrow, delete", {"arrow", "Delete"}, true);
+        add("late, delete, undo", {"Delete", "Undo"}, true);
+        add("late, paste, delete", {"Paste", "Delete"}, true);
+    }
+    void originalsStay() {
+        QFETCH(const QStringList, orders);
+        QFETCH(const bool, isLate);
+        Shop shop(3, isLate ? HOBEL_LATE_VIEWS_HOST : HOBEL_PROGRAM);
+        shop.click({10, 25});
+        shop.click({110, 25}, Qt::ShiftModifier);
+        shop.act(str("Copy"));
+        QVERIFY(shop.settles());
+        shop.messages.clear();
+        shop.draw();
+        shop.takeTransformTool();
+        shop.press("copyBy");
+        for (const QString& order : orders) {
+            if (order == u"arrow")
+                QTest::keyClick(&shop.canvas(), Qt::Key_Right);
+            else if (order == u"copy with it")
+                shop.press("copyBy");
+            else if (order == u"move with it")
+                shop.press("moveBy");
+            else
+                shop.act(order);
+        }
+        QVERIFY(shop.settles());
+        QStringList is = shop.drawing();
+        is.replaceInStrings(str(" *"), QString());
+        QCOMPARE(is.filter(str("300.00,200.00")).size(), 1);
+        for (const char* one :
+             {"10.00,10.00 60.00,40.00", "110.00,10.00 160.00,40.00", "210.00,10.00 260.00,40.00"})
+            QVERIFY2(is.contains(str(one)), one);
+        // The Undo has taken back the Delete already, so nothing was to follow.
+        const QString rest =
+            orders.contains(str("Undo")) ? QString() : str(" What was to follow was left out too.");
+        QVERIFY(
+            shop.messages.contains(str("What was still waiting to be done was left out.") + rest));
+    }
+
+    void deletedWithLatePictures_data() {
+        QTest::addColumn<QStringList>("orders");
+        row("draw, delete", {"nothing", "shown", "draw", "Delete"});
+        row("draw, draw, delete", {"nothing", "shown", "draw", "draw", "Delete"});
+        row("copy, delete, undo, undo, draw, delete",
+            {"copy", "shown", "Delete", "Undo", "Undo", "draw", "Delete"});
+        row("cut, paste, delete", {"Cut", "shown", "Paste", "Delete"});
+        row("paste, paste, delete", {"Copy", "shown", "Paste", "Paste", "Delete"});
+        row("draw, paste, delete", {"Copy", "shown", "draw", "Paste", "Delete"});
+        row("paste, draw, undo, delete", {"Copy", "shown", "Paste", "draw", "Undo", "Delete"});
+        row("unite, paste, arrow", {"Copy", "shown", "Unite", "Paste", "arrow"});
+        row("paste, unite, delete", {"Copy", "shown", "Paste", "Unite", "Delete"});
+    }
+    void deletedWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+
+    // More than the answer names, right behind something else that is not shown yet.
+    void manyPasted_data() {
+        QTest::addColumn<bool>("isAtOnce");
+        QTest::newRow("slowly") << false;
+        QTest::newRow("at once") << true;
+    }
+    void manyPasted() {
+        QFETCH(const bool, isAtOnce);
+        Shop shop(0);
+        shop.drawPairs();
+        shop.canvas().selectAll();
+        QVERIFY(shop.settles());
+        shop.act(str("Cut"));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.drawing().size(), 0);
+        shop.draw();
+        if (!isAtOnce)
+            QVERIFY(shop.settles());
+        shop.act(str("Paste"));
+        if (!isAtOnce)
+            QVERIFY(shop.settles());
+        shop.act(str("Delete"));
+        QVERIFY(shop.settles());
+        if (isAtOnce)
+            QEXPECT_FAIL("", "What was drawn goes too, see M5-73", Abort);
+        QCOMPARE(shop.drawing().size(), 1); // what was drawn
+    }
 
     // In a function of its own, so that the parts of the test take about the same time.
     void moreAsWhenSlow_data() {
