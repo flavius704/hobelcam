@@ -4965,6 +4965,163 @@ private slots:
         QVERIFY(has(shop, 2));
     }
 
+    // The Copy of one project is lost while the Paste of another one waits for it.
+    void pastesNothingIfTheCopyIsLost() {
+        Workshop shop(2);
+        shop.window.newProject({600, 400});
+        QVERIFY(shows(shop.window, 1));
+        QStringList said;
+        connect(shop.window.project(1), &ProjectTab::said, this,
+                [&](const QString& message) { said << message; });
+        onClipboard(str("<svg xmlns='http://www.w3.org/2000/svg' width='9mm' height='9mm'>"
+                        "<path d='M0 0H5V5Z'/></svg>"));
+        auto* tabs = shop.window.findChild<QTabWidget*>();
+        tabs->setCurrentIndex(0);
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(host.hold());
+        action(shop.window, "Copy")->trigger();
+        tabs->setCurrentIndex(1);
+        action(shop.window, "Paste")->trigger();
+        action(shop.window, "Delete")->trigger();
+        const auto& other = shop.window.project(1)->client();
+        QTest::qWait(200);
+        QCOMPARE(objectsIn(other), std::size_t(0));
+        QVERIFY(said.isEmpty());
+        QVERIFY(host.kill());
+        QVERIFY(until([&] { return !said.isEmpty(); }));
+        QVERIFY2(said.join(u'|').contains(str("did not reach the clipboard")),
+                 qPrintable(said.join(u'|')));
+        QCOMPARE(objectsIn(other), std::size_t(0));
+        // And then as ever, with what the clipboard still has.
+        action(shop.window, "Paste")->trigger();
+        QVERIFY(until([&] { return objectsIn(other) == 1; }));
+    }
+
+    // The project that pastes does not wait for ever for one that is stuck.
+    void closesWhileItWaitsForACopy_data() {
+        QTest::addColumn<QString>("answer");
+        QTest::newRow("cancel") << str("Cancel");
+        QTest::newRow("close") << str("Close Without Waiting");
+        QTest::newRow("undo") << str("Undo");
+        QTest::newRow("window gone") << QString();
+    }
+    void closesWhileItWaitsForACopy() {
+        QFETCH(const QString, answer);
+        auto shop = std::make_unique<Workshop>(2);
+        onClipboard({});
+        shop->click({10, 25});
+        QVERIFY(shop->settles());
+        shop->window.newProject({600, 400});
+        QVERIFY(shows(shop->window, 1));
+        auto* tabs = shop->window.findChild<QTabWidget*>();
+        tabs->setCurrentIndex(0);
+        QVERIFY(until([&] { return action(shop->window, "Copy")->isEnabled(); }));
+        const Process host(pidOf(shop->project().path()));
+        QVERIFY(host.hold());
+        action(shop->window, "Copy")->trigger();
+        tabs->setCurrentIndex(1);
+        action(shop->window, "Paste")->trigger();
+        if (answer.isEmpty()) {
+            shop.reset();
+            (void)host.goOn(); // the window may have ended it
+            QTest::qWait(300);
+            return;
+        }
+        if (answer == u"Undo") {
+            action(shop->window, "Undo")->trigger();
+            QVERIFY(draw(shop->window, 1));
+            QVERIFY(host.goOn());
+            QVERIFY(until([&] { return !QApplication::clipboard()->text().isEmpty(); }));
+            QTest::qWait(200);
+            QCOMPARE(objectsIn(shop->window.project(1)->client()), std::size_t(1));
+            return;
+        }
+        action(shop->window, "Close Project")->trigger();
+        QMessageBox* box = question(shop->window);
+        QVERIFY(box && box->text().contains(str("not finished yet")));
+        QVERIFY(press(box, qPrintable(answer)));
+        if (answer == u"Cancel") {
+            QVERIFY(host.goOn());
+            QVERIFY(until([&] { return objectsIn(shop->window.project(1)->client()) == 1; }));
+            QCOMPARE(shop->window.projectCount(), 2);
+            return;
+        }
+        QVERIFY(until([&] { return shop->window.projectCount() == 1; }));
+        QVERIFY(host.goOn());
+        // Copied all the same.
+        QVERIFY(until([&] { return QApplication::clipboard()->text().contains(str("<svg")); }));
+        QVERIFY(shop->settles());
+        QCOMPARE(objectsIn(shop->project()), std::size_t(2));
+    }
+
+    // Closing the one that copies can cancel the Copy. Then nothing else is pasted instead.
+    void pastesNothingElseIfTheOtherOneIsClosed() {
+        Workshop shop(2);
+        savedOnce(shop);
+        QStringList said;
+        onClipboard(str("<svg xmlns='http://www.w3.org/2000/svg' width='9mm' height='9mm'>"
+                        "<path d='M0 0H5V5Z'/></svg>"));
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        shop.window.newProject({600, 400});
+        QVERIFY(shows(shop.window, 1));
+        auto* tabs = shop.window.findChild<QTabWidget*>();
+        tabs->setCurrentIndex(0);
+        QVERIFY(until([&] { return action(shop.window, "Copy")->isEnabled(); }));
+        connect(shop.window.project(1), &ProjectTab::said, this,
+                [&](const QString& message) { said << message; });
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(host.hold());
+        action(shop.window, "Copy")->trigger();
+        tabs->setCurrentIndex(1);
+        action(shop.window, "Paste")->trigger();
+        tabs->setCurrentIndex(0);
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(host.goOn());
+        QVERIFY(until([&] { return shop.window.projectCount() == 1; }));
+        QVERIFY(until([&] { return !said.isEmpty(); }));
+        const bool isCopied = !QApplication::clipboard()->text().contains(str("M0 0H5V5Z"));
+        QCOMPARE(said.first().contains(str("did not reach the clipboard")), !isCopied);
+        QVERIFY(until([&] { return objectsIn(shop.project()) == (isCopied ? 1U : 0U); }));
+    }
+
+    // What others do between the two does not keep it from being pasted.
+    void pastesAfterAChangeByOthers() {
+        Workshop shop(2);
+        onClipboard({});
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        action(shop.window, "Copy")->trigger();
+        QVERIFY(shop.isDoneUnseen(
+            "draw.rectangle",
+            obj({{"on", "l1"}, {"corner", QJsonArray{300, 10}}, {"size", QJsonArray{50, 30}}})));
+        action(shop.window, "Paste")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY2(objectsIn(shop.project()) == 4, qPrintable(shop.messages.join(u'|')));
+        QCOMPARE(shop.selected().size(), 1);
+    }
+
+    // What is before the Copy is refused, so neither it nor what follows is carried out.
+    void pastesNothingAfterARefusedOrder() {
+        Workshop shop(2);
+        onClipboard(str("<svg xmlns='http://www.w3.org/2000/svg' width='9mm' height='9mm'>"
+                        "<path d='M0 0H5V5Z'/></svg>"));
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        shop.messages.clear();
+        shop.project().command(str("arrange.delete"), {{str("objects"), str("v1")}},
+                               [](const auto&) {});
+        for (const char* order : {"Duplicate", "Copy", "Paste", "Delete"})
+            action(shop.window, order)->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QVERIFY(QApplication::clipboard()->text().contains(str("M0 0H5V5Z")));
+    }
+
     // Two programs, each with its own host. Only text goes between them, as through an editor.
     void pastesIntoAnotherProgram() {
         Workshop from(2);

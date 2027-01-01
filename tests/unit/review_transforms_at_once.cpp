@@ -256,6 +256,8 @@ private:
                     QTest::keyClick(&shop.canvas(), Qt::Key_Right);
                 else if (order == u"other one")
                     shop.click({210, 25});
+                else if (order == u"second one")
+                    shop.click({110, 25});
                 else if (order == u"nothing")
                     QTest::keyClick(&shop.canvas(), Qt::Key_Escape);
                 else if (order == u"first one")
@@ -480,6 +482,53 @@ private slots:
         row("copy, shown, delete, paste", {"first one", "Copy", "shown", "Delete", "Paste"});
     }
     void pastedBeforeItIsThere() { compareWithSlow(); }
+    void pastedAmongOtherOrders_data() {
+        QTest::addColumn<QStringList>("orders");
+        // What is gone is not what the person selects by selecting nothing.
+        row("cut, paste, nothing", {"first one", "Cut", "Paste", "nothing"});
+        row("cut, paste, nothing, delete", {"first one", "Cut", "Paste", "nothing", "Delete"});
+        row("copy, delete, paste, nothing, delete",
+            {"first one", "Copy", "Delete", "Paste", "nothing", "Delete"});
+        row("cut both, paste, other one, arrow",
+            {"first ones", "Cut", "Paste", "other one", "arrow"});
+        row("cut, paste, cut, paste, paste, arrow",
+            {"first ones", "Cut", "Paste", "Cut", "Paste", "Paste", "arrow"});
+        // One of the two is gone when it is pasted.
+        row("copy both, another deletes one, paste, the other, delete",
+            {"first ones", "Copy", "shown", "another deletes v1", "Paste", "second one", "Delete"});
+        row("copy, lock, cut, paste, delete",
+            {"first one", "Copy", "lock", "first one", "Cut", "Paste", "Delete"});
+        row("copy, paste, redo, arrow", {"first one", "Copy", "Paste", "Redo", "arrow"});
+        // Undo takes back one after the other, and the next Paste is a new one.
+        row("copy, paste, delete, undo, undo",
+            {"first one", "Copy", "Paste", "Delete", "Undo", "Undo", "nothing"});
+        row("copy, paste, arrow, undo, undo",
+            {"first one", "Copy", "Paste", "arrow", "Undo", "Undo", "nothing"});
+        row("copy, paste, undo, paste, arrow",
+            {"first one", "Copy", "Paste", "Undo", "Paste", "arrow"});
+    }
+    void pastedAmongOtherOrders() { compareWithSlow(); }
+    // Given up with the tool it waited behind, and then what the clipboard had is not taken.
+    void copiedAndGivenUp() {
+        QGuiApplication::clipboard()->setText(
+            str("<svg xmlns='http://www.w3.org/2000/svg' width='9mm' height='9mm'>"
+                "<path d='M0 0H5V5Z'/></svg>"));
+        Shop shop(3);
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        const QStringList before = shop.drawing();
+        shop.takeTransformTool();
+        shop.press("copyBy");
+        shop.press("copyBy");
+        for (const char* order : {"Copy", "Paste", "Delete", "Select"})
+            shop.act(str(order));
+        QVERIFY(shop.settles());
+        QStringList is = shop.drawing();
+        is.replaceInStrings(str(" *"), QString());
+        for (QString one : before)
+            QVERIFY(is.contains(one.remove(str(" *"))));
+        QVERIFY(!is.join(u'|').contains(str(" 5.00,")));
+    }
     void pastedWithLatePictures_data() { pastedBeforeItIsThere_data(); }
     void pastedWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
     // Closing waits for it, and what was there before is never taken instead.
