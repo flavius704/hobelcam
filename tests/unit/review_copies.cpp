@@ -757,11 +757,16 @@ private slots:
             QTest::mouseClick(&shop.button("copyBy"), Qt::LeftButton);
         shop.act("Close Project");
         // Only the last answer can say whether there is something to save.
+        // If that takes long, the window first offers to close without waiting for it, and takes
+        // the offer back by itself.
+        const auto saves = [](const QAbstractButton* each) {
+            return each->text().remove(u'&') == u"Save";
+        };
         QMessageBox* asked = nullptr;
         QVERIFY(until([&] {
             shop.agent->pump();
             for (QMessageBox* box : shop.window.findChildren<QMessageBox*>())
-                if (box->isVisible())
+                if (box->isVisible() && std::ranges::any_of(box->buttons(), saves))
                     asked = box;
             return asked != nullptr;
         }));
