@@ -91,7 +91,14 @@ class ReviewWindowOlder : public QObject {
             const auto* error = std::get_if<proto::RpcError>(&outcome);
             code = error ? error->code() : QString();
         });
-        return until([&] { return code.has_value(); }) ? *code : str("no reply");
+        if (!until([&] { return code.has_value(); }))
+            return str("no reply");
+        // The window hears of the new name behind the answer. Until then Save would ask for one.
+        if (code->isEmpty() && str(name) == str("project.save-as"))
+            (void)until([&] {
+                return !client.mayHaveMoved() || client.state() == ProjectClient::State::Ended;
+            });
+        return *code;
     }
     static bool draw(MainWindow& window, int index, double x = 10) {
         auto& c = const_cast<ProjectClient&>(window.project(index)->client());
