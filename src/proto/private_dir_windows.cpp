@@ -11,6 +11,11 @@
 
 #include <aclapi.h>
 #include <sddl.h>
+#include <winioctl.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
 #include <utility>
 #include <vector>
 
@@ -364,6 +369,31 @@ std::optional<std::wstring> completePath(const std::wstring& typed) {
     return whole ? std::optional(withoutPrefix(*whole)) : std::nullopt;
 }
 
+namespace {
+
+// Not every server and not Wine tells the long names with the path of a file. This needs leave to
+// list the folders on the way, so it cannot stand alone. Without the prefix Windows would take the
+// dot off a folder "sub." and so tell another one. Wine gives a path with the prefix back as it is,
+// and Windows takes only short ones without it.
+std::wstring withLongNames(const std::wstring& opened) {
+    const auto longOf = [](const std::wstring& asked) {
+        return textOf([&](wchar_t* text, DWORD size) {
+            return ::GetLongPathNameW(asked.c_str(), text, size);
+        });
+    };
+    const std::wstring plain = withoutPrefix(opened);
+    auto longer = longOf(opened);
+    if ((!longer || *longer == opened) && plain.size() < MAX_PATH && !isChangedWithoutPrefix(plain))
+        longer = longOf(plain);
+    return longer ? withoutPrefix(*longer) : plain;
+}
+
+} // namespace
+
+std::wstring longPath(const std::filesystem::path& path) {
+    return withLongNames(path.native());
+}
+
 std::optional<std::wstring> finalPath(const std::filesystem::path& path) {
     const Handle there(::CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -374,27 +404,68 @@ std::optional<std::wstring> finalPath(const std::filesystem::path& path) {
         return ::GetFinalPathNameByHandleW(there.get(), text, size,
                                            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
     });
-    if (!opened)
+    // Somebody who saves puts another file in its place. What was opened here has no name then, and
+    // Windows may tell a place among the deleted files of the disk.
+    BY_HANDLE_FILE_INFORMATION facts;
+    if (!opened || (::GetFileInformationByHandle(there.get(), &facts) && facts.nNumberOfLinks == 0))
         return std::nullopt;
-    // Not every server and not Wine tells the long names above. This needs leave to list the
-    // folders on the way, so it cannot stand alone. Without the prefix Windows would take the dot
-    // off a folder "sub." and so tell another one. Wine gives a path with the prefix back as it is,
-    // and Windows takes only short ones without it.
-    const auto longOf = [](const std::wstring& asked) {
-        return textOf([&](wchar_t* text, DWORD size) {
-            return ::GetLongPathNameW(asked.c_str(), text, size);
-        });
-    };
-    const std::wstring plain = withoutPrefix(*opened);
-    auto longer = longOf(*opened);
-    if ((!longer || *longer == *opened) && plain.size() < MAX_PATH &&
-        !isChangedWithoutPrefix(plain))
-        longer = longOf(plain);
-    const std::wstring name = longer ? withoutPrefix(*longer) : plain;
+    const std::wstring name = withLongNames(*opened);
     // A disk without a letter has another kind of name.
     const bool isOnADisk =
         name.starts_with(L"\\\\") ? !name.starts_with(L"\\\\?") : name.find(L":\\") == 1;
     return isOnADisk ? std::optional(name) : std::nullopt;
+}
+
+bool isJunction(const std::filesystem::path& path) {
+    const Handle folder(::CreateFileW(
+        path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr));
+    FILE_ATTRIBUTE_TAG_INFO what{};
+    if (!folder ||
+        !::GetFileInformationByHandleEx(folder.get(), FileAttributeTagInfo, &what, sizeof what)) {
+        // The list of the folder above tells it without opening this one.
+        WIN32_FIND_DATAW entry{};
+        const HANDLE list = ::FindFirstFileW(path.c_str(), &entry);
+        if (list == INVALID_HANDLE_VALUE)
+            return false;
+        ::FindClose(list);
+        what = {entry.dwFileAttributes, entry.dwReserved0};
+    }
+    if (!(what.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        what.ReparseTag != IO_REPARSE_TAG_MOUNT_POINT)
+        return false;
+    if (!folder)
+        return true;
+    // As Windows describes it: a head, the place and size of two names in bytes, and the names. The
+    // first is where it leads.
+    struct Head {
+        DWORD tag;
+        WORD size;
+        WORD unused;
+        WORD nameAt;
+        WORD nameSize;
+        WORD shownAt;
+        WORD shownSize;
+    };
+    std::vector<char> data(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
+    DWORD size = 0;
+    Head head{};
+    if (!::DeviceIoControl(folder.get(), FSCTL_GET_REPARSE_POINT, nullptr, 0, data.data(),
+                           DWORD(data.size()), &size, nullptr) ||
+        size < sizeof head)
+        return true;
+    std::memcpy(&head, data.data(), sizeof head);
+    const std::size_t begin = sizeof head + head.nameAt;
+    if (begin + head.nameSize > size)
+        return true;
+    std::wstring target(head.nameSize / sizeof(wchar_t), L'\0');
+    std::memcpy(target.data(), data.data() + begin, target.size() * sizeof(wchar_t));
+    // The top of a disk, and not a folder on it.
+    const bool isDisk =
+        target.starts_with(L"\\??\\Volume{") &&
+        (target.find(L'\\', 4) == std::wstring::npos || target.find(L'\\', 4) + 1 == target.size());
+    return !isDisk;
 }
 
 std::optional<bool> isAlsoFoundAs(const std::filesystem::path& folder, const std::string& name,
