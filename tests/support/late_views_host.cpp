@@ -25,6 +25,9 @@ int main(int argc, char** argv) {
             qFatal("%ls", qUtf16Printable(added.error().message));
     host::HostTimes times;
     times.connection.beforeView = std::chrono::milliseconds(300);
+    // Of what comes meanwhile only the last, as if very much were waiting.
+    if (qEnvironmentVariableIsSet("HOBEL_TEST_ONLY_LAST_VIEW"))
+        times.connection.waitingRevisions = 1;
     return host::runHost(
         app.arguments().mid(2), registry,
         host::hblLoader(registry, {QStringLiteral("HobelCAM"), QStringLiteral("0.1.0")}), times);

@@ -7,6 +7,7 @@
 #include "shell/path_panel.h"
 #include "shell/project_client.h"
 #include "shell/project_tab.h"
+#include "shell/shape_panel.h"
 #include "shell/transform_panel.h"
 #include "support/peer.h"
 #include "support/shown.h"
@@ -18,6 +19,7 @@
 #include <QJsonObject>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QTest>
 #include <QToolButton>
@@ -259,6 +261,12 @@ private:
                     shop.press("copyBy");
                 else if (order == u"draw")
                     shop.draw();
+                else if (order == u"shown") {
+                    if (!shop.settles())
+                        qFatal("No answer");
+                } else if (order == u"another deletes v1")
+                    shop.client().command(str("arrange.delete"), {{str("objects"), str("v1")}},
+                                          [](const auto&) {});
                 else
                     shop.act(order);
                 if (!isAtOnce && !shop.settles())
@@ -360,6 +368,8 @@ private slots:
         row("unite, draw, delete", {"Unite", "draw", "Delete"});
         row("unite, draw, draw, delete", {"Unite", "draw", "draw", "Delete"});
         row("draw, unite, arrow", {"draw", "first ones", "Unite", "arrow"});
+        row("copy, draw, delete", {"copy", "draw", "Delete"});
+        row("copy, shown, undo, draw, delete", {"copy", "shown", "Undo", "draw", "Delete"});
         // While nodes are edited a click chooses the next object, too.
         row("nodes, duplicate, other one, first one, turn",
             {"first one", "Edit Nodes", "Duplicate", "other one", "first one", left});
@@ -414,8 +424,73 @@ private slots:
         row("unite, other one, draw", {"Unite", "other one", "draw"});
         row("copy, undo, other one", {"copy", "Undo", "other one"});
         row("group, other one, delete", {"Group", "other one", "Delete"});
+        // What was drawn right after the copies, which are followed in another way.
+        row("copy, draw", {"copy", "draw"});
+        row("copy, draw, delete", {"copy", "draw", "Delete"});
+        row("copy, draw, undo", {"copy", "draw", "Undo"});
+        row("copy, undo, draw", {"copy", "Undo", "draw"});
+        row("copy, undo, draw, delete", {"copy", "Undo", "draw", "Delete"});
+        row("copy, shown, undo, draw", {"copy", "shown", "Undo", "draw"});
+        row("copy, shown, undo, draw, delete", {"copy", "shown", "Undo", "draw", "Delete"});
+        row("copy, other one, draw", {"copy", "other one", "draw"});
+        row("draw, undo", {"draw", "Undo"});
+        row("draw, undo, draw", {"draw", "Undo", "draw"});
+        row("draw, draw, undo", {"draw", "draw", "Undo"});
+        row("unite, undo, draw, delete", {"Unite", "Undo", "draw", "Delete"});
+        row("unite, draw, undo, undo, delete", {"Unite", "draw", "Undo", "Undo", "Delete"});
+        row("unite, draw, nothing, draw", {"Unite", "draw", "nothing", "draw"});
+        // Another program takes what was made, or one of what it was made of.
+        const char* const gone = "another deletes v1";
+        row("unite, gone, delete", {"Unite", gone, "Delete"});
+        row("unite, gone, draw, delete", {"Unite", gone, "draw", "Delete"});
+        row("draw, gone, delete", {"draw", gone, "Delete"});
+        row("copy, gone, delete", {"copy", gone, "Delete"});
     }
     void withLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+
+    // And the window never sees what was there in between.
+    void inOnePicture_data() {
+        QTest::addColumn<QStringList>("orders");
+        row("unite, draw, delete", {"Unite", "draw", "Delete"});
+        row("unite, draw, other one", {"Unite", "draw", "other one"});
+        row("unite, gone, draw, delete", {"Unite", "another deletes v1", "draw", "Delete"});
+        row("draw, undo, draw", {"draw", "Undo", "draw"});
+        row("copy, draw, delete", {"copy", "draw", "Delete"});
+        row("copy, undo, arrow", {"copy", "Undo", "arrow"});
+    }
+    void inOnePicture() {
+        qputenv("HOBEL_TEST_ONLY_LAST_VIEW", "1");
+        const auto reset = qScopeGuard([] { qunsetenv("HOBEL_TEST_ONLY_LAST_VIEW"); });
+        compareWithSlow(HOBEL_LATE_VIEWS_HOST);
+    }
+
+    // What was typed about it is refused while the old picture still shows it selected.
+    void shapeGoneBeforeThePicture() {
+        Shop shop(2, HOBEL_LATE_VIEWS_HOST);
+        shop.click({10, 25});
+        shop.act(str("Change Shape"));
+        ShapePanel* strip = nullptr;
+        QVERIFY(until([&] {
+            strip = shop.window.findChild<ShapePanel*>();
+            return strip && strip->shape();
+        }));
+        QVERIFY(shop.settles());
+        shop.messages.clear();
+        shop.client().command(str("arrange.delete"), {{str("objects"), str("v1")}},
+                              [](const auto&) {});
+        auto* width = strip->findChild<QLineEdit*>(str("width"));
+        QVERIFY(width);
+        width->setFocus();
+        width->selectAll();
+        QTest::keyClicks(width, str("80"));
+        QTest::keyClick(width, Qt::Key_Return);
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.drawing().size(), 1);
+        const QString said = shop.messages.join(u' ');
+        QVERIFY2(!said.contains(str("about another kind of shape")), qPrintable(said));
+        QVERIFY2(said.contains(str("If it is deleted or of another kind now")), qPrintable(said));
+    }
 
     // One of the originals is gone by then, so Duplicate is refused. What was meant for the copies
     // must not happen to the originals, and the person is told.
