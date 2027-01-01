@@ -15,7 +15,6 @@
 #include <QScopeGuard>
 #include <QTemporaryDir>
 
-#include <array>
 #include <atomic>
 #include <memory>
 #include <thread>
@@ -68,6 +67,31 @@ private slots:
 #endif
     }
 
+    // Most disks give a long name a short one too, and both are the same project.
+    void shortNames() {
+#ifndef Q_OS_WIN
+        QSKIP("Only Windows has short names.");
+#else
+        QVERIFY(QDir().mkpath(file("a folder with a long name")));
+        QVERIFY(write(file("a folder with a long name/a long name.hbl")));
+        const QString whole = file("a folder with a long name/a long name.hbl");
+        wchar_t text[1024];
+        const DWORD size = ::GetShortPathNameW(
+            reinterpret_cast<const wchar_t*>(QDir::toNativeSeparators(whole).utf16()), text, 1024);
+        QVERIFY(size > 0 && size < 1024);
+        const QString small =
+            QDir::fromNativeSeparators(QString::fromWCharArray(text, qsizetype(size)));
+        if (!small.contains(u'~') || small.endsWith(QStringLiteral("a long name.hbl")))
+            QSKIP("This disk gives no short names.");
+        QVERIFY(small != whole);
+        const auto one = ProjectPath::of(whole, For::Existing);
+        const auto two = ProjectPath::of(small, For::Existing);
+        QVERIFY2(one, one ? "" : qPrintable(one.error().message));
+        QVERIFY2(two, two ? "" : qPrintable(two.error().message));
+        QCOMPARE(two.value().key(), one.value().key());
+#endif
+    }
+
     // The administrator's share of this computer stands for a server, which follows the junctions
     // on its disks itself.
     void onAServer() {
@@ -105,18 +129,13 @@ private slots:
 #ifndef Q_OS_WIN
         QSKIP("Only Windows has junctions.");
 #else
-        const std::wstring top = QDir::toNativeSeparators(m_dir->path().first(3)).toStdWString();
-        std::array<wchar_t, 100> name{};
-        if (!::GetVolumeNameForVolumeMountPointW(top.c_str(), name.data(), DWORD(name.size())))
-            QSKIP("This disk has no name of its own.");
-        const QString disk = QString::fromWCharArray(name.data()).sliced(4); // without "\\?\"
-        QVERIFY2(disk.startsWith(QStringLiteral("Volume{")), qPrintable(disk));
+        // No real one: who clears the folder of this test away might go through the junction.
+        const QString disk = QStringLiteral("Volume{12345678-0000-4000-8000-123456789abc}\\");
         const auto away = qScopeGuard([&] {
             for (const char* each : {"disk", "folder"})
                 (void)QDir().rmdir(file(each));
         });
-        if (!hobel::test::makeJunction(disk, file("disk")))
-            QSKIP("This user may not mount disks.");
+        QVERIFY(hobel::test::makeJunction(disk, file("disk")));
         QVERIFY(!hobel::proto::isJunction(hobel::doc::systemPath(file("disk"))));
         // A folder on that disk is another matter.
         QVERIFY(hobel::test::makeJunction(disk + QStringLiteral("a/b"), file("folder")));
@@ -151,12 +170,9 @@ private slots:
         const QDeadlineTimer end(3000);
         for (int i = 0; i < 2000 && !end.hasExpired(); ++i) {
             const auto got = ProjectPath::of(file("other/job.hbl"), For::Existing);
-            if (got) {
-                QCOMPARE(got.value().file(), expected.value().file());
-                ++found;
-            } else {
-                QVERIFY(got.error().code != QStringLiteral("several_names"));
-            }
+            QVERIFY2(got, got ? "" : qPrintable(got.error().message));
+            QCOMPARE(got.value().file(), expected.value().file());
+            ++found;
         }
         QVERIFY(saved > 0);
         QVERIFY(found > 0);

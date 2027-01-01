@@ -78,6 +78,10 @@ std::optional<std::wstring> completePath(const std::wstring& typed);
 // How the disk itself names what is there: without links and short names such as "LONGNA~1".
 // Nothing if it is not there or on no disk.
 std::optional<std::wstring> finalPath(const std::filesystem::path& path);
+
+// The path with the long names of its files and folders, as far as Windows tells them. Many have a
+// second, short one.
+std::wstring longPath(const std::filesystem::path& path);
 // Whether it is a junction, a folder that stands for another one. A disk that is mounted in a
 // folder is none, though it looks the same: this may be the only way to it.
 bool isJunction(const std::filesystem::path& path);

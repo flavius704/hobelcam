@@ -155,6 +155,13 @@ doc::Error anotherFile(const QString& path) {
                               "blank. Give it another name first."));
 }
 
+// How much of it is "/", or "C:/", or "//server/share/" on Windows.
+qsizetype rootOf(const QString& path) {
+    if (path.startsWith(u"//"))
+        return path.indexOf(u'/', path.indexOf(u'/', 2) + 1) + 1;
+    return path.indexOf(u'/') + 1;
+}
+
 // Whether a folder on the way may stand for another one. Then the same file has a second path, and
 // nobody here can tell that it is the same.
 bool leadsElsewhere([[maybe_unused]] const Place& place) {
@@ -164,7 +171,10 @@ bool leadsElsewhere([[maybe_unused]] const Place& place) {
     // "out::$INDEX_ALLOCATION" is another name of the folder "out".
     if (place.path.lastIndexOf(u':') > 1)
         return true;
-    for (qsizetype end = place.path.size(); end > 0; end = place.path.lastIndexOf(u'/', end - 1))
+    // Not further up: "C:" is the current folder of that disk.
+    const qsizetype root = rootOf(place.path);
+    for (qsizetype end = place.path.size(); end >= root;
+         end = place.path.lastIndexOf(u'/', end - 1))
         if (isJunction(doc::systemPath(place.path.first(end))))
             return true;
 #endif
@@ -174,7 +184,7 @@ bool leadsElsewhere([[maybe_unused]] const Place& place) {
 doc::Error throughAJunction(const QString& path) {
     doc::Error error = aliases(path);
     error.hint = translated("A folder on this path stands for another one. Take the path of that "
-                            "folder.");
+                            "folder. If you do not know it, ask whoever looks after the server.");
     return error;
 }
 
@@ -213,12 +223,18 @@ std::optional<Place> placeBehind(const QString& path) {
         if (const auto found = finalPath(doc::systemPath(path)))
             return Place{QDir::fromNativeSeparators(QString::fromStdWString(*found)),
                          !found->starts_with(L"\\\\")};
-        if (!fileFacts(doc::systemPath(path)))
-            break;
+        // It can be back a moment later, so only what nobody finds is taken for gone.
+        if (!fileFacts(doc::systemPath(path)) && doc::behindLinks(path).value_or(path).isEmpty())
+            return Place{QString(), false};
     }
     isCertain = false;
 #endif
-    const auto found = doc::behindLinks(path);
+    auto found = doc::behindLinks(path);
+#ifdef Q_OS_WIN
+    if (found && !found->isEmpty())
+        found =
+            QDir::fromNativeSeparators(QString::fromStdWString(longPath(doc::systemPath(*found))));
+#endif
     return found ? std::optional(Place{*found, isCertain}) : std::nullopt;
 }
 
@@ -317,10 +333,7 @@ doc::Result<ProjectPath> ProjectPath::of(const QString& path, For use) {
             return throughAJunction(path);
     }
 
-    // The root is "/", or "C:/", or "//server/share/" on Windows.
-    qsizetype root = canonical.indexOf(u'/') + 1;
-    if (canonical.startsWith(u"//"))
-        root = canonical.indexOf(u'/', canonical.indexOf(u'/', 2) + 1) + 1;
+    const qsizetype root = rootOf(canonical);
     if (root <= 0)
         return refusal("invalid_path", translated("\"%1\" is not on a disk.").arg(path));
     QString file = canonical.first(root);
