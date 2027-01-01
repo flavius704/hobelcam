@@ -23,6 +23,7 @@ struct ConnectionLimits {
     std::chrono::milliseconds hello{5000};
     std::chrono::milliseconds partial{10000}; // without another byte of a frame
     std::chrono::milliseconds goodbye{2000};  // to read the rest and hang up
+    std::chrono::milliseconds beforeView{0};  // only tests wait here, for pictures that come late
     qint64 unsent = 16 * 1024 * 1024;
     // The next piece of a view waits until less than this is unsent, so that replies need
     // not queue behind a whole view.
@@ -86,6 +87,8 @@ private:
     QByteArray m_rest; // arrived while paused
     QTimer m_hello;
     QTimer m_partial;
+    QTimer m_beforeView;
+    bool m_hasWaited = false; // for the next view
 
     bool m_isSubscribed = false;
     std::deque<proto::ProjectRevision> m_waiting;

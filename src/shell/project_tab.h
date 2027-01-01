@@ -437,7 +437,7 @@ private:
         Coming coming;
         bool isCutShort = false; // some of the ids can be gone, as a result names only so many
     };
-    std::optional<Broken> m_broken;
+    std::deque<Broken> m_broken;            // oldest first: one picture can show several
     std::vector<std::weak_ptr<Aim>> m_aims; // of orders that wait
     std::weak_ptr<const bool> m_coming;
     // Of the arrow keys that are held, if they began while something else was to be selected.

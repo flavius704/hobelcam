@@ -42,12 +42,13 @@ template <typename Condition> bool until(Condition condition) {
 
 // A window with rectangles of 50 x 30 mm, v1 from (10, 10), v2 from (110, 10) and so on.
 struct Shop {
-    MainWindow window{Hosts{proto::Registry::open().value(),
-                            str(HOBEL_PROGRAM),
-                            {.find = hobel::test::patientTimes()}}};
+    MainWindow window;
     QStringList messages;
 
-    explicit Shop(int rectangles) {
+    explicit Shop(int rectangles, const char* program = HOBEL_PROGRAM)
+        : window(Hosts{proto::Registry::open().value(),
+                       str(program),
+                       {.find = hobel::test::patientTimes()}}) {
         window.resize(1200, 800);
         window.show();
         window.newProject({600, 400});
@@ -143,10 +144,13 @@ struct Shop {
         QTest::keyClicks(line, number);
     }
     // And moves the copy.
-    void copy() const {
+    void takeTransformTool() const {
         act(str("Transform Tool"));
         type("byX", str("30"));
         type("byY", str("40"));
+    }
+    void copy() const {
+        takeTransformTool();
         press("copyBy");
         act(str("Select"));
     }
@@ -229,10 +233,10 @@ private:
             all << str(one);
         QTest::newRow(name) << all;
     }
-    void compareWithSlow() {
+    void compareWithSlow(const char* program = HOBEL_PROGRAM) {
         QFETCH(const QStringList, orders);
         const auto drawn = [&](bool isAtOnce, QStringList& messages) {
-            Shop shop(3);
+            Shop shop(3, program);
             shop.click({10, 25});
             shop.click({110, 25}, Qt::ShiftModifier);
             for (const QString& order : orders) {
@@ -249,6 +253,10 @@ private:
                     shop.click({110, 25}, Qt::ShiftModifier);
                 } else if (order == u"copy")
                     shop.copy();
+                else if (order == u"take the tool")
+                    shop.takeTransformTool();
+                else if (order == u"copy with it")
+                    shop.press("copyBy");
                 else if (order == u"draw")
                     shop.draw();
                 else
@@ -378,6 +386,36 @@ private slots:
             {"Duplicate", "first ones", "Undo", "Redo", "arrow"});
     }
     void moreAsWhenSlow() { compareWithSlow(); }
+
+    // The answers are there long before the picture, and one picture shows several orders.
+    void withLatePictures_data() {
+        QTest::addColumn<QStringList>("orders");
+        const char* const left = "Rotate a Quarter to the Left";
+        row("unite, draw", {"Unite", "draw"});
+        row("unite, draw, turn", {"Unite", "draw", left});
+        row("unite, draw, delete", {"Unite", "draw", "Delete"});
+        row("unite, draw, draw, delete", {"Unite", "draw", "draw", "Delete"});
+        row("draw, draw", {"draw", "draw"});
+        row("group", {"Group"});
+        row("group, draw, undo", {"Group", "draw", "Undo"});
+        row("copy, undo", {"copy", "Undo"});
+        row("copy, undo, arrow", {"copy", "Undo", "arrow"});
+        // Leaving the tool would leave out the second one, as it waits for the picture.
+        const char* const again = "copy with it";
+        row("copy twice", {"take the tool", again, again});
+        row("copy twice, undo", {"take the tool", again, again, "Undo"});
+        row("copy twice, undo, undo", {"take the tool", again, again, "Undo", "Undo"});
+        row("copy, undo, redo, arrow", {"copy", "Undo", "Redo", "arrow"});
+        row("duplicate, undo, delete", {"Duplicate", "Undo", "Delete"});
+        // What the person selects meanwhile stays selected.
+        row("unite, other one", {"Unite", "other one"});
+        row("unite, nothing", {"Unite", "nothing"});
+        row("unite, draw, other one", {"Unite", "draw", "other one"});
+        row("unite, other one, draw", {"Unite", "other one", "draw"});
+        row("copy, undo, other one", {"copy", "Undo", "other one"});
+        row("group, other one, delete", {"Group", "other one", "Delete"});
+    }
+    void withLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
 
     // One of the originals is gone by then, so Duplicate is refused. What was meant for the copies
     // must not happen to the originals, and the person is told.

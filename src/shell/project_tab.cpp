@@ -349,7 +349,7 @@ void ProjectTab::start(proto::Mode mode) {
     m_hasNotes = false;
     m_conflict.reset();
     m_imported.reset();
-    m_broken.reset();
+    m_broken.clear();
     m_nudged.reset();
     m_copied.clear();
     m_waiting.clear();
@@ -701,7 +701,7 @@ void ProjectTab::showView() {
     }
     if (m_imported && m_client->view()->revision >= m_imported->revision)
         showImported();
-    if (m_broken && m_client->view()->revision >= m_broken->revision)
+    while (!m_broken.empty() && m_client->view()->revision >= m_broken.front().revision)
         showBroken();
     if (m_hadSelection != hasSelection()) {
         m_hadSelection = !m_hadSelection;
@@ -1162,7 +1162,7 @@ void ProjectTab::pathDone(const PathTool& tool, const Selection& before, const Q
         for (const QJsonValue& id : result.value(text("deleted")).toArray())
             broken.ids.remove(id.toString());
         broken.isCutShort = result.value(text("truncated")).toBool();
-        m_broken = std::move(broken);
+        m_broken.push_back(std::move(broken));
         return;
     }
     // Nothing rather than a part of them, if there are too many for one result.
@@ -1174,12 +1174,13 @@ void ProjectTab::pathDone(const PathTool& tool, const Selection& before, const Q
         broken.ids.clear();
     for (const QJsonValue& id : made)
         broken.ids.insert(id.toString());
-    m_broken = std::move(broken);
+    m_broken.push_back(std::move(broken));
 }
 
 void ProjectTab::showBroken() {
     // What follows leads to showView() again.
-    Broken broken = *std::exchange(m_broken, std::nullopt);
+    Broken broken = std::move(m_broken.front());
+    m_broken.pop_front();
     if (broken.isCutShort) {
         // The picture right after it knows them all. In a later one some can be back.
         const proto::ViewPtr view = m_client->view();
@@ -1199,6 +1200,10 @@ void ProjectTab::showBroken() {
     for (const auto& each : m_aims)
         if (const auto aim = each.lock(); aim && aim->what == broken.before)
             aim->what.ids = broken.ids;
+    // What was made after it was ordered about these too.
+    for (Broken& later : m_broken)
+        if (later.before == broken.before)
+            later.before.ids = broken.ids;
     // Unless something else was selected meanwhile.
     if (selection() == broken.before && broken.ids != broken.before.ids)
         m_canvas->selectOnly(broken.ids);
@@ -1668,10 +1673,10 @@ void ProjectTab::draw(const DrawCall& call, int number) {
         const QJsonObject& result = std::get<QJsonObject>(outcome);
         const std::int64_t revision = result.value(text("revision")).toInteger();
         m_canvas->drawn(number, revision);
-        m_broken = Broken{revision,
-                          {result.value(text("value")).toObject().value(text("id")).toString()},
-                          aim->what,
-                          coming};
+        m_broken.push_back({revision,
+                            {result.value(text("value")).toObject().value(text("id")).toString()},
+                            aim->what,
+                            coming});
         // The view with it comes later than the reply, or was here first.
         if (m_client->view())
             showView();

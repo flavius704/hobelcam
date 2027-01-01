@@ -123,6 +123,14 @@ private:
         std::optional<std::int64_t> generation;
     };
 
+    // What is left of a selection of which the host no longer has some.
+    struct Left {
+        std::shared_ptr<Selected> of;
+        SelectionPtr ids;
+        std::int64_t generation = 0;
+        std::int64_t revision = 0; // without the others
+    };
+
     static bool isShown(const Edit& edit); // before the host's view has it
     // One that is still on its way. Nobody else holds it once the client has dropped it.
     using Step = std::shared_ptr<bool>;
@@ -142,6 +150,7 @@ private:
     void readSelection();
     void readPage();
     void showSelection();
+    void showLeft();
 
     ProjectClient& m_client;
     proto::ViewPtr m_view;
@@ -153,6 +162,7 @@ private:
     std::optional<std::int64_t> m_asSeen;
 
     std::shared_ptr<Selected> m_shown;
+    std::optional<Left> m_left;
     int m_selecting = 0;            // selections by the person that the host has not confirmed
     std::int64_t m_known = 0;       // the generation that was read last
     std::int64_t m_announced = 0;   // the newest one

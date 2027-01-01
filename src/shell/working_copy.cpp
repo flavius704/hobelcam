@@ -80,6 +80,7 @@ void WorkingCopy::takeView() {
                   [&](const Edit& edit) { return edit.revision && *edit.revision <= revision; });
     build();
     emit changed();
+    showLeft();
     showSelection();
 }
 
@@ -448,12 +449,26 @@ void WorkingCopy::wasSelected(const std::shared_ptr<Selected>& selected,
         const QJsonArray gone = ignored.value(text("ids")).toArray();
         for (const QJsonValue& id : gone)
             left.remove(id.toString());
-        m_shown = std::make_shared<Selected>(std::make_shared<IdSet>(std::move(left)), generation);
+        const std::int64_t revision =
+            std::get<QJsonObject>(outcome).value(text("revision")).toInteger();
+        m_left = Left{selected, std::make_shared<IdSet>(std::move(left)), generation, revision};
+        m_announcedAt = std::max(m_announcedAt, revision);
         if (gone.size() < ignored.value(text("total")).toInteger())
             m_known = -1;
-        emit changed();
+        showLeft();
     }
     readSelection();
+}
+
+void WorkingCopy::showLeft() {
+    if (!m_left || (m_client.view() && m_client.view()->revision < m_left->revision))
+        return;
+    // Only with the picture that shows why, as that can lead to something else to select.
+    const Left left = *std::exchange(m_left, std::nullopt);
+    if (left.of != m_shown)
+        return;
+    m_shown = std::make_shared<Selected>(left.ids, left.generation);
+    emit changed();
 }
 
 void WorkingCopy::announced(qint64 generation, qint64 revision) {
