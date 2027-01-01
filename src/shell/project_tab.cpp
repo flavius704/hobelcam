@@ -286,9 +286,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
         m_transformer.put(point);
         m_canvas->setReference(m_transformer.point());
     });
-    connect(m_canvas, &Canvas::removeAsked, this, [this] {
-        aboutSelected([this](const Chosen& chosen, const Coming&) { m_copy->remove(chosen.ids); });
-    });
+    connect(m_canvas, &Canvas::removeAsked, this, &ProjectTab::removeObjects);
     connect(m_canvas, &Canvas::openAsked, this, [this] {
         // Beside other work the second click is only a click.
         if (!m_pathPanel && (m_shapePanel || tool() == Tool{}))
@@ -1003,6 +1001,18 @@ void ProjectTab::aboutAim(std::shared_ptr<Aim> aim, AboutSelected act, Coming co
                     return cameToNothing();
                 act(chosen, coming);
             }});
+}
+
+void ProjectTab::removeSelected() {
+    // The canvas only knows what is selected already, not that something is about to be.
+    if (isReady() && m_copy->selection()->isEmpty() && !m_coming.expired())
+        removeObjects();
+    else
+        m_canvas->removeSelected();
+}
+
+void ProjectTab::removeObjects() {
+    aboutSelected([this](const Chosen& chosen, const Coming&) { m_copy->remove(chosen.ids); });
 }
 
 void ProjectTab::reorderSelected(const QString& to) {

@@ -93,6 +93,7 @@ public:
     bool isDrawing() const; // something is begun and not finished yet
     // The selected objects of the sheet that is shown. `to` as arrange.reorder takes it.
     void reorderSelected(const QString& to);
+    void removeSelected(); // or the chosen nodes, while nodes are edited
     void moveSelectedTo(const doc::Id& layer, std::int64_t seen);
     std::int64_t seen() const; // the revision that the person can have seen
     // The next layer above all that hold one of them, or below.
@@ -148,6 +149,7 @@ private:
     // While a tool that selects what it makes has not come so far. Whoever holds it is one.
     using Coming = std::shared_ptr<const bool>;
     std::shared_ptr<Aim> takeAim();
+    void removeObjects();
     Chosen chosenBy(const Aim& aim) const;
     Coming coming();
     Coming comingOf(const PathTool& tool); // or null, if it selects nothing new

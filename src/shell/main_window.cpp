@@ -204,8 +204,8 @@ void MainWindow::makeMenus() {
     addTools(edit, arrangeTools().first(1));
     m_duplicate = m_path.back().first;
     connect(&m_clipboard, &Clipboard::changed, this, &MainWindow::showCurrent);
-    m_delete = add(edit, tr("D&elete"), QKeySequence::Delete,
-                   withCanvas([](Canvas& canvas) { canvas.removeSelected(); }));
+    m_delete =
+        add(edit, tr("D&elete"), QKeySequence::Delete, withProject(&ProjectTab::removeSelected));
     m_selectAll = add(edit, tr("Select &All"), QKeySequence::SelectAll,
                       withCanvas([](Canvas& canvas) { canvas.selectAll(); }));
     m_selectNone = add(edit, tr("Select &None"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A),

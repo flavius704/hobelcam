@@ -396,6 +396,24 @@ private slots:
     }
 
     // What was pasted is selected when the picture shows it, as what was drawn or copied is.
+    void pastedAmongOthers_data() {
+        QTest::addColumn<QStringList>("orders");
+        row("paste, delete", {"Copy", "shown", "Paste", "Delete"});
+        row("paste, arrow", {"Copy", "shown", "Paste", "arrow"});
+        row("paste, draw, delete", {"Copy", "shown", "Paste", "draw", "Delete"});
+        row("draw, paste, delete", {"Copy", "shown", "draw", "Paste", "Delete"});
+        row("paste, paste, delete", {"Copy", "shown", "Paste", "Paste", "Delete"});
+        row("paste, draw, undo, delete", {"Copy", "shown", "Paste", "draw", "Undo", "Delete"});
+        row("unite, paste, delete", {"Copy", "shown", "Unite", "Paste", "Delete"});
+        row("paste, unite, delete", {"Copy", "shown", "Paste", "Unite", "Delete"});
+        row("paste, duplicate, delete", {"Copy", "shown", "Paste", "Duplicate", "Delete"});
+        // With nothing selected while it is on its way.
+        row("cut, paste, delete", {"Cut", "shown", "Paste", "Delete"});
+        row("nothing, draw, delete", {"nothing", "shown", "draw", "Delete"});
+        row("nothing, delete", {"nothing", "shown", "Delete"});
+    }
+    void pastedAmongOthers() { compareWithSlow(); }
+
     // In a function of its own, so that the parts of the test take about the same time.
     void moreAsWhenSlow_data() {
         QTest::addColumn<QStringList>("orders");
