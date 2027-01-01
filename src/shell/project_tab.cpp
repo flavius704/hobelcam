@@ -1004,8 +1004,9 @@ void ProjectTab::aboutAim(std::shared_ptr<Aim> aim, AboutSelected act, Coming co
 }
 
 void ProjectTab::removeSelected() {
-    // The canvas only knows what is selected already, not that something is about to be.
-    if (isReady() && m_copy->selection()->isEmpty() && !m_coming.expired())
+    // The canvas only knows what is selected already, not that something is about to be. While
+    // nodes are edited, Delete is about the chosen ones.
+    if (isReady() && !m_nodePanel && !m_coming.expired())
         removeObjects();
     else
         m_canvas->removeSelected();
