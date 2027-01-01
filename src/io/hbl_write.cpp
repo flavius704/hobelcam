@@ -722,6 +722,9 @@ private:
         std::map<QString, QString, Utf8Order> declarations; // URI by prefix
         std::vector<const doc::Attribute*> others;
         for (const doc::Attribute& attribute : attributes) {
+            // What is shown here must not be hidden where it is pasted.
+            if (m_isForClipboard && isLookAttribute(attribute.namespaceUri, attribute.name))
+                continue;
             // Only from other SVG that got into a project. Ours are the right ones.
             if (m_isForClipboard && !m_isNaming &&
                 isClipAttribute(m_element, attribute.namespaceUri, attribute.name))

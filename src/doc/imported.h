@@ -22,7 +22,7 @@ struct ImportedObject {
     // Only of our own SVG on the clipboard:
     std::shared_ptr<const Path> live = {}; // with its parameters, if they may still be right
     std::optional<bool> isUnchanged = {};  // whether another program left it as it was, if known
-    bool wasLive = false;             // and is an ordinary path now
+    bool wasLive = false;                  // and is an ordinary path now
     std::optional<std::size_t> group = {}; // in ImportedDrawing::groups
 };
 

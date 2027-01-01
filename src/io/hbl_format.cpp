@@ -243,6 +243,11 @@ bool isClipAttribute(SvgElement element, QStringView namespaceUri, QStringView n
     return false;
 }
 
+bool isLookAttribute(QStringView namespaceUri, QStringView name) {
+    return namespaceUri.isEmpty() &&
+           (name == u"style" || name == u"display" || name == u"visibility");
+}
+
 QString layerLabel(const QString& name) {
     QString label;
     for (const char32_t c : name.toUcs4()) {

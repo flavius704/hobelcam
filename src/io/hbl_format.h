@@ -67,6 +67,9 @@ bool isKnownAttribute(SvgElement element, QStringView namespaceUri, QStringView 
 // The attributes h:layer, h:group and h:check, which only SVG on the clipboard has, see clipSvg(),
 // and those that name a layer for Inkscape.
 bool isClipAttribute(SvgElement element, QStringView namespaceUri, QStringView name);
+// Other programs hide things by it. A project keeps it and shows them all the same. SVG on the
+// clipboard never has it, so there it is the work of another program, see clipSvg().
+bool isLookAttribute(QStringView namespaceUri, QStringView name);
 // The name of a layer as inkscape:label has it: with a space for each character that XML lacks.
 QString layerLabel(const QString& name);
 // h:check of a path: whether another program changed any of these. All unescaped, and the bulges

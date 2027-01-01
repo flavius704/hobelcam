@@ -191,8 +191,9 @@ std::int64_t ProjectClient::command(const QString& name, const QJsonObject& args
     return add({name, args, std::move(reply), {}, std::move(controls)});
 }
 
-std::int64_t ProjectClient::preview(const QString& name, const QJsonObject& args, Reply reply) {
-    return add({name, args, std::move(reply), {}, {}, true});
+std::int64_t ProjectClient::preview(const QString& name, const QJsonObject& args, Reply reply,
+                                    Controls controls) {
+    return add({name, args, std::move(reply), {}, std::move(controls), true});
 }
 
 void ProjectClient::cancel(std::int64_t command) {

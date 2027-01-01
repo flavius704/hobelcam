@@ -273,6 +273,39 @@ private slots:
         QCOMPARE(pasted[u"total"_s].toInt(), 2);
     }
 
+    // The same on everything around the object.
+    void pastesWhatIsInsideOfSuch() {
+        const auto from = project();
+        run(*from, "draw.rectangle",
+            {{u"on"_s, u"l1"_s}, {u"corner"_s, QJsonArray{0, 0}}, {u"size"_s, QJsonArray{5, 5}}});
+        const ObjectPtr drawn = objectsOf(*from, 0).front();
+        const hobel::doc::Attributes looks = {{QString(), u"style"_s, u"display:none"_s},
+                                              {QString(), u"visibility"_s, u"hidden"_s}};
+        Project made = withObjects(
+            {std::make_shared<const Object>(Object{u"v2"_s, hobel::doc::Group{{drawn}}, looks})});
+        const auto sheet = std::make_shared<Sheet>(*made.sheets[0]);
+        const auto layer = std::make_shared<Layer>(*sheet->layers[0]);
+        made.next = {2, 2, 3};
+        layer->unknownAttributes = looks;
+        sheet->layers[0] = layer;
+        sheet->rootAttributes = looks;
+        sheet->wrapperAttributes = looks;
+        made.sheets[0] = sheet;
+        Session session(registry(), made);
+        const auto cut = run(session, "svg.cut", {{u"objects"_s, u"all"_s}});
+        QCOMPARE(cut[u"error"_s].toString(), QString());
+        const auto pasted =
+            run(session, "svg.paste", {{u"on"_s, u"l1"_s}, {u"svg"_s, cut[u"svg"_s]}});
+        QCOMPARE(pasted[u"total"_s].toInt(), 1);
+        QCOMPARE(pasted[u"notes_total"_s].toInt(), 0);
+        const ObjectPtr again = objectsOf(session, 0).front();
+        const auto* group = std::get_if<hobel::doc::Group>(&again->content);
+        QVERIFY(group);
+        QCOMPARE(group->children.size(), std::size_t(1));
+        const auto* path = std::get_if<Path>(&group->children[0]->content);
+        QVERIFY(path && !std::holds_alternative<std::monostate>(path->live)); // still a rectangle
+    }
+
     // More than 256 MiB from few objects, as their parameters are so long. They share their memory.
     void doesNotCutWhatIsTooLargeToPaste() {
         geom::ContourBuilder line({0, 0});

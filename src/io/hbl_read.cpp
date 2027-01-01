@@ -713,8 +713,7 @@ private:
             if (attribute.namespaceUri.isEmpty() && name == u"transform")
                 return unsupported(QStringLiteral("An element has a transform."), id);
             // Only of another program, which shows the drawing by it.
-            if (isClip && attribute.namespaceUri.isEmpty() &&
-                (name == u"style" || name == u"display" || name == u"visibility"))
+            if (isClip && isLookAttribute(attribute.namespaceUri, name))
                 return unsupported(QStringLiteral("An element looks another way."), id);
             others.push_back({attribute.namespaceUri, name, QString::fromUtf8(attribute.value),
                               QString::fromUtf8(attribute.prefix)});

@@ -191,9 +191,9 @@ void MainWindow::makeMenus() {
     m_copy = add(edit, tr("&Copy"), QKeySequence::Copy,
                  withClipboard([](ProjectTab& tab, Clipboard& on) { tab.copySelected(on); }));
     const auto addPaste = [&](const QString& title, const QKeySequence& keys, PasteTo to) {
-        m_paste.push_back(add(edit, title, keys, withClipboard([to](ProjectTab& tab, Clipboard& from) {
-                                  tab.paste(from, to);
-                              })));
+        m_paste.push_back(
+            add(edit, title, keys,
+                withClipboard([to](ProjectTab& tab, Clipboard& from) { tab.paste(from, to); })));
     };
     addPaste(tr("&Paste"), QKeySequence::Paste, PasteTo::ActiveLayer);
     addPaste(tr("Paste at Po&inter"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_V),

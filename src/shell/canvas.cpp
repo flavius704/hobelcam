@@ -502,7 +502,7 @@ void Canvas::enterEvent(QEnterEvent* event) {
 void Canvas::mouseMoveEvent(QMouseEvent* event) {
     // One that is held outside the canvas still sends where it is.
     m_mouse = rect().contains(event->position().toPoint()) ? std::optional(event->position())
-                                                          : std::nullopt;
+                                                           : std::nullopt;
     m_heldAt = event->position();
     if (m_dragged) {
         Camera camera = m_scene.camera;

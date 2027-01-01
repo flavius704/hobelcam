@@ -4660,6 +4660,38 @@ private slots:
         QCOMPARE(QApplication::clipboard()->text(), str("mine"));
     }
 
+    // So many are not named one by one, but by what is selected.
+    void cutsVeryMany_data() {
+        QTest::addColumn<bool>("isChanged");
+        QTest::newRow("as shown") << false;
+        QTest::newRow("changed by another program") << true;
+    }
+    void cutsVeryMany() {
+        QFETCH(const bool, isChanged);
+        onClipboard(str("mine"));
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "transform.array",
+                     obj({{"objects", "v1"},
+                          {"kind", "grid"},
+                          {"columns", 40},
+                          {"rows", 30},
+                          {"spacing", QJsonArray{10, 10}}})),
+                 QString());
+        QVERIFY(has(shop, 1200));
+        action(shop.window, "Select All")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return action(shop.window, "Cut")->isEnabled(); }));
+        if (isChanged)
+            QVERIFY(shop.isDoneUnseen("transform.move",
+                                      obj({{"objects", "v1"}, {"by", QJsonArray{0, 5}}})));
+        action(shop.window, "Cut")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(isChanged ? 1200 : 0));
+        const QString there = QApplication::clipboard()->text();
+        QCOMPARE(there == str("mine"), isChanged);
+        QCOMPARE(there.count(str("<path ")), isChanged ? 0 : 1200);
+    }
+
     void pastesAtThePointer() {
         Workshop shop(1);
         shop.click({10, 25});

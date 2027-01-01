@@ -160,8 +160,8 @@ private:
     bool drawUse(std::size_t node, const Around& around);
     bool drawInView(std::size_t node, Around around, const SvgNode* use);
     bool drawShape(std::size_t node, const Around& around);
-    // As it was, if it is one of our paths and only our own transforms are around it.
     void noteOthers(const SvgNode& node, SvgElement element);
+    // As it was, if it is one of our paths and only our own transforms are around it.
     std::shared_ptr<const doc::Path> ownPath(const SvgNode& node, const Around& around,
                                              std::optional<bool>& isUnchanged) const;
     // Of the views that do not show all of it.

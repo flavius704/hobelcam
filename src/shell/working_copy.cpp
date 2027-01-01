@@ -184,9 +184,11 @@ void WorkingCopy::reorder(const std::vector<doc::Id>& ids, const QString& to) {
 }
 
 void WorkingCopy::change(const std::vector<doc::Id>& ids, const QString& command,
-                         const QJsonObject& args, const QString& failed, Done done) {
+                         const QJsonObject& args, const QString& failed, Done done,
+                         ProjectClient::Reply tried) {
     Edit edit{ids, failed, {}};
     edit.done = std::move(done);
+    edit.tried = std::move(tried);
     send(command, args, std::move(edit), seen());
 }
 
@@ -330,6 +332,8 @@ void WorkingCopy::send(const QString& command, QJsonObject args, Edit edit, std:
             return controls;
         };
     }
+    if (ProjectClient::Reply tried = std::exchange(edit.tried, {}))
+        m_client.preview(command, args, std::move(tried), later);
     m_edits.push_back(std::move(edit));
     const auto added = std::prev(m_edits.end());
     added->number = m_client.command(

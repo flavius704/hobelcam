@@ -10,7 +10,9 @@ The document looks like `vectors.svg` in a project file, see [hbl-format.md](hbl
 only the chosen objects and the layers they are on. The coordinates are millimetres here too, but
 there is no `viewBox`. The outer group has `scale(3.7795275590551181)` in front instead, the pixels
 of SVG in a millimetre. Inkscape does not look at the `viewBox` of what it pastes, and 80 mm would
-become 21 mm there. A few attributes are added. They are not part of the project file:
+become 21 mm there. The attributes `style`, `display` and `visibility` that other programs left in
+a project are not written. HobelCAM shows such objects, and elsewhere they would be hidden. Only
+the `display="none"` of a hidden layer is written. A few attributes are added. They are not part of the project file:
 
 | Attribute | On | Meaning |
 |---|---|---|

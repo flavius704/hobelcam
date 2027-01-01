@@ -2583,14 +2583,12 @@ void ProjectTab::takeTo(Clipboard& clipboard, bool isCut) {
                              : tr("Nothing was copied.")));
             return;
         }
-        const int total =
-            result.value(text("value")).toObject().value(text("total")).toInt();
+        const int total = result.value(text("value")).toObject().value(text("total")).toInt();
         emit said(isCut ? tr("%n object(s) cut.", nullptr, total)
                         : tr("%n object(s) copied.", nullptr, total));
     };
     // What is selected now, unless something before it is still going to select what it makes.
-    const auto act = [this, isCut, isLater, aim, failed, file,
-                      before = folder->filePath(text("before.svg")), put, done,
+    const auto act = [this, isCut, isLater, aim, failed, file, put, done,
                       now = isLater ? Taken() : takenBy(*aim)] {
         const Taken taken = isLater ? takenBy(*aim) : now;
         if (taken.ids.empty())
@@ -2605,14 +2603,12 @@ void ProjectTab::takeTo(Clipboard& clipboard, bool isCut) {
             // one command goes after the other. What the cut gives counts, as somebody can have
             // changed them in between. A preview and no copy, since it is refused where the cut
             // is, and then the clipboard keeps what it has.
-            m_client->preview(text("svg.cut"),
-                              {{text("objects"), taken.objects}, {text("file"), before}},
-                              [put, before](const ProjectClient::Outcome& outcome) {
-                                  // If this failed, the cut says so.
-                                  if (!refusal(outcome))
-                                      put(before);
-                              });
-            m_copy->change(taken.ids, text("svg.cut"), {{text("file"), file}}, failed, done);
+            m_copy->change(taken.ids, text("svg.cut"), {{text("file"), file}}, failed, done,
+                           [put, file](const ProjectClient::Outcome& outcome) {
+                               // If this failed, the cut says so.
+                               if (!refusal(outcome))
+                                   put(file);
+                           });
             return;
         }
         m_client->command(text("svg.copy"),
@@ -2623,7 +2619,9 @@ void ProjectTab::takeTo(Clipboard& clipboard, bool isCut) {
                               done(std::get<QJsonObject>(outcome));
                           });
     };
-    inTurn({isLater ? Waiting::Kind::Selected : isCut ? Waiting::Kind::Edit : Waiting::Kind::File,
+    inTurn({isLater ? Waiting::Kind::Selected
+            : isCut ? Waiting::Kind::Edit
+                    : Waiting::Kind::File,
             act});
 }
 
@@ -2658,29 +2656,27 @@ void ProjectTab::paste(Clipboard& clipboard, PasteTo to) {
         }
         file.close();
         args.insert(text("file"), file.fileName());
-        inTurn({Waiting::Kind::Edit, [this, args, aim, coming, folder, failed] {
-                    const auto reply = [this, aim, coming, folder, failed,
-                                        before = m_client->view()](
-                                           const ProjectClient::Outcome& outcome) {
-                        if (const auto* error = refusal(outcome))
-                            return sayRefused(error->message + u' ' + failed);
-                        const QJsonObject& result = std::get<QJsonObject>(outcome);
-                        const QJsonObject value = result.value(text("value")).toObject();
-                        Broken made{
-                            result.value(text("revision")).toInteger(), {}, aim->what, coming};
-                        for (const QJsonValue& id : value.value(text("ids")).toArray())
-                            made.ids.insert(id.toString());
-                        if (std::cmp_greater(value.value(text("total")).toInteger(),
-                                             made.ids.size()))
-                            made.known = before;
-                        m_broken = std::move(made);
-                        pasted(value);
-                        // The view with it comes later than the reply, or was here first.
-                        if (m_client->view())
-                            showView();
-                    };
-                    m_copy->run(text("svg.paste"), args, reply);
-                }});
+        inTurn(
+            {Waiting::Kind::Edit, [this, args, aim, coming, folder, failed] {
+                 const auto reply = [this, aim, coming, folder, failed, before = m_client->view()](
+                                        const ProjectClient::Outcome& outcome) {
+                     if (const auto* error = refusal(outcome))
+                         return sayRefused(error->message + u' ' + failed);
+                     const QJsonObject& result = std::get<QJsonObject>(outcome);
+                     const QJsonObject value = result.value(text("value")).toObject();
+                     Broken made{result.value(text("revision")).toInteger(), {}, aim->what, coming};
+                     for (const QJsonValue& id : value.value(text("ids")).toArray())
+                         made.ids.insert(id.toString());
+                     if (std::cmp_greater(value.value(text("total")).toInteger(), made.ids.size()))
+                         made.known = before;
+                     m_broken = std::move(made);
+                     pasted(value);
+                     // The view with it comes later than the reply, or was here first.
+                     if (m_client->view())
+                         showView();
+                 };
+                 m_copy->run(text("svg.paste"), args, reply);
+             }});
     });
 }
 
