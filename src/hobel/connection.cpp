@@ -28,6 +28,11 @@ Connection::Connection(doc::ClientId number, std::unique_ptr<QLocalSocket> socke
         timer->setSingleShot(true);
         connect(timer, &QTimer::timeout, this, &Connection::drop);
     }
+    m_beforeView.setSingleShot(true);
+    connect(&m_beforeView, &QTimer::timeout, this, [this] {
+        m_hasWaited = true;
+        sendViews();
+    });
     m_hello.start(m_limits.hello);
 }
 
@@ -150,7 +155,14 @@ void Connection::sendViews() {
     while (isOpen() && m_isSubscribed) {
         if (!m_view) {
             // The beginning can be as large as a message, so nothing else is unsent then.
-            if (m_waiting.empty() || m_socket->bytesToWrite() > 0 || !beginNextView())
+            if (m_waiting.empty() || m_socket->bytesToWrite() > 0)
+                return;
+            if (m_limits.beforeView.count() > 0 && !std::exchange(m_hasWaited, false)) {
+                if (!m_beforeView.isActive())
+                    m_beforeView.start(m_limits.beforeView);
+                return;
+            }
+            if (!beginNextView())
                 return;
         } else if (m_socket->bytesToWrite() >= m_limits.viewAhead) {
             return;

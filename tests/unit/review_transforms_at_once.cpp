@@ -7,6 +7,7 @@
 #include "shell/path_panel.h"
 #include "shell/project_client.h"
 #include "shell/project_tab.h"
+#include "shell/shape_panel.h"
 #include "shell/transform_panel.h"
 #include "support/peer.h"
 #include "support/shown.h"
@@ -18,6 +19,7 @@
 #include <QJsonObject>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QTest>
 #include <QToolButton>
@@ -42,12 +44,13 @@ template <typename Condition> bool until(Condition condition) {
 
 // A window with rectangles of 50 x 30 mm, v1 from (10, 10), v2 from (110, 10) and so on.
 struct Shop {
-    MainWindow window{Hosts{proto::Registry::open().value(),
-                            str(HOBEL_PROGRAM),
-                            {.find = hobel::test::patientTimes()}}};
+    MainWindow window;
     QStringList messages;
 
-    explicit Shop(int rectangles) {
+    explicit Shop(int rectangles, const char* program = HOBEL_PROGRAM)
+        : window(Hosts{proto::Registry::open().value(),
+                       str(program),
+                       {.find = hobel::test::patientTimes()}}) {
         window.resize(1200, 800);
         window.show();
         window.newProject({600, 400});
@@ -143,10 +146,13 @@ struct Shop {
         QTest::keyClicks(line, number);
     }
     // And moves the copy.
-    void copy() const {
+    void takeTransformTool() const {
         act(str("Transform Tool"));
         type("byX", str("30"));
         type("byY", str("40"));
+    }
+    void copy() const {
+        takeTransformTool();
         press("copyBy");
         act(str("Select"));
     }
@@ -229,10 +235,10 @@ private:
             all << str(one);
         QTest::newRow(name) << all;
     }
-    void compareWithSlow() {
+    void compareWithSlow(const char* program = HOBEL_PROGRAM) {
         QFETCH(const QStringList, orders);
         const auto drawn = [&](bool isAtOnce, QStringList& messages) {
-            Shop shop(3);
+            Shop shop(3, program);
             shop.click({10, 25});
             shop.click({110, 25}, Qt::ShiftModifier);
             for (const QString& order : orders) {
@@ -249,8 +255,18 @@ private:
                     shop.click({110, 25}, Qt::ShiftModifier);
                 } else if (order == u"copy")
                     shop.copy();
+                else if (order == u"take the tool")
+                    shop.takeTransformTool();
+                else if (order == u"copy with it")
+                    shop.press("copyBy");
                 else if (order == u"draw")
                     shop.draw();
+                else if (order == u"shown") {
+                    if (!shop.settles())
+                        qFatal("No answer");
+                } else if (order == u"another deletes v1")
+                    shop.client().command(str("arrange.delete"), {{str("objects"), str("v1")}},
+                                          [](const auto&) {});
                 else
                     shop.act(order);
                 if (!isAtOnce && !shop.settles())
@@ -352,6 +368,8 @@ private slots:
         row("unite, draw, delete", {"Unite", "draw", "Delete"});
         row("unite, draw, draw, delete", {"Unite", "draw", "draw", "Delete"});
         row("draw, unite, arrow", {"draw", "first ones", "Unite", "arrow"});
+        row("copy, draw, delete", {"copy", "draw", "Delete"});
+        row("copy, shown, undo, draw, delete", {"copy", "shown", "Undo", "draw", "Delete"});
         // While nodes are edited a click chooses the next object, too.
         row("nodes, duplicate, other one, first one, turn",
             {"first one", "Edit Nodes", "Duplicate", "other one", "first one", left});
@@ -378,6 +396,150 @@ private slots:
             {"Duplicate", "first ones", "Undo", "Redo", "arrow"});
     }
     void moreAsWhenSlow() { compareWithSlow(); }
+
+    // The answers to all orders are there long before the pictures, which come one by one.
+    void withLatePictures_data() {
+        QTest::addColumn<QStringList>("orders");
+        const char* const left = "Rotate a Quarter to the Left";
+        row("unite, draw", {"Unite", "draw"});
+        row("unite, draw, turn", {"Unite", "draw", left});
+        row("unite, draw, delete", {"Unite", "draw", "Delete"});
+        row("unite, draw, draw, delete", {"Unite", "draw", "draw", "Delete"});
+        row("draw, draw", {"draw", "draw"});
+        row("group", {"Group"});
+        row("group, draw, undo", {"Group", "draw", "Undo"});
+        row("copy, undo", {"copy", "Undo"});
+        row("copy, undo, arrow", {"copy", "Undo", "arrow"});
+        // Leaving the tool would leave out the second one, as it waits for the picture.
+        const char* const again = "copy with it";
+        row("copy twice", {"take the tool", again, again});
+        row("copy twice, undo", {"take the tool", again, again, "Undo"});
+        row("copy twice, undo, undo", {"take the tool", again, again, "Undo", "Undo"});
+        row("copy, undo, redo, arrow", {"copy", "Undo", "Redo", "arrow"});
+        row("duplicate, undo, delete", {"Duplicate", "Undo", "Delete"});
+    }
+    void withLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+    void chosenWithLatePictures_data() {
+        QTest::addColumn<QStringList>("orders");
+        // What the person selects meanwhile stays selected.
+        row("unite, other one", {"Unite", "other one"});
+        row("unite, nothing", {"Unite", "nothing"});
+        row("unite, draw, other one", {"Unite", "draw", "other one"});
+        row("unite, other one, draw", {"Unite", "other one", "draw"});
+        row("copy, undo, other one", {"copy", "Undo", "other one"});
+        row("group, other one, delete", {"Group", "other one", "Delete"});
+        // Another program takes what was made, or one of what it was made of.
+        const char* const gone = "another deletes v1";
+        row("unite, gone, delete", {"Unite", gone, "Delete"});
+        row("unite, gone, draw, delete", {"Unite", gone, "draw", "Delete"});
+        row("draw, gone, delete", {"draw", gone, "Delete"});
+        row("copy, gone, delete", {"copy", gone, "Delete"});
+    }
+    void chosenWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+    void drawnWithLatePictures_data() {
+        QTest::addColumn<QStringList>("orders");
+        // What was drawn right after the copies, which are followed in another way.
+        row("copy, draw", {"copy", "draw"});
+        row("copy, draw, delete", {"copy", "draw", "Delete"});
+        row("copy, draw, undo", {"copy", "draw", "Undo"});
+        row("copy, undo, draw", {"copy", "Undo", "draw"});
+        row("copy, undo, draw, delete", {"copy", "Undo", "draw", "Delete"});
+        row("copy, shown, undo, draw", {"copy", "shown", "Undo", "draw"});
+        row("copy, shown, undo, draw, delete", {"copy", "shown", "Undo", "draw", "Delete"});
+        row("copy, other one, draw", {"copy", "other one", "draw"});
+        row("draw, undo", {"draw", "Undo"});
+        row("draw, undo, draw", {"draw", "Undo", "draw"});
+        row("draw, draw, undo", {"draw", "draw", "Undo"});
+        row("unite, undo, draw, delete", {"Unite", "Undo", "draw", "Delete"});
+        row("unite, draw, undo, undo, delete", {"Unite", "draw", "Undo", "Undo", "Delete"});
+        row("unite, draw, nothing, draw", {"Unite", "draw", "nothing", "draw"});
+    }
+    void drawnWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+
+    // Copies, drawn shapes and the results of tools among each other, where one wrong step makes
+    // the Delete behind them take the wrong ones. A copy or another tool waits for the picture, and
+    // an Undo would take back what still waits. So it is shown before, where the step itself is
+    // meant.
+    void mixedWithLatePictures_data() {
+        QTest::addColumn<QStringList>("orders");
+        const char* const again = "copy with it";
+        const char* const tool = "take the tool";
+        row("two copies, draw", {tool, again, "shown", again, "draw", "Delete"});
+        row("two copies, undo, draw", {tool, again, again, "Undo", "draw", "Delete"});
+        row("two copies, draw, two undos",
+            {tool, again, "shown", again, "draw", "Undo", "Undo", "Delete"});
+        row("two copies, two undos, redo, draw, undo",
+            {tool, again, again, "Undo", "Undo", "Redo", "draw", "Undo", "Delete"});
+        row("two copies, shown, two undos, draw",
+            {tool, again, again, "shown", "Undo", "Undo", "draw", "Delete"});
+        row("copy of copies, undo, draw", {tool, again, "shown", again, "Undo", "draw", "Delete"});
+        row("copy, undo, redo, draw, undo",
+            {"copy", "shown", "Undo", "shown", "Redo", "draw", "Undo", "Delete"});
+        row("copy, draw, undo", {"copy", "draw", "Undo", "Delete"});
+        row("copy, draw, two undos", {"copy", "draw", "Undo", "Undo", "Delete"});
+    }
+    void mixedWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+    void moreMixedWithLatePictures_data() {
+        QTest::addColumn<QStringList>("orders");
+        const char* const again = "copy with it";
+        const char* const tool = "take the tool";
+        row("copy, draw, undo, redo", {"copy", "draw", "Undo", "shown", "Redo", "Delete"});
+        row("copy, draw, draw, undo", {"copy", "draw", "draw", "Undo", "Delete"});
+        row("copy, draw, copy, undo",
+            {tool, again, "draw", "shown", tool, again, "Undo", "Delete"});
+        row("copy, delete, undo", {"copy", "shown", "Delete", "Undo", "Delete"});
+        row("copy, unite, two undos, draw",
+            {"copy", "shown", "Unite", "Undo", "Undo", "draw", "Delete"});
+        row("copy, duplicate, two undos", {"copy", "shown", "Duplicate", "Undo", "Undo", "Delete"});
+        row("unite, copy, draw", {"Unite", "shown", tool, again, "draw", "Delete"});
+        row("unite, copy, undo, draw", {"Unite", "shown", tool, again, "Undo", "draw", "Delete"});
+        row("draw, copy, two undos", {"draw", "shown", tool, again, "Undo", "Undo", "Delete"});
+    }
+    void moreMixedWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+
+    // And the window never sees what was there in between.
+    void inOnePicture_data() {
+        QTest::addColumn<QStringList>("orders");
+        row("unite, draw, delete", {"Unite", "draw", "Delete"});
+        row("unite, draw, other one", {"Unite", "draw", "other one"});
+        row("unite, gone, draw, delete", {"Unite", "another deletes v1", "draw", "Delete"});
+        row("draw, undo, draw", {"draw", "Undo", "draw"});
+        row("copy, draw, delete", {"copy", "draw", "Delete"});
+        row("copy, undo, arrow", {"copy", "Undo", "arrow"});
+    }
+    void inOnePicture() {
+        qputenv("HOBEL_TEST_ONLY_LAST_VIEW", "1");
+        const auto reset = qScopeGuard([] { qunsetenv("HOBEL_TEST_ONLY_LAST_VIEW"); });
+        compareWithSlow(HOBEL_LATE_VIEWS_HOST);
+    }
+
+    // What was typed about it is refused while the old picture still shows it selected.
+    void shapeGoneBeforeThePicture() {
+        Shop shop(2, HOBEL_LATE_VIEWS_HOST);
+        shop.click({10, 25});
+        shop.act(str("Change Shape"));
+        ShapePanel* strip = nullptr;
+        QVERIFY(until([&] {
+            strip = shop.window.findChild<ShapePanel*>();
+            return strip && strip->shape();
+        }));
+        QVERIFY(shop.settles());
+        shop.messages.clear();
+        shop.client().command(str("arrange.delete"), {{str("objects"), str("v1")}},
+                              [](const auto&) {});
+        auto* width = strip->findChild<QLineEdit*>(str("width"));
+        QVERIFY(width);
+        width->setFocus();
+        width->selectAll();
+        QTest::keyClicks(width, str("80"));
+        QTest::keyClick(width, Qt::Key_Return);
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.drawing().size(), 1);
+        const QString said = shop.messages.join(u' ');
+        QVERIFY2(!said.contains(str("about another kind of shape")), qPrintable(said));
+        QVERIFY2(said.contains(str("If it is deleted or of another kind now")), qPrintable(said));
+    }
 
     // One of the originals is gone by then, so Duplicate is refused. What was meant for the copies
     // must not happen to the originals, and the person is told.

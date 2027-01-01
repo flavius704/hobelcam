@@ -450,7 +450,9 @@ private slots:
         QVERIFY(std::ranges::find(seen, undone) == seen.end());
         QCOMPARE(shop.ids(), (QStringList{str("v1"), line}));
         const QStringList original{str("v1")};
-        QCOMPARE(shop.selected(), isOriginalSelected ? original : QStringList{});
+        // On a slow computer the array can come in the same picture. It is no Undo either.
+        const bool isArrayApart = std::ranges::find(seen, shown + 1) != seen.end();
+        QCOMPARE(shop.selected(), isOriginalSelected && isArrayApart ? original : QStringList{});
         // Pictures come one by one again.
         shop.click({10, 25});
         shop.copy("200");

@@ -351,7 +351,7 @@ void ProjectTab::start(proto::Mode mode) {
     m_hasNotes = false;
     m_conflict.reset();
     m_imported.reset();
-    m_broken.reset();
+    m_broken.clear();
     m_nudged.reset();
     m_copied.clear();
     m_waiting.clear();
@@ -703,7 +703,7 @@ void ProjectTab::showView() {
     }
     if (m_imported && m_client->view()->revision >= m_imported->revision)
         showImported();
-    if (m_broken && m_client->view()->revision >= m_broken->revision)
+    while (!m_broken.empty() && m_client->view()->revision >= m_broken.front().revision)
         showBroken();
     if (m_hadSelection != hasSelection()) {
         m_hadSelection = !m_hadSelection;
@@ -1164,7 +1164,7 @@ void ProjectTab::pathDone(const PathTool& tool, const Selection& before, const Q
         for (const QJsonValue& id : result.value(text("deleted")).toArray())
             broken.ids.remove(id.toString());
         broken.isCutShort = result.value(text("truncated")).toBool();
-        m_broken = std::move(broken);
+        m_broken.push_back(std::move(broken));
         return;
     }
     // Nothing rather than a part of them, if there are too many for one result.
@@ -1176,33 +1176,36 @@ void ProjectTab::pathDone(const PathTool& tool, const Selection& before, const Q
         broken.ids.clear();
     for (const QJsonValue& id : made)
         broken.ids.insert(id.toString());
-    m_broken = std::move(broken);
+    m_broken.push_back(std::move(broken));
 }
 
 void ProjectTab::showBroken() {
     // What follows leads to showView() again.
-    Broken broken = *std::exchange(m_broken, std::nullopt);
-    if (broken.isCutShort) {
-        // The picture right after it knows them all. In a later one some can be back.
-        const proto::ViewPtr view = m_client->view();
-        IdSet left;
-        if (view->revision == broken.revision) {
-            for (const proto::ViewSheet& sheet : view->sheets)
-                for (const proto::ViewLayer& layer : sheet.layers)
-                    for (const proto::DrawablePtr& each : layer.drawables)
-                        if (broken.ids.contains(each->id))
-                            left.insert(each->id);
-        } else {
-            leaveOut();
-            sayRefused(tr("There are too many objects to select what is left of them."));
-        }
-        broken.ids = std::move(left);
+    Broken broken = std::move(m_broken.front());
+    m_broken.pop_front();
+    // Some can be gone again in the same picture, by an Undo or another program.
+    IdSet there;
+    for (const proto::ViewSheet& sheet : m_copy->view()->sheets)
+        for (const proto::ViewLayer& layer : sheet.layers)
+            for (const proto::DrawablePtr& each : layer.drawables)
+                if (broken.ids.contains(each->id))
+                    there.insert(each->id);
+    // Only the picture right after it knows all that were deleted. In a later one some can be back.
+    if (broken.isCutShort && m_client->view()->revision != broken.revision) {
+        there.clear();
+        leaveOut();
+        sayRefused(tr("There are too many objects to select what is left of them."));
     }
     if (broken.known)
-        broken.ids.unite(newSince(*broken.known));
+        there.unite(newSince(*broken.known));
+    broken.ids = std::move(there);
     for (const auto& each : m_aims)
         if (const auto aim = each.lock(); aim && aim->what == broken.before)
             aim->what.ids = broken.ids;
+    // What was made after it was ordered about these too.
+    for (Broken& later : m_broken)
+        if (later.before == broken.before)
+            later.before.ids = broken.ids;
     // Unless something else was selected meanwhile.
     if (selection() == broken.before && broken.ids != broken.before.ids)
         m_canvas->selectOnly(broken.ids);
@@ -1672,10 +1675,10 @@ void ProjectTab::draw(const DrawCall& call, int number) {
         const QJsonObject& result = std::get<QJsonObject>(outcome);
         const std::int64_t revision = result.value(text("revision")).toInteger();
         m_canvas->drawn(number, revision);
-        m_broken = Broken{revision,
-                          {result.value(text("value")).toObject().value(text("id")).toString()},
-                          aim->what,
-                          coming};
+        m_broken.push_back({revision,
+                            {result.value(text("value")).toObject().value(text("id")).toString()},
+                            aim->what,
+                            coming});
         // The view with it comes later than the reply, or was here first.
         if (m_client->view())
             showView();
@@ -1795,6 +1798,12 @@ QString ProjectTab::shapeWaits(bool isSureToBeThere) const {
 
 void ProjectTab::sayPutOff(const doc::Id& shape) {
     if (m_canvas->selectedHere() == std::vector{shape}) {
+        // The host refuses to tell the numbers of a shape that is gone, and the picture without it
+        // may come later.
+        if (!m_numbered.revision) {
+            emit said(shapeWaits(false));
+            return;
+        }
         emit said(tr("What you had typed is about another kind of shape than this is now. It is "
                      "there again when Undo or Redo makes it the old one."));
         return;
@@ -2063,6 +2072,10 @@ bool ProjectTab::followCopies() {
         for (const auto& each : m_aims)
             if (const auto aim = each.lock(); aim && isMeant(aim->what))
                 aim->what.ids = to;
+        // And what was made after them, but is not in the picture yet.
+        for (Broken& each : m_broken)
+            if (isMeant(each.before))
+                each.before.ids = to;
         if (!isMeant({now, m_choice}))
             return false;
         now = to;
@@ -2669,7 +2682,7 @@ void ProjectTab::paste(Clipboard& clipboard, PasteTo to) {
                          made.ids.insert(id.toString());
                      if (std::cmp_greater(value.value(text("total")).toInteger(), made.ids.size()))
                          made.known = before;
-                     m_broken = std::move(made);
+                     m_broken.push_back(std::move(made));
                      pasted(value);
                      // The view with it comes later than the reply, or was here first.
                      if (m_client->view())
