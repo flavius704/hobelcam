@@ -514,6 +514,31 @@ private slots:
             {"first one", "Copy", "Paste", "arrow", "Undo", "Undo", "nothing"});
         row("copy, paste, undo, paste, arrow",
             {"first one", "Copy", "Paste", "Undo", "Paste", "arrow"});
+        // What the person selects before the Undo stays selected, also if it is the same one.
+        row("copy, second one, paste, second one, undo, arrow",
+            {"first one", "Copy", "second one", "Paste", "second one", "Undo", "arrow"});
+        row("copy, other one, paste, undo, delete",
+            {"first one", "Copy", "other one", "Paste", "Undo", "Delete"});
+        row("copy, paste, undo, other one, delete",
+            {"first one", "Copy", "Paste", "Undo", "other one", "Delete"});
+        row("copy, paste, draw, undo, undo, delete",
+            {"first one", "Copy", "Paste", "draw", "Undo", "Undo", "Delete"});
+        // Nothing is selected then, but the next Paste is going to select something.
+        row("copy, paste, undo, paste, duplicate",
+            {"first one", "Copy", "Paste", "Undo", "Paste", "Duplicate"});
+        row("copy, paste, undo, paste, cut, paste",
+            {"first one", "Copy", "Paste", "Undo", "Paste", "Cut", "Paste"});
+        // And what something before it still makes does not come back to be selected.
+        row("copy, paste, copy, paste, undo, delete",
+            {"first one", "Copy", "Paste", "Copy", "Paste", "Undo", "Delete"});
+        row("duplicate, copy, paste, undo, delete",
+            {"first one", "Duplicate", "Copy", "Paste", "Undo", "Delete"});
+        row("draw, copy, paste, undo, delete", {"draw", "Copy", "Paste", "Undo", "Delete"});
+        row("copy, paste, undo, undo", {"first one", "Copy", "Paste", "Undo", "Undo"});
+        row("arrow, copy, paste, undo, undo",
+            {"first one", "arrow", "Copy", "Paste", "Undo", "Undo"});
+        row("copy, delete, paste, undo, undo",
+            {"first one", "Copy", "Delete", "Paste", "Undo", "Undo"});
     }
     void pastedAmongOtherOrders() { compareWithSlow(); }
     // Given up with the tool it waited behind, and then what the clipboard had is not taken.
