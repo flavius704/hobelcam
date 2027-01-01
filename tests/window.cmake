@@ -87,7 +87,7 @@ if(UNIX) # hosts are stopped with signals
   # Each function by itself: two long ones in one part come close to the time limit.
   hobel_test(review_transforms_at_once SOURCES unit/review_transforms_at_once.cpp
       support/peer.h support/widget_test_main.h
-      DEPENDS hobel_shell PARTS 36)
+      DEPENDS hobel_shell PARTS 47)
   add_executable(late_views_host support/late_views_host.cpp)
   target_link_libraries(late_views_host PRIVATE hobel_hobel hobel_render hobel_text hobel_flags)
   target_compile_definitions(review_transforms_at_once PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"

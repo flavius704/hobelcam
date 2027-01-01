@@ -90,6 +90,8 @@ public:
     const proto::ViewSheet* shownSheet() const;
     const proto::ViewSheet* sheetInSight() const; // also if nothing can be done with it now
     bool hasSelection() const;
+    // Or something is about to be, which the next order then waits for.
+    bool canTakeSelected() const;
     bool isDrawing() const; // something is begun and not finished yet
     // The selected objects of the sheet that is shown. `to` as arrange.reorder takes it.
     void reorderSelected(const QString& to);
@@ -150,7 +152,7 @@ private:
         doc::Id sheet;
     };
     // While a tool that selects what it makes has not come so far. Whoever holds it is one.
-    using Coming = std::shared_ptr<const bool>;
+    using Coming = std::shared_ptr<const void>;
     std::shared_ptr<Aim> takeAim();
     void removeObjects();
     Chosen chosenBy(const Aim& aim) const;
@@ -171,10 +173,11 @@ private:
         };
         Kind kind;
         std::function<void()> act;
-        std::function<void()> giveUp = {}; // called if Undo takes it back
+        std::function<void()> giveUp = {}; // called if it is dropped
         bool isRedo = false;               // of the kind History
         bool isLeftOut = false;            // by "Close Without Waiting"
         std::optional<geom::Contour> piece = {}; // of the kind Click: what it is about
+        std::function<void()> takenBack = {};    // called if Undo takes it back
         // Only once this is over. Until then it keeps its place.
         Clipboard::Awaited awaited = {};
         bool selects = false; // something new, which orders behind it can be about
@@ -467,7 +470,7 @@ private:
     };
     std::deque<Broken> m_broken;            // oldest first: one picture can show several
     std::vector<std::weak_ptr<Aim>> m_aims; // of orders that wait
-    std::weak_ptr<const bool> m_coming;
+    std::weak_ptr<const void> m_coming;
     // Of the arrow keys that are held, if they began while something else was to be selected.
     std::shared_ptr<Aim> m_nudged;
     // Copies that were made to go on with. They are selected once they show, also by a Redo, and

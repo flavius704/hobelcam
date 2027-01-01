@@ -26,9 +26,11 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
+#include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSplitter>
 #include <QStackedLayout>
@@ -251,6 +253,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
                 inTurn({Waiting::Kind::Edit, [this, ids, by] { m_copy->move(ids, by); }});
             });
     connect(m_canvas, &Canvas::chosen, this, [this] { ++m_choice; });
+    m_canvas->setAwaiting([this] { return isReady() && !m_coming.expired(); });
     connect(m_canvas, &Canvas::pullAsked, this,
             [this](const std::vector<doc::Id>& ids, const Pull& pull, const geom::Bounds& box) {
                 if (m_transformPanel)
@@ -845,11 +848,11 @@ void ProjectTab::clickInTurn(const geom::Contour& piece, std::function<void()> a
 void ProjectTab::leaveOut() {
     // Undo would take back something else than the person meant. A click is only carried out if
     // the picture still has what was clicked, and the others do not depend on what was before.
-    const bool hadHistory = dropWaiting(Waiting::Kind::History);
-    const bool hadSelected = dropWaiting(Waiting::Kind::Selected);
-    // A Paste of what may not come now.
+    // A Paste of what may not come now. First, as its Copy can be among the others.
     const bool hadPaste =
         std::erase_if(m_waiting, [](const Waiting& each) { return !each.awaited.isOver(); }) > 0;
+    const bool hadHistory = dropWaiting(Waiting::Kind::History);
+    const bool hadSelected = dropWaiting(Waiting::Kind::Selected);
     m_hasLeftOut = dropWaiting(Waiting::Kind::Order) || hadSelected || hadHistory || hadPaste;
 }
 
@@ -917,6 +920,10 @@ void ProjectTab::carryOutEdit(const PanelEdit& edit) {
 
 bool ProjectTab::hasSelection() const {
     return isReady() && m_copy && !m_copy->selection()->isEmpty();
+}
+
+bool ProjectTab::canTakeSelected() const {
+    return hasSelection() || (isReady() && !m_coming.expired());
 }
 
 const proto::ViewSheet* ProjectTab::shownSheet() const {
@@ -988,8 +995,15 @@ ProjectTab::Chosen ProjectTab::chosenBy(const Aim& aim) const {
 
 ProjectTab::Coming ProjectTab::coming() {
     Coming one = m_coming.lock();
-    if (!one)
-        m_coming = one = std::make_shared<const bool>(true);
+    if (one)
+        return one;
+    // Whoever lets go of the last one can be in the middle of something, so that is told later.
+    auto over = qScopeGuard([tab = QPointer(this)] {
+        if (tab)
+            QMetaObject::invokeMethod(tab, &ProjectTab::changed, Qt::QueuedConnection);
+    });
+    m_coming = one = std::make_shared<decltype(over)>(std::move(over));
+    emit changed(); // now there is something to give orders about
     return one;
 }
 
@@ -1101,7 +1115,7 @@ void ProjectTab::usePathTool(const PathTool& tool) {
     const bool takesClicks = tool.clicks != PathTool::Clicks::None;
     // One that asks for numbers does nothing yet, so nothing is lost if its strip does not open.
     if ((tool.fields.empty() ? !takesOrders() : !isReady()) ||
-        (!takesClicks && !tool.isAboutSheet && takeSelected().empty()))
+        (!takesClicks && !tool.isAboutSheet && m_coming.expired() && takeSelected().empty()))
         return;
     m_canvas->leaveGesture();
     if (tool.fields.empty()) {
@@ -2603,7 +2617,7 @@ void ProjectTab::cutSelected(Clipboard& clipboard) {
 
 void ProjectTab::takeTo(Clipboard& clipboard, bool isCut) {
     m_canvas->leaveGesture(); // first, as the view may go with it
-    if (!isReady() || !shownSheet() || !hasSelection())
+    if (!shownSheet() || !canTakeSelected())
         return;
     const bool isLater = !m_coming.expired();
     const auto aim = takeAim();
@@ -2703,8 +2717,16 @@ void ProjectTab::paste(Clipboard& clipboard, PasteTo to) {
             if (!m_waiting.empty() || m_closeWaits)
                 carryOutWaiting();
         });
+    const auto aim = takeAim();
+    // Undone later, what it selected would be gone. What is selected now would be taken for it.
+    const auto takenBack = [this, aim] {
+        if (!isStill(selection(), aim->what))
+            return;
+        ++m_choice;
+        m_canvas->selectOnly({});
+    };
     // An order after this one is about what is pasted, and never about what is selected now.
-    const auto act = [this, args, aim = takeAim(), coming = coming(), awaited, svg]() mutable {
+    const auto act = [this, args, aim, coming = coming(), awaited, svg]() mutable {
         const auto fail = [this](const QString& why) {
             leaveOut();
             sayRefused(why + u' ' + tr("Nothing was pasted."));
@@ -2741,7 +2763,11 @@ void ProjectTab::paste(Clipboard& clipboard, PasteTo to) {
         };
         m_copy->run(text("svg.paste"), args, reply);
     };
-    inTurn({.kind = Waiting::Kind::Edit, .act = act, .awaited = awaited, .selects = true});
+    inTurn({.kind = Waiting::Kind::Edit,
+            .act = act,
+            .takenBack = takenBack,
+            .awaited = awaited,
+            .selects = true});
 }
 
 void ProjectTab::pasted(const QJsonObject& value) {
@@ -2788,6 +2814,8 @@ void ProjectTab::undo() {
         m_waiting.erase(std::next(behind).base());
         if (last.giveUp)
             last.giveUp();
+        if (last.takenBack)
+            last.takenBack();
         return;
     }
     inTurn({Waiting::Kind::History, [this, choice = m_choice, seen = m_client->seenNow()] {

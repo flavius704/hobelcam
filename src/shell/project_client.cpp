@@ -395,7 +395,7 @@ void ProjectClient::finished(const Outcome& outcome) {
 
 bool ProjectClient::isOccupied() const {
     const auto isWork = [](const Waiting& each) {
-        return !each.isPreview && !isQuestion(each.name);
+        return !each.isPreview && (!isQuestion(each.name) || each.name == u"svg.copy");
     };
     return (m_running && isWork(*m_running)) || std::ranges::any_of(m_waiting, isWork);
 }

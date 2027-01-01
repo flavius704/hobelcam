@@ -245,7 +245,7 @@ private:
         shop.run("layer.set-active", {{str("id"), shop.client().view()->sheets[0].layers[1].id}});
         shop.run(how, {{str("id"), str("l1")}, {str(field), value}});
     }
-    void compareWithSlow(const char* program = HOBEL_PROGRAM) {
+    void compareWithSlow(const char* program = HOBEL_PROGRAM, const char* fault = nullptr) {
         QFETCH(const QStringList, orders);
         const auto drawn = [&](bool isAtOnce, QStringList& messages) {
             Shop shop(3, program);
@@ -299,6 +299,8 @@ private:
         const QStringList is = drawn(true, quickly);
         if (is != wanted)
             qInfo() << "slowly" << wanted << slowly << "at once" << is << quickly;
+        if (fault)
+            QEXPECT_FAIL("", fault, Abort);
         QCOMPARE(is, wanted);
     }
 
@@ -469,19 +471,144 @@ private slots:
         row("copy, paste, duplicate", {"first one", "Copy", "Paste", "Duplicate", "Delete"});
         row("copy, paste, group", {"first ones", "Copy", "Paste", "Group", "arrow"});
         row("copy, paste, unite", {"first ones", "Copy", "Paste", "Unite", "arrow"});
-        // Undo takes back a Paste that still waits, and then the original stays selected.
-        row("copy, paste, undo", {"first one", "Copy", "Paste", "Undo", "nothing"});
-        row("cut, paste, undo, undo", {"first one", "Cut", "Paste", "Undo", "Undo", "nothing"});
         row("copy, paste, other one, delete",
             {"first one", "Copy", "Paste", "other one", "Delete"});
         row("draw, copy, paste, arrow", {"draw", "Copy", "Paste", "arrow"});
-        // An arrow key does nothing as long as nothing is selected, but Delete waits.
+    }
+    void pastedBeforeItIsThere() { compareWithSlow(); }
+    void pastedFromNothing_data() {
+        QTest::addColumn<QStringList>("orders");
+        // Nothing is selected when they are given, but something is about to be.
         row("copy, delete, paste, delete", {"first one", "Copy", "Delete", "Paste", "Delete"});
         row("copy, shown, delete, paste, delete",
             {"first one", "Copy", "shown", "Delete", "Paste", "Delete"});
         row("copy, shown, delete, paste", {"first one", "Copy", "shown", "Delete", "Paste"});
+        row("cut, paste, arrow", {"first one", "Cut", "Paste", "arrow"});
+        row("cut, paste, arrow twice", {"first one", "Cut", "Paste", "arrow", "arrow", "Undo"});
+        row("cut, paste, duplicate", {"first one", "Cut", "Paste", "Duplicate"});
+        row("cut both, paste, group", {"first ones", "Cut", "Paste", "Group", "arrow"});
+        row("nothing, draw, copy, paste", {"nothing", "draw", "Copy", "Paste", "arrow"});
+        row("nothing, draw, arrow", {"nothing", "draw", "arrow"});
+        row("nothing, draw, cut", {"nothing", "draw", "Cut"});
     }
-    void pastedBeforeItIsThere() { compareWithSlow(); }
+    void pastedFromNothing() { compareWithSlow(); }
+    // Something is about to be selected, but the person has chosen nothing since. So these orders
+    // are about nothing, and what follows them is about what was done before.
+    void orderedAboutNothing_data() {
+        QTest::addColumn<QStringList>("orders");
+        row("draw, nothing, group, arrow", {"draw", "nothing", "Group", "arrow"});
+        row("copy, paste, nothing, arrow, other one, arrow, cut",
+            {"first one", "Copy", "Paste", "nothing", "arrow", "other one", "arrow", "Cut"});
+    }
+    void orderedAboutNothing() { compareWithSlow(); }
+    void followedByUndo_data() {
+        QTest::addColumn<QStringList>("orders");
+        row("arrow", {"first one", "Copy", "Paste", "nothing", "arrow", "Undo"});
+        row("arrow, twice", {"first one", "Copy", "Paste", "nothing", "arrow", "Undo", "Undo"});
+        row("duplicate", {"first one", "Copy", "Paste", "nothing", "Duplicate", "Undo"});
+        row("delete", {"first one", "Copy", "Paste", "nothing", "Delete", "Undo"});
+        row("drawn", {"draw", "nothing", "arrow", "Undo"});
+        row("copy", {"first one", "Copy", "Paste", "Copy", "Undo"});
+    }
+    void followedByUndo() { compareWithSlow(HOBEL_PROGRAM, "Undo does nothing, see M5-78"); }
+    void followedByPaste_data() {
+        QTest::addColumn<QStringList>("orders");
+        row("copy", {"first one", "Copy", "Paste", "nothing", "Copy", "Paste"});
+        row("cut", {"first one", "Copy", "Paste", "nothing", "Cut", "Paste"});
+        row("paste again",
+            {"first one", "Cut", "Paste", "nothing", "Cut", "Paste", "shown", "Paste"});
+    }
+    void followedByPaste() { compareWithSlow(HOBEL_PROGRAM, "Paste is refused, see M5-78"); }
+    // Each that the menu has for what is selected, with nothing selected until the Paste comes.
+    void anyOrderFromNothing_data() {
+        QTest::addColumn<QStringList>("orders");
+        for (const char* order :
+             {"Copy", "Group", "Unite", "Send to Back", "Bring to Front",
+              "Rotate a Quarter to the Left", "Mirror Left and Right", "draw", "Redo"})
+            row(order, {"first ones", "Cut", "Paste", order, "arrow", "Paste"});
+        row("undo it", {"first ones", "Cut", "Paste", "arrow", "Undo", "Duplicate"});
+        row("other one", {"first one", "Cut", "Paste", "arrow", "other one", "arrow", "Cut"});
+        row("in a row", {"first one", "Cut", "Paste", "Cut", "Paste", "Duplicate", "Cut", "Paste"});
+    }
+    void anyOrderFromNothing() { compareWithSlow(); }
+    // What comes on the sheet that was left is not what is ordered about on the other one.
+    void orderedOnAnotherSheet() {
+        Shop shop(3);
+        shop.run("sheet.add", {{str("name"), str("Two")}});
+        QVERIFY(shop.settles());
+        shop.click({10, 25});
+        for (const char* order : {"Copy", "Paste"})
+            shop.act(str(order));
+        emit shop.window.findChild<SidePanel*>()->sheetAsked(shop.client().view()->sheets[1].id);
+        QTest::keyClick(&shop.canvas(), Qt::Key_Right);
+        for (const char* order : {"Cut", "Delete", "Rotate a Quarter to the Left"})
+            shop.act(str(order));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.drawing().size(), 4);
+        for (const QString& each : shop.drawing())
+            QVERIFY2(each.contains(str("0.00,10.00 ")), qPrintable(each));
+    }
+    // The key goes down before there is anything to move, and up after it has come.
+    void arrowHeldUntilItIsThere() {
+        Shop shop(1);
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        for (const char* order : {"Cut", "Paste"})
+            shop.act(str(order));
+        QTest::keyPress(&shop.canvas(), Qt::Key_Right);
+        QVERIFY(until([&] { return shop.drawing().size() == 1; }));
+        QTest::qWait(100);
+        QTest::keyPress(&shop.canvas(), Qt::Key_Right);
+        QTest::keyRelease(&shop.canvas(), Qt::Key_Right);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.drawing(), QStringList{str("12.00,10.00 62.00,40.00 *")});
+    }
+    // Whatever becomes of it, the menu does not go on offering orders about nothing.
+    void nothingComesAnyMore_data() {
+        QTest::addColumn<QStringList>("orders");
+        row("paste, undo", {"first one", "Copy", "Paste", "Undo"});
+        row("duplicate, undo", {"first one", "Duplicate", "Undo"});
+        row("draw, undo", {"draw", "Undo"});
+        row("strip, undo", {"first one", "take the tool", "copy with it", "Undo", "Select"});
+        row("paste, paste", {"first one", "Copy", "Paste", "Paste", "arrow", "Cut"});
+        row("nothing to unite", {"first one", "Unite"});
+        row("nothing to ungroup", {"first one", "Ungroup"});
+    }
+    void nothingComesAnyMore() {
+        for (const char* program : {HOBEL_PROGRAM, HOBEL_LATE_VIEWS_HOST}) {
+            QFETCH(const QStringList, orders);
+            Shop shop(3, program);
+            for (const QString& order : orders)
+                if (order == u"take the tool")
+                    shop.takeTransformTool();
+                else if (order == u"copy with it")
+                    shop.press("copyBy");
+                else
+                    shop.order(order);
+            QVERIFY(shop.settles());
+            QTest::keyClick(&shop.canvas(), Qt::Key_Escape);
+            QVERIFY(shop.settles());
+            QTest::qWait(50);
+            for (QAction* one : shop.window.findChildren<QAction*>())
+                if (one->text().section(u'\t', 0, 0).remove(u'&') == u"Cut")
+                    QVERIFY2(!one->isEnabled(), program);
+        }
+    }
+    void undoneBeforeItIsThere_data() {
+        QTest::addColumn<QStringList>("orders");
+        // Undo takes back a Paste that still waits, and then nothing is selected, as later on.
+        row("copy, paste, undo", {"first one", "Copy", "Paste", "Undo"});
+        row("copy, paste, undo, delete", {"first one", "Copy", "Paste", "Undo", "Delete"});
+        row("copy, paste, undo, arrow", {"first one", "Copy", "Paste", "Undo", "arrow"});
+        row("copy, paste, paste, undo, delete",
+            {"first one", "Copy", "Paste", "Paste", "Undo", "Delete"});
+        row("cut, paste, paste, undo, delete",
+            {"first one", "Cut", "Paste", "Paste", "Undo", "Delete"});
+        row("copy, paste, other one, undo, delete",
+            {"first one", "Copy", "Paste", "other one", "Undo", "Delete"});
+        row("cut, paste, undo, undo", {"first one", "Cut", "Paste", "Undo", "Undo", "nothing"});
+    }
+    void undoneBeforeItIsThere() { compareWithSlow(); }
     void pastedAmongOtherOrders_data() {
         QTest::addColumn<QStringList>("orders");
         // What is gone is not what the person selects by selecting nothing.
@@ -506,6 +633,31 @@ private slots:
             {"first one", "Copy", "Paste", "arrow", "Undo", "Undo", "nothing"});
         row("copy, paste, undo, paste, arrow",
             {"first one", "Copy", "Paste", "Undo", "Paste", "arrow"});
+        // What the person selects before the Undo stays selected, also if it is the same one.
+        row("copy, second one, paste, second one, undo, arrow",
+            {"first one", "Copy", "second one", "Paste", "second one", "Undo", "arrow"});
+        row("copy, other one, paste, undo, delete",
+            {"first one", "Copy", "other one", "Paste", "Undo", "Delete"});
+        row("copy, paste, undo, other one, delete",
+            {"first one", "Copy", "Paste", "Undo", "other one", "Delete"});
+        row("copy, paste, draw, undo, undo, delete",
+            {"first one", "Copy", "Paste", "draw", "Undo", "Undo", "Delete"});
+        // Nothing is selected then, but the next Paste is going to select something.
+        row("copy, paste, undo, paste, duplicate",
+            {"first one", "Copy", "Paste", "Undo", "Paste", "Duplicate"});
+        row("copy, paste, undo, paste, cut, paste",
+            {"first one", "Copy", "Paste", "Undo", "Paste", "Cut", "Paste"});
+        // And what something before it still makes does not come back to be selected.
+        row("copy, paste, copy, paste, undo, delete",
+            {"first one", "Copy", "Paste", "Copy", "Paste", "Undo", "Delete"});
+        row("duplicate, copy, paste, undo, delete",
+            {"first one", "Duplicate", "Copy", "Paste", "Undo", "Delete"});
+        row("draw, copy, paste, undo, delete", {"draw", "Copy", "Paste", "Undo", "Delete"});
+        row("copy, paste, undo, undo", {"first one", "Copy", "Paste", "Undo", "Undo"});
+        row("arrow, copy, paste, undo, undo",
+            {"first one", "arrow", "Copy", "Paste", "Undo", "Undo"});
+        row("copy, delete, paste, undo, undo",
+            {"first one", "Copy", "Delete", "Paste", "Undo", "Undo"});
     }
     void pastedAmongOtherOrders() { compareWithSlow(); }
     // Given up with the tool it waited behind, and then what the clipboard had is not taken.
@@ -531,6 +683,10 @@ private slots:
     }
     void pastedWithLatePictures_data() { pastedBeforeItIsThere_data(); }
     void pastedWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+    void pastedFromNothingWithLatePictures_data() { pastedFromNothing_data(); }
+    void pastedFromNothingWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+    void undoneWithLatePictures_data() { undoneBeforeItIsThere_data(); }
+    void undoneWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
     // Closing waits for it, and what was there before is never taken instead.
     void deletedBeforeClosing_data() {
         QTest::addColumn<QStringList>("orders");

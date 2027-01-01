@@ -4965,6 +4965,140 @@ private slots:
         QVERIFY(has(shop, 2));
     }
 
+    // Who copies and closes wants to paste it elsewhere.
+    void closesAfterTheCopy() {
+        Workshop shop(1);
+        onClipboard({});
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return action(shop.window, "Copy")->isEnabled(); }));
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(host.hold());
+        action(shop.window, "Copy")->trigger();
+        action(shop.window, "Close Project")->trigger();
+        QTest::qWait(200);
+        QVERIFY(host.goOn());
+        QVERIFY(until([&] { return question(shop.window) || shop.window.projectCount() == 0; }));
+        QVERIFY(QGuiApplication::clipboard()->text().contains(str("urn:hobelcam:1")));
+    }
+
+    void closesWithACopyOnItsWay_data() {
+        QTest::addColumn<QString>("what");
+        for (const char* what : {"Cancel", "Close Without Waiting", "killed", "Save"})
+            QTest::newRow(what) << str(what);
+    }
+    void closesWithACopyOnItsWay() {
+        QFETCH(const QString, what);
+        Workshop shop(1);
+        savedOnce(shop);
+        onClipboard({});
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        const bool isSaving = what == u"Save";
+        if (isSaving)
+            QVERIFY(draw(shop.window, 0));
+        QVERIFY(until([&] { return action(shop.window, "Copy")->isEnabled(); }));
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(host.hold());
+        action(shop.window, "Copy")->trigger();
+        action(shop.window, "Close Project")->trigger();
+        const auto isCopied = [] {
+            return QGuiApplication::clipboard()->text().contains(str("urn:hobelcam:1"));
+        };
+        if (isSaving) {
+            QVERIFY(host.goOn());
+            QVERIFY(press(question(shop.window), "Save"));
+            QVERIFY(until([&] { return shop.window.projectCount() == 0; }));
+            QVERIFY(isCopied());
+            return;
+        }
+        if (what == u"killed") {
+            QVERIFY(host.kill());
+            QTest::qWait(300);
+            // Whatever is asked, it does not stand still.
+            const bool isOver = until([&] {
+                for (QMessageBox* box : shop.window.findChildren<QMessageBox*>())
+                    if (box->isVisible())
+                        return true;
+                return shop.window.projectCount() == 0 || shop.project().state() == State::Ended;
+            });
+            QVERIFY(isOver);
+            QVERIFY(!isCopied());
+            return;
+        }
+        QMessageBox* box = question(shop.window);
+        QVERIFY(box && box->text().contains(str("not finished yet")));
+        QVERIFY(press(box, qPrintable(what)));
+        QVERIFY(host.goOn());
+        if (what == u"Cancel") {
+            QVERIFY(until(isCopied));
+            QCOMPARE(shop.window.projectCount(), 1);
+            QVERIFY(shop.window.project(0)->isReady());
+            action(shop.window, "Close Project")->trigger();
+        }
+        // Neither asks about anything again. The box of before can still be there, but hidden.
+        QString asked;
+        QVERIFY(until([&] {
+            for (const QMessageBox* more : shop.window.findChildren<QMessageBox*>())
+                if (more->isVisible())
+                    asked = more->text();
+            return shop.window.projectCount() == 0 || !asked.isEmpty();
+        }));
+        QCOMPARE(asked, QString());
+    }
+
+    // Each has one on its way, and the window goes only after the last of them.
+    void leavesWithCopiesOnTheirWay() {
+        Workshop shop(1);
+        onClipboard({});
+        shop.agent.reset();
+        shop.window.newProject({600, 400});
+        QVERIFY(shows(shop.window, 1) && draw(shop.window, 1));
+        auto* tabs = shop.window.findChild<QTabWidget*>();
+        std::vector<std::unique_ptr<Process>> held;
+        for (const int i : {0, 1}) {
+            tabs->setCurrentIndex(i);
+            action(shop.window, "Select All")->trigger();
+            QVERIFY(until([&] { return action(shop.window, "Copy")->isEnabled(); }));
+            held.push_back(
+                std::make_unique<Process>(pidOf(shop.window.project(i)->client().path())));
+            QVERIFY(held.back()->hold());
+            action(shop.window, "Copy")->trigger();
+        }
+        shop.window.close();
+        QTest::qWait(200);
+        QVERIFY(shop.window.isVisible());
+        for (const auto& host : held)
+            QVERIFY(host->goOn());
+        for (int left = 2; left > 0; --left) {
+            QVERIFY(press(question(shop.window), "Don't Save"));
+            QVERIFY(until([&] { return shop.window.projectCount() < left; }));
+        }
+        QVERIFY(until([&] { return !shop.window.isVisible(); }));
+        QVERIFY(QGuiApplication::clipboard()->text().contains(str("urn:hobelcam:1")));
+    }
+
+    // What waits behind something that is refused is left out, and the reason stays to be read.
+    void tellsWhyNothingWasCopied() {
+        Workshop shop(1);
+        onClipboard(str("<svg xmlns='http://www.w3.org/2000/svg' width='9mm'><path d='M0"));
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return action(shop.window, "Paste")->isEnabled(); }));
+        shop.messages.clear();
+        action(shop.window, "Paste")->trigger();
+        action(shop.window, "Copy")->trigger();
+        action(shop.window, "Paste")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        const QString told = shop.messages.join(u'|');
+        QVERIFY2(told.contains(str("Nothing was pasted.")), qPrintable(told));
+        QVERIFY2(told.contains(str("What was to follow was left out too.")), qPrintable(told));
+        QVERIFY2(!told.contains(str("did not reach")), qPrintable(told));
+    }
+
     // The Copy of one project is lost while the Paste of another one waits for it.
     void pastesNothingIfTheCopyIsLost() {
         Workshop shop(2);
