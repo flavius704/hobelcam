@@ -11,6 +11,11 @@
 
 #include <aclapi.h>
 #include <sddl.h>
+#include <winioctl.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
 #include <utility>
 #include <vector>
 
@@ -395,6 +400,49 @@ std::optional<std::wstring> finalPath(const std::filesystem::path& path) {
     const bool isOnADisk =
         name.starts_with(L"\\\\") ? !name.starts_with(L"\\\\?") : name.find(L":\\") == 1;
     return isOnADisk ? std::optional(name) : std::nullopt;
+}
+
+bool isJunction(const std::filesystem::path& path) {
+    const Handle folder(::CreateFileW(
+        path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr));
+    FILE_ATTRIBUTE_TAG_INFO what{};
+    if (!folder ||
+        !::GetFileInformationByHandleEx(folder.get(), FileAttributeTagInfo, &what, sizeof what))
+        return false;
+    if (!(what.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        what.ReparseTag != IO_REPARSE_TAG_MOUNT_POINT)
+        return false;
+    // As Windows describes it: a head, the place and size of two names in bytes, and the names. The
+    // first is where it leads.
+    struct Head {
+        DWORD tag;
+        WORD size;
+        WORD unused;
+        WORD nameAt;
+        WORD nameSize;
+        WORD shownAt;
+        WORD shownSize;
+    };
+    std::vector<char> data(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
+    DWORD size = 0;
+    Head head{};
+    if (!::DeviceIoControl(folder.get(), FSCTL_GET_REPARSE_POINT, nullptr, 0, data.data(),
+                           DWORD(data.size()), &size, nullptr) ||
+        size < sizeof head)
+        return true;
+    std::memcpy(&head, data.data(), sizeof head);
+    const std::size_t begin = sizeof head + head.nameAt;
+    if (begin + head.nameSize > size)
+        return true;
+    std::wstring target(head.nameSize / sizeof(wchar_t), L'\0');
+    std::memcpy(target.data(), data.data() + begin, target.size() * sizeof(wchar_t));
+    // The top of a disk, and not a folder on it.
+    const bool isDisk =
+        target.starts_with(L"\\??\\Volume{") &&
+        (target.find(L'\\', 4) == std::wstring::npos || target.find(L'\\', 4) + 1 == target.size());
+    return !isDisk;
 }
 
 std::optional<bool> isAlsoFoundAs(const std::filesystem::path& folder, const std::string& name,
