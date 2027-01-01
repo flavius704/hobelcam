@@ -93,9 +93,35 @@ public:
     bool hasEnded() const { return m_handle ? detail::hasEnded(m_handle.get()) : m_isNobody; }
 
     // Held twice is held once, as with signals. If it does not work, all is as before.
-    bool hold() const {
-        if (hasEnded())
-            return false;
+    bool hold() const { return inTheEnd(&Process::holdNow); }
+    bool goOn() const { return inTheEnd(&Process::goOnNow); }
+
+private:
+    static constexpr DWORD kFailed = static_cast<DWORD>(-1);
+    static detail::Handle openThread(DWORD thread) {
+        return detail::owned(::OpenThread(THREAD_SUSPEND_RESUME | SYNCHRONIZE, FALSE, thread));
+    }
+
+    // Windows refuses this now and then on a busy computer, such as for a thread that is just
+    // coming or going. That says nothing about the program that is being tested.
+    bool inTheEnd(bool (Process::*act)() const) const {
+        constexpr int kAttempts = 40;
+        constexpr DWORD kBetween = 50; // ms
+        DWORD why = 0;
+        for (int i = 0; i < kAttempts && !hasEnded(); ++i) {
+            if (i > 0)
+                ::Sleep(kBetween);
+            ::SetLastError(0);
+            if ((this->*act)())
+                return true;
+            why = ::GetLastError();
+        }
+        qWarning("Process %lu could not be held or let go: %s, error %lu", m_pid,
+                 hasEnded() ? "it has ended" : "Windows refused", why);
+        return false;
+    }
+
+    bool holdNow() const {
         bool isAll = true;
         // A thread that still runs can start another one, so until there is no new one.
         std::vector<DWORD> held;
@@ -130,9 +156,7 @@ public:
         }
         return !held.empty();
     }
-    bool goOn() const {
-        if (hasEnded())
-            return false;
+    bool goOnNow() const {
         bool isAll = true;
         const bool isListed = detail::eachThread(m_pid, [&isAll](DWORD thread) {
             const auto handle = openThread(thread);
@@ -142,12 +166,6 @@ public:
                 isAll = isAll && detail::wasEnding(handle.get());
         });
         return isListed && isAll;
-    }
-
-private:
-    static constexpr DWORD kFailed = static_cast<DWORD>(-1);
-    static detail::Handle openThread(DWORD thread) {
-        return detail::owned(::OpenThread(THREAD_SUSPEND_RESUME | SYNCHRONIZE, FALSE, thread));
     }
 
     DWORD m_pid;
