@@ -88,7 +88,7 @@ if(UNIX) # hosts are stopped with signals
       support/peer.h support/widget_test_main.h
       DEPENDS hobel_shell PARTS 17)
   add_executable(late_views_host support/late_views_host.cpp)
-  target_link_libraries(late_views_host PRIVATE hobel_hobel hobel_flags)
+  target_link_libraries(late_views_host PRIVATE hobel_hobel hobel_render hobel_text hobel_flags)
   target_compile_definitions(review_transforms_at_once PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_LATE_VIEWS_HOST="$<TARGET_FILE:late_views_host>")
   add_dependencies(review_transforms_at_once hobel late_views_host)
