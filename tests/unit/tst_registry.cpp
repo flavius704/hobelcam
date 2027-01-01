@@ -11,7 +11,10 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <atomic>
 #include <memory>
+#include <optional>
+#include <thread>
 
 #ifdef Q_OS_WIN
 #include <QLocalServer>
@@ -164,6 +167,28 @@ private slots:
         held.reset();
         QVERIFY(PathLock::take(registry(), path));
         QVERIFY(QFile::exists(folder() + u'/' + path.key() + QStringLiteral(".lock")));
+    }
+
+    // One gets the lock, the other hears "busy", also while the file of the lock is being made.
+    void locksAtTheSameTime() {
+        const Registry both[] = {registry(), registry()};
+        std::atomic<int> arrived = 0;
+        for (int round = 0; round < 500; ++round) {
+            const ProjectPath path = project(QStringLiteral("%1.hbl").arg(round));
+            std::optional<doc::Result<PathLock>> taken[2];
+            const auto take = [&](int i) {
+                ++arrived;
+                while (arrived < 2 * round + 2) {
+                }
+                taken[i].emplace(PathLock::take(both[i], path));
+            };
+            std::thread other([&] { take(1); });
+            take(0);
+            other.join();
+            QCOMPARE(int(bool(*taken[0])) + int(bool(*taken[1])), 1);
+            const auto& refused = *taken[0] ? *taken[1] : *taken[0];
+            QCOMPARE(refused.error().code, QStringLiteral("busy"));
+        }
     }
 
     void registration() {
