@@ -172,7 +172,9 @@ bool leadsElsewhere([[maybe_unused]] const Place& place) {
     if (place.path.lastIndexOf(u':') > 1)
         return true;
     // Not further up: "C:" is the current folder of that disk.
-    const qsizetype root = rootOf(place.path);
+    const qsizetype found = rootOf(place.path);
+    // "//server/share" can come without the separator, and there is nothing above it.
+    const qsizetype root = found > 0 ? found : place.path.size();
     for (qsizetype end = place.path.size(); end >= root;
          end = place.path.lastIndexOf(u'/', end - 1))
         if (isJunction(doc::systemPath(place.path.first(end))))
