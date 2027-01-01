@@ -4644,6 +4644,22 @@ private slots:
         QVERIFY(!shop.messages.isEmpty());
     }
 
+    // The cut is refused, as what the person sees is not what there is. Nothing was taken, so the
+    // clipboard keeps what it has.
+    void doesNotCutWhatAnotherProgramChanged() {
+        onClipboard(str("mine"));
+        Workshop shop(1);
+        shop.click({10, 25});
+        QVERIFY(until([&] { return action(shop.window, "Cut")->isEnabled(); }));
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", "v1"}, {"by", QJsonArray{0, 50}}})));
+        action(shop.window, "Cut")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QVERIFY(!shop.messages.isEmpty());
+        QCOMPARE(QApplication::clipboard()->text(), str("mine"));
+    }
+
     void pastesAtThePointer() {
         Workshop shop(1);
         shop.click({10, 25});

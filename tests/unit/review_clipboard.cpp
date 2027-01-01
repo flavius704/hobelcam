@@ -10,6 +10,7 @@
 #include "support/test_main.h"
 #include "text/outline.h"
 
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QTemporaryDir>
@@ -97,6 +98,18 @@ std::vector<geom::Contour> awkwardContours(int count) {
             all.push_back(*std::move(made));
     }
     return all;
+}
+
+// With these on its only layer.
+Project withObjects(std::vector<ObjectPtr> objects) {
+    Project made = hobel::test::emptyProject();
+    const auto sheet = std::make_shared<Sheet>(*made.sheets[0]);
+    const auto layer = std::make_shared<Layer>(*sheet->layers[0]);
+    made.next = {2, 2, qint64(objects.size()) + 1};
+    layer->objects = std::move(objects);
+    sheet->layers[0] = layer;
+    made.sheets[0] = sheet;
+    return made;
 }
 
 // A live rectangle from (10, 10) to (40, 30), as SVG.
@@ -227,6 +240,58 @@ private slots:
                      .contains(u"error"_s));
         QCOMPARE(to->project().sheets[0]->layers.size(), std::size_t(2));
         QVERIFY(!to->project().sheets[0]->layers[1]->visible);
+    }
+
+    // A project keeps such attributes of other programs, and shows the object all the same. Once it
+    // is cut, the clipboard is the only place where it still is.
+    void pastesWhatItCut_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QString>("value");
+        QTest::newRow("nothing") << u"class"_s << u"x"_s;
+        QTest::newRow("style") << u"style"_s << u"display:none"_s;
+        QTest::newRow("display") << u"display"_s << u"none"_s;
+        QTest::newRow("visibility") << u"visibility"_s << u"hidden"_s;
+    }
+    void pastesWhatItCut() {
+        QFETCH(const QString, name);
+        QFETCH(const QString, value);
+        const auto from = project();
+        for (int i = 0; i < 2; ++i)
+            run(*from, "draw.rectangle",
+                {{u"on"_s, u"l1"_s},
+                 {u"corner"_s, QJsonArray{0, 0}},
+                 {u"size"_s, QJsonArray{5, 5}}});
+        std::vector<ObjectPtr> objects = objectsOf(*from, 0);
+        QCOMPARE(objects.size(), std::size_t(2));
+        objects[0] = std::make_shared<const Object>(
+            Object{objects[0]->id, objects[0]->content, {{QString(), name, value}}});
+        Session session(registry(), withObjects(std::move(objects)));
+        const auto cut = run(session, "svg.cut", {{u"objects"_s, u"all"_s}});
+        QCOMPARE(cut[u"total"_s].toInt(), 2);
+        const auto pasted =
+            run(session, "svg.paste", {{u"on"_s, u"l1"_s}, {u"svg"_s, cut[u"svg"_s]}});
+        QCOMPARE(pasted[u"total"_s].toInt(), 2);
+    }
+
+    // More than 256 MiB from few objects, as their parameters are so long. They share their memory.
+    void doesNotCutWhatIsTooLargeToPaste() {
+        geom::ContourBuilder line({0, 0});
+        line.lineTo({1, 1});
+        Path path;
+        path.contours = {*line.open()};
+        path.live =
+            UnknownShape{u"later"_s, {{u"data"_s, '"' + QByteArray(1'000'000, 'x') + '"'}}, false};
+        std::vector<ObjectPtr> objects;
+        while (objects.size() < 270)
+            objects.push_back(
+                std::make_shared<const Object>(Object{u"v%1"_s.arg(objects.size() + 1), path, {}}));
+        Session session(registry(), withObjects(std::move(objects)));
+        const QTemporaryDir dir;
+        const QString file = dir.filePath(u"drawing.svg"_s);
+        const auto cut = run(session, "svg.cut", {{u"objects"_s, u"all"_s}, {u"file"_s, file}});
+        QCOMPARE(cut[u"error"_s].toString(), u"limit"_s);
+        QCOMPARE(objectsOf(session, 0).size(), std::size_t(270));
+        QVERIFY(!QFileInfo::exists(file));
     }
 
     void changesNothingWhenRefused() {
