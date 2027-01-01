@@ -15,13 +15,16 @@
 #include "support/widget_test_main.h"
 
 #include <QAction>
+#include <QClipboard>
 #include <QCursor>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSettings>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QToolButton>
 
@@ -237,10 +240,10 @@ private:
         QTest::newRow(name) << all;
     }
     // What is selected on it stays selected, and the next thing is drawn on another one.
-    static void hideFirstLayer(Shop& shop) {
+    static void leaveFirstLayer(Shop& shop, const char* how, const char* field, bool value) {
         shop.run("layer.add", {{str("sheet"), str("s1")}, {str("name"), str("Two")}});
         shop.run("layer.set-active", {{str("id"), shop.client().view()->sheets[0].layers[1].id}});
-        shop.run("layer.show", {{str("id"), str("l1")}, {str("visible"), false}});
+        shop.run(how, {{str("id"), str("l1")}, {str(field), value}});
     }
     void compareWithSlow(const char* program = HOBEL_PROGRAM) {
         QFETCH(const QStringList, orders);
@@ -272,7 +275,9 @@ private:
                     if (!shop.settles())
                         qFatal("No answer");
                 } else if (order == u"hide")
-                    hideFirstLayer(shop);
+                    leaveFirstLayer(shop, "layer.show", "visible", false);
+                else if (order == u"lock")
+                    leaveFirstLayer(shop, "layer.lock", "locked", true);
                 else if (order == u"another deletes v1")
                     shop.client().command(str("arrange.delete"), {{str("objects"), str("v1")}},
                                           [](const auto&) {});
@@ -299,6 +304,8 @@ private slots:
     void init() {
         QSettings().remove(str("transformTool"));
         QSettings().remove(str("view/snap"));
+        // Or what Paste does depends on what was tried before.
+        QGuiApplication::clipboard()->clear();
     }
 
     // Orders given at once leave what they leave when each waits for the one before.
@@ -440,8 +447,90 @@ private slots:
             {"copy", "shown", "Delete", "Undo", "Undo", "draw", "Delete"});
         row("hidden, draw, delete", {"first one", "hide", "shown", "draw", "Delete"});
         row("hidden, paste, delete", {"first one", "Copy", "hide", "shown", "Paste", "Delete"});
+        row("locked, draw, delete", {"first one", "lock", "shown", "draw", "Delete"});
+        row("locked, paste, delete", {"first one", "Copy", "lock", "shown", "Paste", "Delete"});
+        row("locked, delete", {"first one", "lock", "shown", "Delete"});
     }
     void deletedFromNothing() { compareWithSlow(); }
+    // Paste waits for what is still on its way to the clipboard, and what comes next does not.
+    void pastedBeforeItIsThere_data() {
+        QTest::addColumn<QStringList>("orders");
+        row("copy, paste", {"first one", "Copy", "Paste"});
+        row("cut, paste", {"first one", "Cut", "Paste"});
+        row("cut, paste, delete", {"first one", "Cut", "Paste", "Delete"});
+        row("copy, paste, delete", {"first one", "Copy", "Paste", "Delete"});
+        row("copy, paste, arrow", {"first one", "Copy", "Paste", "arrow"});
+    }
+    void pastedBeforeItIsThere() {
+        for (const char* wrong :
+             {"cut, paste", "cut, paste, delete", "copy, paste, delete", "copy, paste, arrow"})
+            QEXPECT_FAIL(wrong, "It is about the original, see M5-74", Abort);
+        compareWithSlow();
+    }
+    // Closing waits for it, and what was there before is never taken instead.
+    void deletedBeforeClosing_data() {
+        QTest::addColumn<QStringList>("orders");
+        QTest::addColumn<bool>("isLate");
+        QTest::addColumn<QString>("answer");
+        QTest::addColumn<int>("left");
+        const QString close = str("Close Project");
+        const QStringList drawn{str("draw"), str("Delete"), close};
+        const QStringList pasted{str("first one"), str("Cut"),    str("shown"),
+                                 str("Paste"),     str("Delete"), close};
+        const QStringList after{str("draw"), close, str("Delete")};
+        for (const bool isLate : {false, true})
+            for (const char* answer : {"Save", "Cancel"}) {
+                const auto add = [&](const char* name, const QStringList& orders, int left) {
+                    QTest::addRow("%s, %s%s", name, answer, isLate ? ", late" : "")
+                        << orders << isLate << str(answer) << left;
+                };
+                add("draw, delete, close", drawn, 2);
+                add("cut, paste, delete, close", pasted, 1);
+                add("draw, close, delete", after, 2);
+                add("close, delete", {close, str("Delete")}, 2);
+            }
+    }
+    void deletedBeforeClosing() {
+        QFETCH(const QStringList, orders);
+        QFETCH(const bool, isLate);
+        QFETCH(const QString, answer);
+        QFETCH(const int, left);
+        const QTemporaryDir folder;
+        const QString path = folder.filePath(str("a.hbl"));
+        Shop shop(2, isLate ? HOBEL_LATE_VIEWS_HOST : HOBEL_PROGRAM);
+        shop.run("project.save-as", {{str("path"), path}});
+        // Something to ask about, whatever comes of the orders.
+        shop.run("sheet.add", {{str("name"), str("Two")}});
+        const QStringList before = shop.drawing();
+        QCOMPARE(before.size(), 2);
+        for (const QString& order : orders)
+            if (order == u"shown")
+                QVERIFY(shop.settles());
+            else
+                shop.order(order);
+        QPushButton* button = nullptr;
+        QVERIFY(until([&] {
+            for (QMessageBox* box : shop.window.findChildren<QMessageBox*>())
+                for (QPushButton* one : box->findChildren<QPushButton*>())
+                    if (box->isVisible() && one->text().remove(u'&') == answer)
+                        button = one;
+            return button != nullptr;
+        }));
+        button->click();
+        if (answer == u"Save") {
+            QVERIFY(until([&] { return shop.window.projectCount() == 0; }));
+            shop.window.openProject(path);
+            QVERIFY(until([&] {
+                return shop.window.projectCount() == 1 && shop.client().view() != nullptr;
+            }));
+        }
+        QVERIFY(shop.settles());
+        QStringList is = shop.drawing();
+        is.replaceInStrings(str(" *"), QString());
+        QCOMPARE(is.size(), left);
+        for (const QString& one : std::as_const(is))
+            QVERIFY(before.contains(one));
+    }
     // What is selected on another sheet is not in the way of what is drawn on this one.
     void deletedOnAnotherSheet_data() { manyPasted_data(); }
     void deletedOnAnotherSheet() {
