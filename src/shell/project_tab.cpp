@@ -1791,6 +1791,12 @@ QString ProjectTab::shapeWaits(bool isSureToBeThere) const {
 
 void ProjectTab::sayPutOff(const doc::Id& shape) {
     if (m_canvas->selectedHere() == std::vector{shape}) {
+        // The host refuses to tell the numbers of a shape that is gone, and the picture without it
+        // may come later.
+        if (!m_numbered.revision) {
+            emit said(shapeWaits(false));
+            return;
+        }
         emit said(tr("What you had typed is about another kind of shape than this is now. It is "
                      "there again when Undo or Redo makes it the old one."));
         return;
