@@ -7,6 +7,7 @@
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QTest>
@@ -289,6 +290,19 @@ private slots:
     }
 
 #ifdef Q_OS_UNIX
+    // Trying again for the sake of macOS must end, and must not make the folder anew.
+    void lockInAFolderThatIsGone() {
+        const ProjectPath path = project(QStringLiteral("a.hbl"));
+        const Registry gone = registry();
+        QVERIFY(QDir(folder()).removeRecursively());
+        QElapsedTimer passed;
+        passed.start();
+        QCOMPARE(PathLock::take(gone, path).error().code, QStringLiteral("runtime_dir_failed"));
+        QVERIFY(passed.elapsed() < 2000);
+        QVERIFY(!QFile::exists(folder()));
+        QVERIFY(PathLock::take(registry(), path));
+    }
+
     // On a disk that tells them apart, as here, these are two projects.
     void caseMatters() {
         write(file(QStringLiteral("a.hbl")));
