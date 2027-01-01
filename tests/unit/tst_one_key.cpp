@@ -124,6 +124,22 @@ private slots:
 #endif
     }
 
+    // There is no folder above the top of a share, so looking for one has to end there.
+    void topOfAShare() {
+#ifndef Q_OS_WIN
+        QSKIP("Only Windows has shares.");
+#else
+        const QString here = QDir(m_dir->path()).absolutePath();
+        const QString top = QStringLiteral("//localhost/%1$/").arg(here.front());
+        if (here.at(1) != u':' || !QFileInfo(top).isDir())
+            QSKIP("This user does not reach the own disk over the network.");
+        // Only asked for, not made. Not everybody may write there.
+        const auto got = ProjectPath::of(top + QStringLiteral("hobelcam one key.hbl"), For::New);
+        QVERIFY2(got || got.error().code == QStringLiteral("cannot_write"),
+                 got ? "" : qPrintable(got.error().message));
+#endif
+    }
+
     // A disk that is mounted in a folder looks like a junction, and may have no other way to it.
     void mountedDisk() {
 #ifndef Q_OS_WIN
