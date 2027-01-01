@@ -441,7 +441,8 @@ private slots:
         row("draw, nothing, delete", {"nothing", "shown", "draw", "nothing", "Delete"});
         row("unite, nothing, draw, delete", {"Unite", "nothing", "draw", "Delete"});
         row("cut, paste, paste, delete", {"Cut", "shown", "Paste", "Paste", "Delete"});
-        row("cut, paste, delete, undo", {"Cut", "Paste", "Delete", "Undo"});
+        // Undo takes back a Delete that still waits, and then what was pasted stays selected.
+        row("cut, paste, delete, undo", {"Cut", "Paste", "Delete", "Undo", "nothing"});
         // What is selected then is gone already.
         row("copy, delete, undo, undo, draw, delete",
             {"copy", "shown", "Delete", "Undo", "Undo", "draw", "Delete"});
