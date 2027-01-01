@@ -2082,7 +2082,7 @@ Give objects as SVG, for the clipboard, and delete them.
 hobel svg cut <project.hbl>
 ```
 
-The SVG is that of a project file, with live shapes, texts and groups, in mm and with the coordinates of the sheet. It has the layers of the objects with their settings, and other programs show it too. All objects have to be on one sheet. Refused with not_found if the selector names none, with wrong_sheet if they are on several, and with limit if the SVG is too large for a message: then give a file. Refused with locked if one of them is on a locked layer. After a refusal nothing is deleted.
+The SVG is that of a project file, with live shapes, texts and groups, in mm and with the coordinates of the sheet. It has the layers of the objects with their settings, and other programs show it too. All objects have to be on one sheet. Refused with not_found if the selector names none, with wrong_sheet if they are on several, and with limit if the SVG is too large for a message: then give a file. Refused with locked if one of them is on a locked layer. After a refusal nothing is deleted. A preview deletes nothing, but gives the SVG or writes the file.
 
 | Argument | Type | Notes | |
 |---|---|---|---|

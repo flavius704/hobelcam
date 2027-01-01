@@ -379,7 +379,8 @@ std::vector<Command> clipboardCommands(const ClipParts& parts) {
                           }));
     all.back().details = about + QStringLiteral(" Refused with locked if one of them is on a "
                                                 "locked layer. After a refusal nothing is "
-                                                "deleted.");
+                                                "deleted. A preview deletes nothing, but "
+                                                "gives the SVG or writes the file.");
     all.push_back(declare(
         "svg.paste", "Put SVG from the clipboard on a sheet.", Command::Effect::Modifies,
         {Field::of(ValueType::Id, "on", "The layer that it goes on top of.").require(),

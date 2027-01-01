@@ -802,6 +802,28 @@ private slots:
         QCOMPARE(paste(u"<svg/>"_s, {{u"file"_s, file}})[u"error"_s].toString(),
                  u"conflicting_arguments"_s);
     }
+
+    // The window fills the clipboard from it before it cuts.
+    void previewOfACut() {
+        QTemporaryDir folder;
+        const auto preview = [&](const QString& file) {
+            return run("svg.cut",
+                       {{u"objects"_s, u"all"_s}, {u"file"_s, file}, {u"dry_run"_s, true}});
+        };
+        const QString svg = copied(u"all"_s);
+        const Project before = m_session->project();
+        const QString file = folder.filePath(u"a.svg"_s);
+        QCOMPARE(preview(file)[u"error"_s].toString(), QString());
+        QCOMPARE(differenceOf(m_session->project(), before), QString());
+        QFile written(file);
+        QVERIFY(written.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(written.readAll()), svg);
+
+        must("layer.lock", {{u"id"_s, u"l2"_s}});
+        const QString refused = folder.filePath(u"b.svg"_s);
+        QCOMPARE(preview(refused)[u"error"_s].toString(), u"locked"_s);
+        QVERIFY(!QFile::exists(refused));
+    }
 };
 
 int main(int argc, char** argv) {

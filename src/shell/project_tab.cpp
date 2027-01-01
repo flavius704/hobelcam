@@ -2603,8 +2603,9 @@ void ProjectTab::takeTo(Clipboard& clipboard, bool isCut) {
             // The answer to the cut is lost if the host ends before it comes, and then nothing
             // else would have the objects. So they are on the clipboard before the cut is sent:
             // one command goes after the other. What the cut gives counts, as somebody can have
-            // changed them in between.
-            m_client->command(text("svg.copy"),
+            // changed them in between. A preview and no copy, since it is refused where the cut
+            // is, and then the clipboard keeps what it has.
+            m_client->preview(text("svg.cut"),
                               {{text("objects"), taken.objects}, {text("file"), before}},
                               [put, before](const ProjectClient::Outcome& outcome) {
                                   // If this failed, the cut says so.
