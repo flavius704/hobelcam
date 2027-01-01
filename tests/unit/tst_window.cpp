@@ -67,6 +67,7 @@
 #include <QSignalSpy>
 #include <QSpinBox>
 #include <QStatusBar>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -4900,6 +4901,68 @@ private slots:
         QVERIFY(until([&] { return action(window, "Paste to Its Layers")->isEnabled(); }));
         action(window, "Paste to Its Layers")->trigger();
         QVERIFY(until([&] { return objectsIn(window.project(0)->client()) == 2; }));
+    }
+
+    // What another project still has to copy, and never what the clipboard had before.
+    void pastesWhatAnotherProjectCopies() {
+        Workshop shop(2);
+        const QString first = frameOf(shop, 0);
+        shop.click({10, 25});
+        QVERIFY(until([&] { return action(shop.window, "Copy")->isEnabled(); }));
+        shop.window.newProject({600, 400});
+        QVERIFY(shows(shop.window, 1));
+        auto* tabs = shop.window.findChild<QTabWidget*>();
+        QVERIFY(tabs);
+        const auto copy = [&](geom::Vec2 point) {
+            tabs->setCurrentIndex(0);
+            shop.click(point);
+            QVERIFY(shop.settles());
+            Process host(pidOf(shop.project().path()));
+            host.hold();
+            action(shop.window, "Copy")->trigger();
+            tabs->setCurrentIndex(1);
+            action(shop.window, "Paste")->trigger();
+            host.goOn();
+        };
+        onClipboard({});
+        const auto& other = shop.window.project(1)->client();
+        copy({10, 25});
+        QVERIFY(until([&] { return objectsIn(other) == 1; }));
+        // The clipboard has the first one now, which is not what is meant.
+        copy({110, 25});
+        QVERIFY(until([&] { return objectsIn(other) == 2; }));
+        const auto& made = other.view()->sheets[0].layers[0].drawables;
+        geom::Bounds frames[2];
+        for (std::size_t i = 0; i < 2; ++i)
+            for (const geom::Contour& contour : made[i]->contours)
+                frames[i].include(contour.bounds());
+        QVERIFY(frames[1].min.x > frames[0].max.x);
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        QCOMPARE(frameOf(shop, 0), first);
+    }
+
+    // A Copy that the host refuses leaves the clipboard as it is, and nothing of that is pasted.
+    void pastesNothingAfterARefusedCopy() {
+        Workshop shop(2);
+        onClipboard(str("<svg xmlns='http://www.w3.org/2000/svg' width='9mm' height='9mm'>"
+                        "<path d='M0 0H5V5Z'/></svg>"));
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return action(shop.window, "Paste")->isEnabled(); }));
+        shop.messages.clear();
+        // Gone before its turn, which the window does not know yet.
+        shop.project().command(str("arrange.delete"), {{str("objects"), str("v1")}},
+                               [](const auto&) {});
+        action(shop.window, "Copy")->trigger();
+        action(shop.window, "Paste")->trigger();
+        action(shop.window, "Delete")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QVERIFY2(shop.messages.join(u'|').contains(str("Nothing was copied.")),
+                 qPrintable(shop.messages.join(u'|')));
+        // The next one is an ordinary one.
+        action(shop.window, "Paste")->trigger();
+        QVERIFY(has(shop, 2));
     }
 
     // Two programs, each with its own host. Only text goes between them, as through an editor.

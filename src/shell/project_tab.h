@@ -2,6 +2,7 @@
 #pragma once
 
 #include "geom/bounds.h"
+#include "shell/clipboard.h"
 #include "shell/corner_picker.h"
 #include "shell/project_client.h"
 #include "shell/scissors.h"
@@ -34,7 +35,6 @@ class QVBoxLayout;
 namespace hobel::shell {
 
 class Canvas;
-class Clipboard;
 class CheckPanel;
 class DrawPanel;
 class ImportDialog;
@@ -134,6 +134,9 @@ private:
         bool operator==(const Selection&) const = default;
     };
     Selection selection() const;
+    // Whether one is the other, but for what is gone since. That leaves it without a choice.
+    bool isStill(const Selection& now, const Selection& before) const;
+    IdSet stillThere(const IdSet& ids) const;
     // What an order is about. The ids are those that it can change.
     struct Chosen {
         std::vector<doc::Id> ids;
@@ -172,6 +175,8 @@ private:
         bool isRedo = false;               // of the kind History
         bool isLeftOut = false;            // by "Close Without Waiting"
         std::optional<geom::Contour> piece = {}; // of the kind Click: what it is about
+        // Only once this is over. Until then it keeps its place.
+        Clipboard::Awaited awaited = {};
         bool selects = false; // something new, which orders behind it can be about
     };
     // Lets an order about what is selected take its turn. `act` keeps the last argument until
@@ -266,7 +271,7 @@ private:
     void pickNext(const NextClick& next);
     void inTurn(Waiting next);            // at once if nothing is in its way
     void carryOutWaiting();               // as far as it can be
-    bool isHeldUp(Waiting::Kind kind) const; // by what has yet to come from the host
+    bool isHeldUp(const Waiting& next) const; // by what has yet to come from the host
     bool dropWaiting(Waiting::Kind kind); // whether there was one
     // All of the kind, with every Undo behind the first one, as that may be about it.
     void giveUp(Waiting::Kind kind);

@@ -63,47 +63,58 @@ QByteArray Clipboard::drawing() const {
     return looksLikeSvg(text) ? withoutDeclaration(text) : QByteArray();
 }
 
-void Clipboard::put(const QByteArray& svg) {
+struct Clipboard::OnItsWay {
+    explicit OnItsWay(Clipboard* clipboard) : to(clipboard) {}
+    ~OnItsWay() {
+        // Later, as whoever lets go of it may be in the middle of something.
+        if (to)
+            QMetaObject::invokeMethod(to, &Clipboard::carryOut, Qt::QueuedConnection);
+    }
+    Q_DISABLE_COPY_MOVE(OnItsWay)
+
+    QPointer<Clipboard> to;
+    std::shared_ptr<std::optional<QByteArray>> drawing =
+        std::make_shared<std::optional<QByteArray>>();
+};
+
+Clipboard::Coming Clipboard::coming() {
+    Coming one = std::make_shared<OnItsWay>(this);
+    m_newest.m_coming = one;
+    m_newest.m_drawing = one->drawing;
+    emit changed();
+    return one;
+}
+
+void Clipboard::put(const QByteArray& svg, const Coming& coming) {
     auto data = std::make_unique<QMimeData>();
     data->setData(kFormats.front(), svg);
     data->setText(QString::fromUtf8(svg));
     QGuiApplication::clipboard()->setMimeData(data.release()); // it takes it
+    *coming->drawing = svg;
 }
 
-Clipboard::Coming Clipboard::coming() {
-    Coming one = m_coming.lock();
-    if (!one) {
-        struct OnItsWay {
-            QPointer<Clipboard> to;
-            ~OnItsWay() {
-                // Later, as whoever lets go of it may be in the middle of something.
-                if (to)
-                    QMetaObject::invokeMethod(to, &Clipboard::carryOut, Qt::QueuedConnection);
-            }
-        };
-        auto way = std::make_shared<OnItsWay>();
-        way->to = this;
-        m_coming = one = std::move(way);
-        emit changed();
-    }
-    return one;
-}
-
-void Clipboard::whenHere(QObject* who, std::function<void()> act) {
-    if (m_coming.expired())
-        return act();
-    m_waiting.push_back([who = QPointer(who), act = std::move(act)] {
-        if (who)
-            act();
-    });
+void Clipboard::whenOver(const Awaited& awaited, QObject* who, std::function<void()> act) {
+    m_waiting.push_back({awaited, [who = QPointer(who), act = std::move(act)] {
+                             if (who)
+                                 act();
+                         }});
+    // Nobody else would call it then.
+    if (awaited.isOver())
+        QMetaObject::invokeMethod(this, &Clipboard::carryOut, Qt::QueuedConnection);
 }
 
 void Clipboard::carryOut() {
-    if (!m_coming.expired())
-        return;
+    if (m_newest.isOver())
+        m_newest = {}; // it can be large
     emit changed();
-    for (const auto& act : std::exchange(m_waiting, {}))
-        act();
+    // What one of them does can lead to others.
+    std::vector<Waiting> over;
+    std::vector<Waiting> left;
+    for (Waiting& each : m_waiting)
+        (each.awaited.isOver() ? over : left).push_back(std::move(each));
+    m_waiting = std::move(left);
+    for (const Waiting& each : over)
+        each.act();
 }
 
 } // namespace hobel::shell

@@ -460,13 +460,27 @@ private slots:
         row("cut, paste, delete", {"first one", "Cut", "Paste", "Delete"});
         row("copy, paste, delete", {"first one", "Copy", "Paste", "Delete"});
         row("copy, paste, arrow", {"first one", "Copy", "Paste", "arrow"});
+        row("copy, paste twice", {"first one", "Copy", "Paste", "Paste", "arrow"});
+        row("each copies what was pasted",
+            {"first one", "Copy", "Paste", "arrow", "Copy", "Paste", "arrow", "Cut", "Paste"});
+        row("copy, paste, duplicate", {"first one", "Copy", "Paste", "Duplicate", "Delete"});
+        row("copy, paste, group", {"first ones", "Copy", "Paste", "Group", "arrow"});
+        row("copy, paste, unite", {"first ones", "Copy", "Paste", "Unite", "arrow"});
+        // Undo takes back a Paste that still waits, and then the original stays selected.
+        row("copy, paste, undo", {"first one", "Copy", "Paste", "Undo", "nothing"});
+        row("cut, paste, undo, undo", {"first one", "Cut", "Paste", "Undo", "Undo", "nothing"});
+        row("copy, paste, other one, delete",
+            {"first one", "Copy", "Paste", "other one", "Delete"});
+        row("draw, copy, paste, arrow", {"draw", "Copy", "Paste", "arrow"});
+        // An arrow key does nothing as long as nothing is selected, but Delete waits.
+        row("copy, delete, paste, delete", {"first one", "Copy", "Delete", "Paste", "Delete"});
+        row("copy, shown, delete, paste, delete",
+            {"first one", "Copy", "shown", "Delete", "Paste", "Delete"});
+        row("copy, shown, delete, paste", {"first one", "Copy", "shown", "Delete", "Paste"});
     }
-    void pastedBeforeItIsThere() {
-        for (const char* wrong :
-             {"cut, paste", "cut, paste, delete", "copy, paste, delete", "copy, paste, arrow"})
-            QEXPECT_FAIL(wrong, "It is about the original, see M5-74", Abort);
-        compareWithSlow();
-    }
+    void pastedBeforeItIsThere() { compareWithSlow(); }
+    void pastedWithLatePictures_data() { pastedBeforeItIsThere_data(); }
+    void pastedWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
     // Closing waits for it, and what was there before is never taken instead.
     void deletedBeforeClosing_data() {
         QTest::addColumn<QStringList>("orders");

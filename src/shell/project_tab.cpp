@@ -7,7 +7,6 @@
 #include "geom/tolerance.h"
 #include "shell/canvas.h"
 #include "shell/check_panel.h"
-#include "shell/clipboard.h"
 #include "shell/draw_panel.h"
 #include "shell/import_dialog.h"
 #include "shell/letter_maker.h"
@@ -723,8 +722,11 @@ void ProjectTab::showSheet(const doc::Id& sheet) {
 
 // ---- What waits
 
-bool ProjectTab::isHeldUp(Waiting::Kind kind) const {
+bool ProjectTab::isHeldUp(const Waiting& next) const {
     using Kind = Waiting::Kind;
+    const Kind kind = next.kind;
+    if (!next.awaited.isOver())
+        return true;
     if (needsPicture(kind) && m_copy->isBehind())
         return true;
     // The client takes nothing then. The host may yet refuse to close. What a choice is about is
@@ -737,7 +739,7 @@ bool ProjectTab::isHeldUp(Waiting::Kind kind) const {
 
 void ProjectTab::inTurn(Waiting next) {
     using Kind = Waiting::Kind;
-    if (m_waiting.empty() && !m_isCarryingOut && !isHeldUp(next.kind))
+    if (m_waiting.empty() && !m_isCarryingOut && !isHeldUp(next))
         return next.act();
     // Others may change what it is about before its turn comes.
     if (next.kind == Kind::Edit || next.kind == Kind::Step)
@@ -752,7 +754,7 @@ void ProjectTab::carryOutWaiting() {
     if (m_isCarryingOut)
         return;
     m_isCarryingOut = true;
-    while (!m_waiting.empty() && !isHeldUp(m_waiting.front().kind)) {
+    while (!m_waiting.empty() && !isHeldUp(m_waiting.front())) {
         const Waiting next = std::move(m_waiting.front());
         m_waiting.pop_front();
         next.act();
@@ -845,7 +847,10 @@ void ProjectTab::leaveOut() {
     // the picture still has what was clicked, and the others do not depend on what was before.
     const bool hadHistory = dropWaiting(Waiting::Kind::History);
     const bool hadSelected = dropWaiting(Waiting::Kind::Selected);
-    m_hasLeftOut = dropWaiting(Waiting::Kind::Order) || hadSelected || hadHistory;
+    // A Paste of what may not come now.
+    const bool hadPaste =
+        std::erase_if(m_waiting, [](const Waiting& each) { return !each.awaited.isOver(); }) > 0;
+    m_hasLeftOut = dropWaiting(Waiting::Kind::Order) || hadSelected || hadHistory || hadPaste;
 }
 
 void ProjectTab::sayRefused(const QString& message) {
@@ -938,6 +943,22 @@ std::vector<doc::Id> ProjectTab::takeSelected() {
 
 ProjectTab::Selection ProjectTab::selection() const {
     return {*m_copy->selection(), m_choice};
+}
+
+IdSet ProjectTab::stillThere(const IdSet& ids) const {
+    IdSet there;
+    for (const proto::ViewSheet& sheet : m_copy->view()->sheets)
+        for (const proto::ViewLayer& layer : sheet.layers)
+            for (const proto::DrawablePtr& each : layer.drawables)
+                if (ids.contains(each->id))
+                    there.insert(each->id);
+    return there;
+}
+
+bool ProjectTab::isStill(const Selection& now, const Selection& before) const {
+    if (now.choice != before.choice)
+        return false;
+    return now.ids == before.ids || stillThere(now.ids) == stillThere(before.ids);
 }
 
 std::shared_ptr<ProjectTab::Aim> ProjectTab::takeAim() {
@@ -1208,12 +1229,7 @@ void ProjectTab::showBroken() {
     Broken broken = std::move(m_broken.front());
     m_broken.pop_front();
     // Some can be gone again in the same picture, by an Undo or another program.
-    IdSet there;
-    for (const proto::ViewSheet& sheet : m_copy->view()->sheets)
-        for (const proto::ViewLayer& layer : sheet.layers)
-            for (const proto::DrawablePtr& each : layer.drawables)
-                if (broken.ids.contains(each->id))
-                    there.insert(each->id);
+    IdSet there = stillThere(broken.ids);
     // Only the picture right after it knows all that were deleted. In a later one some can be back.
     if (broken.isCutShort && m_client->view()->revision != broken.revision) {
         there.clear();
@@ -1224,14 +1240,14 @@ void ProjectTab::showBroken() {
         there.unite(newSince(*broken.known));
     broken.ids = std::move(there);
     for (const auto& each : m_aims)
-        if (const auto aim = each.lock(); aim && aim->what == broken.before)
+        if (const auto aim = each.lock(); aim && isStill(aim->what, broken.before))
             aim->what.ids = broken.ids;
     // What was made after it was ordered about these too.
     for (Broken& later : m_broken)
-        if (later.before == broken.before)
+        if (isStill(later.before, broken.before))
             later.before.ids = broken.ids;
     // Unless something else was selected meanwhile.
-    if (selection() == broken.before && broken.ids != broken.before.ids)
+    if (broken.ids != broken.before.ids && isStill(selection(), broken.before))
         m_canvas->selectOnly(broken.ids);
 }
 
@@ -2608,16 +2624,17 @@ void ProjectTab::takeTo(Clipboard& clipboard, bool isCut) {
         QFile drawing(written);
         if (!drawing.open(QIODevice::ReadOnly))
             return drawing.errorString();
-        to->put(drawing.readAll());
+        to->put(drawing.readAll(), coming);
         drawing.remove();
         return std::nullopt;
     };
     const auto done = [this, isCut, file, put](const QJsonObject& result) {
         if (const auto problem = put(file)) {
-            emit said(*problem + u' ' +
-                      (isCut ? tr("What was cut is not on the clipboard. Undo brings it back.")
-                             : tr("Nothing was copied.")));
-            return;
+            leaveOut();
+            return sayRefused(
+                *problem + u' ' +
+                (isCut ? tr("What was cut is not on the clipboard. Undo brings it back.")
+                       : tr("Nothing was copied.")));
         }
         const int total = result.value(text("value")).toObject().value(text("total")).toInt();
         emit said(isCut ? tr("%n object(s) cut.", nullptr, total)
@@ -2631,9 +2648,11 @@ void ProjectTab::takeTo(Clipboard& clipboard, bool isCut) {
             return cameToNothing();
         if (isCut) {
             // The host refuses it too, but does not know which name the person sees.
-            if (!taken.locked.isNull())
+            if (!taken.locked.isNull()) {
+                leaveOut();
                 return sayRefused(tr("The layer \"%1\" is locked.").arg(taken.locked) + u' ' +
                                   failed);
+            }
             // The answer to the cut is lost if the host ends before it comes, and then nothing
             // else would have the objects. So they are on the clipboard before the cut is sent:
             // one command goes after the other. What the cut gives counts, as somebody can have
@@ -2650,8 +2669,10 @@ void ProjectTab::takeTo(Clipboard& clipboard, bool isCut) {
         m_client->command(text("svg.copy"),
                           {{text("objects"), taken.objects}, {text("file"), file}},
                           [this, failed, done](const ProjectClient::Outcome& outcome) {
-                              if (const auto* error = refusal(outcome))
+                              if (const auto* error = refusal(outcome)) {
+                                  leaveOut();
                                   return sayRefused(error->message + u' ' + failed);
+                              }
                               done(std::get<QJsonObject>(outcome));
                           });
     };
@@ -2673,47 +2694,54 @@ void ProjectTab::paste(Clipboard& clipboard, PasteTo to) {
         const geom::Vec2 at = m_canvas->placeToPut();
         args.insert(text("centre"), QJsonArray{at.x, at.y});
     }
-    // An order after this one is about what is pasted.
-    const auto aim = takeAim();
-    clipboard.whenHere(this, [this, args, aim, coming = coming(), from = &clipboard]() mutable {
-        const QString failed = tr("Nothing was pasted.");
-        const QByteArray svg = from->drawing();
-        if (svg.isEmpty()) {
-            emit said(tr("There is no drawing on the clipboard."));
-            return;
-        }
+    // What is there by now, even if something else comes to the clipboard before its turn.
+    const Clipboard::Awaited awaited = clipboard.awaited();
+    const std::optional<QByteArray> svg =
+        awaited.isOver() ? std::optional(clipboard.drawing()) : std::nullopt;
+    if (!awaited.isOver())
+        clipboard.whenOver(awaited, this, [this] {
+            if (!m_waiting.empty() || m_closeWaits)
+                carryOutWaiting();
+        });
+    // An order after this one is about what is pasted, and never about what is selected now.
+    const auto act = [this, args, aim = takeAim(), coming = coming(), awaited, svg]() mutable {
+        const auto fail = [this](const QString& why) {
+            leaveOut();
+            sayRefused(why + u' ' + tr("Nothing was pasted."));
+        };
+        const std::optional<QByteArray> drawn = svg ? svg : awaited.drawing();
+        if (!drawn)
+            return fail(tr("What was to be pasted did not reach the clipboard."));
+        const QByteArray& drawing = *drawn;
+        if (drawing.isEmpty())
+            return fail(tr("There is no drawing on the clipboard."));
         const auto folder = std::make_shared<QTemporaryDir>();
         QFile file(folder->filePath(text("drawing.svg")));
         if (!folder->isValid() || !file.open(QIODevice::WriteOnly) ||
-            file.write(svg) != svg.size() || !file.flush()) {
-            emit said((folder->isValid() ? file.errorString() : folder->errorString()) + u' ' +
-                      failed);
-            return;
-        }
+            file.write(drawing) != drawing.size() || !file.flush())
+            return fail(folder->isValid() ? file.errorString() : folder->errorString());
         file.close();
         args.insert(text("file"), file.fileName());
-        inTurn(
-            {Waiting::Kind::Edit, [this, args, aim, coming, folder, failed] {
-                 const auto reply = [this, aim, coming, folder, failed, before = m_client->view()](
-                                        const ProjectClient::Outcome& outcome) {
-                     if (const auto* error = refusal(outcome))
-                         return sayRefused(error->message + u' ' + failed);
-                     const QJsonObject& result = std::get<QJsonObject>(outcome);
-                     const QJsonObject value = result.value(text("value")).toObject();
-                     Broken made{result.value(text("revision")).toInteger(), {}, aim->what, coming};
-                     for (const QJsonValue& id : value.value(text("ids")).toArray())
-                         made.ids.insert(id.toString());
-                     if (std::cmp_greater(value.value(text("total")).toInteger(), made.ids.size()))
-                         made.known = before;
-                     m_broken.push_back(std::move(made));
-                     pasted(value);
-                     // The view with it comes later than the reply, or was here first.
-                     if (m_client->view())
-                         showView();
-                 };
-                 m_copy->run(text("svg.paste"), args, reply);
-             }});
-    });
+        const auto reply = [this, aim, coming, folder,
+                            before = m_client->view()](const ProjectClient::Outcome& outcome) {
+            if (const auto* error = refusal(outcome))
+                return sayRefused(error->message + u' ' + tr("Nothing was pasted."));
+            const QJsonObject& result = std::get<QJsonObject>(outcome);
+            const QJsonObject value = result.value(text("value")).toObject();
+            Broken made{result.value(text("revision")).toInteger(), {}, aim->what, coming};
+            for (const QJsonValue& id : value.value(text("ids")).toArray())
+                made.ids.insert(id.toString());
+            if (std::cmp_greater(value.value(text("total")).toInteger(), made.ids.size()))
+                made.known = before;
+            m_broken.push_back(std::move(made));
+            pasted(value);
+            // The view with it comes later than the reply, or was here first.
+            if (m_client->view())
+                showView();
+        };
+        m_copy->run(text("svg.paste"), args, reply);
+    };
+    inTurn({.kind = Waiting::Kind::Edit, .act = act, .awaited = awaited, .selects = true});
 }
 
 void ProjectTab::pasted(const QJsonObject& value) {
