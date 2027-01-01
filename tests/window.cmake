@@ -86,7 +86,7 @@ if(UNIX) # hosts are stopped with signals
   add_dependencies(review_copies hobel many_copies_host)
   hobel_test(review_transforms_at_once SOURCES unit/review_transforms_at_once.cpp
       support/peer.h support/widget_test_main.h
-      DEPENDS hobel_shell PARTS 12)
+      DEPENDS hobel_shell PARTS 17)
   add_executable(late_views_host support/late_views_host.cpp)
   target_link_libraries(late_views_host PRIVATE hobel_hobel hobel_flags)
   target_compile_definitions(review_transforms_at_once PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
