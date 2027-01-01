@@ -523,8 +523,8 @@ void MainWindow::showCurrent() {
         action->setEnabled(isReady);
     // What is selected is the object from before, and nobody has that in mind now.
     m_delete->setEnabled(isReady && !tab->isDrawing());
-    m_cut->setEnabled(isReady && !tab->isDrawing() && tab->hasSelection());
-    m_copy->setEnabled(isReady && tab->hasSelection());
+    m_cut->setEnabled(isReady && !tab->isDrawing() && tab->canTakeSelected());
+    m_copy->setEnabled(isReady && tab->canTakeSelected());
     for (QAction* action : m_paste)
         action->setEnabled(isReady && m_clipboard.hasDrawing());
     for (QAction* action : {m_zoomIn, m_zoomOut, m_fit})
@@ -534,11 +534,11 @@ void MainWindow::showCurrent() {
         action->setChecked(tool.hasButtonOf(tab ? tab->tool() : Tool()));
     }
     m_exportSelected->setEnabled(tab && tab->hasSelection());
-    const bool hasSelection = tab && tab->hasSelection();
+    const bool canTakeSelected = tab && tab->canTakeSelected();
     for (QAction* action : m_arrange)
-        action->setEnabled(hasSelection);
+        action->setEnabled(canTakeSelected);
     for (const auto& [action, needsSelection] : m_path)
-        action->setEnabled(needsSelection ? hasSelection : isReady);
+        action->setEnabled(needsSelection ? canTakeSelected : isReady);
     m_close->setEnabled(tab != nullptr);
     m_pages->setCurrentIndex(tab ? 1 : 0);
     setWindowTitle(tab ? tr("%1 - HobelCAM").arg(tab->title()) : tr("HobelCAM"));

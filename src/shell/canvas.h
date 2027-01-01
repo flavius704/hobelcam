@@ -8,6 +8,7 @@
 
 #include <QWidget>
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <vector>
@@ -153,6 +154,9 @@ public:
     // Whether what is selected moves by the arrow keys, also while what they did is being asked
     // for.
     bool isNudging() const { return m_gesture == Gesture::Nudge; }
+    // Tells whether something is about to be selected. The arrow keys then also take hold of
+    // nothing, and moveAsked() names nothing.
+    void setAwaiting(std::function<bool()> isAwaiting) { m_isAwaiting = std::move(isAwaiting); }
 
     QSize sizeHint() const override { return {900, 600}; }
 
@@ -282,6 +286,7 @@ private:
         std::optional<Handle> handle;
     } m_press;
     std::vector<doc::Id> m_moving;
+    std::function<bool()> m_isAwaiting;
     IdSet m_held;                     // the same
     std::optional<geom::Vec2> m_grip; // the place on them that snaps, before they were moved
     std::optional<Snap> m_snap;

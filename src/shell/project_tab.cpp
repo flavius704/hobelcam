@@ -26,9 +26,11 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
+#include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSplitter>
 #include <QStackedLayout>
@@ -251,6 +253,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
                 inTurn({Waiting::Kind::Edit, [this, ids, by] { m_copy->move(ids, by); }});
             });
     connect(m_canvas, &Canvas::chosen, this, [this] { ++m_choice; });
+    m_canvas->setAwaiting([this] { return isReady() && !m_coming.expired(); });
     connect(m_canvas, &Canvas::pullAsked, this,
             [this](const std::vector<doc::Id>& ids, const Pull& pull, const geom::Bounds& box) {
                 if (m_transformPanel)
@@ -919,6 +922,10 @@ bool ProjectTab::hasSelection() const {
     return isReady() && m_copy && !m_copy->selection()->isEmpty();
 }
 
+bool ProjectTab::canTakeSelected() const {
+    return hasSelection() || (isReady() && !m_coming.expired());
+}
+
 const proto::ViewSheet* ProjectTab::shownSheet() const {
     return isReady() ? sheetInSight() : nullptr;
 }
@@ -988,8 +995,15 @@ ProjectTab::Chosen ProjectTab::chosenBy(const Aim& aim) const {
 
 ProjectTab::Coming ProjectTab::coming() {
     Coming one = m_coming.lock();
-    if (!one)
-        m_coming = one = std::make_shared<const bool>(true);
+    if (one)
+        return one;
+    // Whoever lets go of the last one can be in the middle of something, so that is told later.
+    auto over = qScopeGuard([tab = QPointer(this)] {
+        if (tab)
+            QMetaObject::invokeMethod(tab, &ProjectTab::changed, Qt::QueuedConnection);
+    });
+    m_coming = one = std::make_shared<decltype(over)>(std::move(over));
+    emit changed(); // now there is something to give orders about
     return one;
 }
 
@@ -1101,7 +1115,7 @@ void ProjectTab::usePathTool(const PathTool& tool) {
     const bool takesClicks = tool.clicks != PathTool::Clicks::None;
     // One that asks for numbers does nothing yet, so nothing is lost if its strip does not open.
     if ((tool.fields.empty() ? !takesOrders() : !isReady()) ||
-        (!takesClicks && !tool.isAboutSheet && takeSelected().empty()))
+        (!takesClicks && !tool.isAboutSheet && m_coming.expired() && takeSelected().empty()))
         return;
     m_canvas->leaveGesture();
     if (tool.fields.empty()) {
@@ -2603,7 +2617,7 @@ void ProjectTab::cutSelected(Clipboard& clipboard) {
 
 void ProjectTab::takeTo(Clipboard& clipboard, bool isCut) {
     m_canvas->leaveGesture(); // first, as the view may go with it
-    if (!isReady() || !shownSheet() || !hasSelection())
+    if (!shownSheet() || !canTakeSelected())
         return;
     const bool isLater = !m_coming.expired();
     const auto aim = takeAim();

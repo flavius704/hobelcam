@@ -469,6 +469,29 @@ private slots:
         row("copy, paste, duplicate", {"first one", "Copy", "Paste", "Duplicate", "Delete"});
         row("copy, paste, group", {"first ones", "Copy", "Paste", "Group", "arrow"});
         row("copy, paste, unite", {"first ones", "Copy", "Paste", "Unite", "arrow"});
+        row("copy, paste, other one, delete",
+            {"first one", "Copy", "Paste", "other one", "Delete"});
+        row("draw, copy, paste, arrow", {"draw", "Copy", "Paste", "arrow"});
+    }
+    void pastedBeforeItIsThere() { compareWithSlow(); }
+    void pastedFromNothing_data() {
+        QTest::addColumn<QStringList>("orders");
+        // Nothing is selected when they are given, but something is about to be.
+        row("copy, delete, paste, delete", {"first one", "Copy", "Delete", "Paste", "Delete"});
+        row("copy, shown, delete, paste, delete",
+            {"first one", "Copy", "shown", "Delete", "Paste", "Delete"});
+        row("copy, shown, delete, paste", {"first one", "Copy", "shown", "Delete", "Paste"});
+        row("cut, paste, arrow", {"first one", "Cut", "Paste", "arrow"});
+        row("cut, paste, arrow twice", {"first one", "Cut", "Paste", "arrow", "arrow", "Undo"});
+        row("cut, paste, duplicate", {"first one", "Cut", "Paste", "Duplicate"});
+        row("cut both, paste, group", {"first ones", "Cut", "Paste", "Group", "arrow"});
+        row("nothing, draw, copy, paste", {"nothing", "draw", "Copy", "Paste", "arrow"});
+        row("nothing, draw, arrow", {"nothing", "draw", "arrow"});
+        row("nothing, draw, cut", {"nothing", "draw", "Cut"});
+    }
+    void pastedFromNothing() { compareWithSlow(); }
+    void undoneBeforeItIsThere_data() {
+        QTest::addColumn<QStringList>("orders");
         // Undo takes back a Paste that still waits, and then nothing is selected, as later on.
         row("copy, paste, undo", {"first one", "Copy", "Paste", "Undo"});
         row("copy, paste, undo, delete", {"first one", "Copy", "Paste", "Undo", "Delete"});
@@ -480,16 +503,8 @@ private slots:
         row("copy, paste, other one, undo, delete",
             {"first one", "Copy", "Paste", "other one", "Undo", "Delete"});
         row("cut, paste, undo, undo", {"first one", "Cut", "Paste", "Undo", "Undo", "nothing"});
-        row("copy, paste, other one, delete",
-            {"first one", "Copy", "Paste", "other one", "Delete"});
-        row("draw, copy, paste, arrow", {"draw", "Copy", "Paste", "arrow"});
-        // An arrow key does nothing as long as nothing is selected, but Delete waits.
-        row("copy, delete, paste, delete", {"first one", "Copy", "Delete", "Paste", "Delete"});
-        row("copy, shown, delete, paste, delete",
-            {"first one", "Copy", "shown", "Delete", "Paste", "Delete"});
-        row("copy, shown, delete, paste", {"first one", "Copy", "shown", "Delete", "Paste"});
     }
-    void pastedBeforeItIsThere() { compareWithSlow(); }
+    void undoneBeforeItIsThere() { compareWithSlow(); }
     void pastedAmongOtherOrders_data() {
         QTest::addColumn<QStringList>("orders");
         // What is gone is not what the person selects by selecting nothing.
@@ -564,6 +579,10 @@ private slots:
     }
     void pastedWithLatePictures_data() { pastedBeforeItIsThere_data(); }
     void pastedWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+    void pastedFromNothingWithLatePictures_data() { pastedFromNothing_data(); }
+    void pastedFromNothingWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+    void undoneWithLatePictures_data() { undoneBeforeItIsThere_data(); }
+    void undoneWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
     // Closing waits for it, and what was there before is never taken instead.
     void deletedBeforeClosing_data() {
         QTest::addColumn<QStringList>("orders");

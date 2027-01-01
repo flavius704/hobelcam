@@ -1063,7 +1063,7 @@ bool Canvas::nudge(const QKeyEvent& event) {
     }
     if (m_gesture == Gesture::None) {
         m_moving = index().among(*m_scene.selection);
-        if (m_moving.empty())
+        if (m_moving.empty() && !(m_isAwaiting && m_isAwaiting()))
             return false;
         m_gesture = Gesture::Nudge;
         m_nudgedX = 0;
