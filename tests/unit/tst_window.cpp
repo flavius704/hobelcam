@@ -374,11 +374,36 @@ class WindowTest : public QObject {
         }
         // Once everything has been answered and is shown, also what others have done, and nothing
         // that was ordered waits for its turn. With a new picture the window asks for more, the
-        // numbers of a shape for example. The second question is answered after those.
-        bool settles() { return isUpToDate() && isUpToDate(); }
+        // numbers of a shape for example, or selects what is new, and the answer can lead to more.
+        bool settles() {
+            // Two questions with nothing asked in between, and both answered: then nothing is left
+            // that could lead to another one.
+            std::int64_t last = -1;
+            for (int i = 0; i < 50; ++i) {
+                if (!goesOnAlone() || !isUpToDate())
+                    return false;
+                if (m_lastAsked == last + 1)
+                    return true;
+                last = m_lastAsked;
+            }
+            qWarning() << "the window does not stop asking";
+            return false;
+        }
+        std::int64_t m_lastAsked = 0;
+        // Orders go on by themselves. The answer to a question would set going one that is stuck,
+        // and so hide a fault, so nothing is asked before.
+        bool goesOnAlone() {
+            const bool does = until([&] {
+                agent->pump();
+                return !window.project(0)->hasWaiting();
+            });
+            if (!does)
+                qWarning() << "orders still wait, and nothing sets them going";
+            return does;
+        }
         bool isUpToDate() {
             const auto done = std::make_shared<std::optional<std::int64_t>>();
-            project().command(str("project.info"), {}, [done](const auto& outcome) {
+            m_lastAsked = project().command(str("project.info"), {}, [done](const auto& outcome) {
                 const auto* result = std::get_if<QJsonObject>(&outcome);
                 *done = result ? result->value(str("revision")).toInteger() : 0;
             });
