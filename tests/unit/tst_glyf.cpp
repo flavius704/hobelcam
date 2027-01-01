@@ -133,6 +133,14 @@ private slots:
             << simple({{{0, 0, false}, {12, 0, false}, {12, 12, false}, {0, 12, false}}}) << 0
             << QStringLiteral("M 0,-6 C 0,-2 2,0 6,0 C 10,0 12,-2 12,-6 "
                               "C 12,-10 10,-12 6,-12 C 2,-12 0,-10 0,-6");
+        // Marks that some fonts leave behind. The letter after them stays whole.
+        QTest::newRow("a point alone") << simple({{{5, 5}}, kTriangle.front()}) << 0
+                                       << QStringLiteral("M 0,0 L 60,0 L 0,-30 L 0,0");
+        QTest::newRow("a point alone beside the curve")
+            << simple({{{5, 5, false}}, kTriangle.front()}) << 0
+            << QStringLiteral("M 0,0 L 60,0 L 0,-30 L 0,0");
+        QTest::newRow("two points")
+            << simple({{{0, 0}, {10, 0}}}) << 0 << QStringLiteral("M 0,0 L 10,0 L 0,0");
         QTest::newRow("blank") << QByteArray() << 7 << QString();
         // Steps of one byte forwards and back, a step of nothing, and a flag that is repeated.
         QTest::newRow("short steps")
@@ -183,12 +191,27 @@ private slots:
         QTest::newRow("joined of joined")
             << joined({numbers({0x23, 2, 1, 1}), numbers({0x03, 1, 7, 9})})
             << QStringLiteral("M 1,-1 L 61,-1 L 1,-31 L 1,-1") + aside;
+        // The points are counted over all parts before, and as they lie there.
+        QTest::newRow("point on point, counted on")
+            << joined(
+                   {numbers({0x23, 1, 0, 0}), numbers({0x21, 3, 2, 4}), numbers({0x00, 1, 0x0800})})
+            << plain + QStringLiteral(" M -67,-21 L -7,-21 L -67,-51 L -67,-21"
+                                      " M -60,-30 L 0,-30 L -60,-60 L -60,-30"
+                                      " M -60,-60 L 0,-60 L -60,-90 L -60,-60");
+        QTest::newRow("point on point, half")
+            << joined({numbers({0x23, 1, 0, 0}), numbers({0x09, 1, 1, 2, 0x2000})})
+            << plain + QStringLiteral(" M 60,15 L 90,15 L 60,0 L 60,15");
+        // The place across is as long as (1, 0) gets, and the one up as long as (0, 1).
+        QTest::newRow("a quarter turn and narrower, the place too")
+            << joined({numbers({0x883, 1, 8, 6, 0, 0x2000, 0xc000, 0})})
+            << QStringLiteral("M 4,-6 L 4,-36 L -26,-6 L 4,-6");
     }
     void joinedOnes() {
         QFETCH(QByteArray, glyph);
         QFETCH(QString, expected);
         const QByteArray inner = joined({numbers({0x03, 1, 0, 0})});
-        QCOMPARE(written(GlyfOutlines(tables({glyph, simple(kTriangle), inner})).path(0)),
+        const QByteArray twice = joined({numbers({0x23, 1, 0, 0}), numbers({0x03, 1, 7, 9})});
+        QCOMPARE(written(GlyfOutlines(tables({glyph, simple(kTriangle), inner, twice})).path(0)),
                  expected);
     }
     // The joined glyph has its own bearing, unless a part of it says that its bearing counts.
@@ -244,6 +267,43 @@ private slots:
         doubling.push_back(whole);
         QVERIFY(!isRead(tables(doubling)));
         QVERIFY(isRead(tables(doubling), 8));
+    }
+    // As many as a file can count, and not one more.
+    void mostOfAll() {
+        const auto isRead = [](const std::vector<QByteArray>& glyphs) {
+            return GlyfOutlines(tables(glyphs, {}, true)).path(0).has_value();
+        };
+        const auto zigzag = [](int count) {
+            std::vector<Point> points;
+            for (int i = 0; i < count; ++i)
+                points.push_back({i % 2, i % 3});
+            return simple({points});
+        };
+        QVERIFY(isRead({zigzag(65535)}));
+        QVERIFY(!isRead({zigzag(65536)}));
+        const QByteArray both = joined({numbers({0x23, 1, 0, 0}), numbers({0x03, 2, 0, 0})});
+        QVERIFY(isRead({both, zigzag(40000), zigzag(25535)}));
+        QVERIFY(!isRead({both, zigzag(40000), zigzag(25536)}));
+
+        // With itself the joined glyph is one of the 4096.
+        const auto row = [](int count) {
+            QByteArray bytes = joined({});
+            for (int i = 1; i <= count; ++i)
+                bytes += numbers({i < count ? 0x23 : 0x03, 1, 0, 0});
+            return bytes;
+        };
+        QVERIFY(isRead({row(4095), simple(kTriangle)}));
+        QVERIFY(!isRead({row(4096), simple(kTriangle)}));
+
+        const auto chain = [](int count) {
+            std::vector<QByteArray> glyphs;
+            for (int i = 1; i <= count; ++i)
+                glyphs.push_back(joined({numbers({0x03, i, 0, 0})}));
+            glyphs.push_back(simple(kTriangle));
+            return glyphs;
+        };
+        QVERIFY(isRead(chain(16)));
+        QVERIFY(!isRead(chain(17)));
     }
     // Whatever is in the file, nothing is read outside of it. The run with memory checks sees it.
     void anyBytes() {
