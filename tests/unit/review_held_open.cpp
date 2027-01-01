@@ -348,15 +348,19 @@ private slots:
     void noPlaceForAFile_data() {
         QTest::addColumn<QString>("typed");
         QTest::addColumn<QString>("code");
-        QTest::newRow("separators") << u"/"_s << u"not_a_file"_s;
 #ifdef Q_OS_WIN
-        QTest::newRow("backslash") << u"\\"_s << u"not_a_file"_s;
+        // They name no drive, so which place that is depends on the program.
+        QTest::newRow("separators") << u"/"_s << u"invalid_format"_s;
+        QTest::newRow("backslash") << u"\\"_s << u"invalid_format"_s;
+        QTest::newRow("drive") << u"C:/"_s << u"not_a_file"_s;
         QTest::newRow("device") << u"//./NUL"_s << u"invalid_path"_s;
         QTest::newRow("device, backslashes") << u"\\\\.\\NUL"_s << u"invalid_path"_s;
         QTest::newRow("disk") << u"//./C:"_s << u"invalid_path"_s;
         QTest::newRow("server, dot") << u"//none.invalid/share/a.svg."_s << u"invalid_path"_s;
         QTest::newRow("server, folder with a dot")
             << u"//none.invalid/share/sub./a.svg"_s << u"invalid_path"_s;
+#else
+        QTest::newRow("separators") << u"/"_s << u"not_a_file"_s;
 #endif
         // No code: any will do.
         QTest::newRow("two") << u"//"_s << QString();

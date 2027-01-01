@@ -1663,7 +1663,11 @@ private slots:
             window.openProject(file("a.hbl"));
             window.newProject({600, 400});
             QVERIFY(shows(window, 0) && draw(window, 0));
-            QVERIFY(shows(window, 1) && draw(window, 1));
+            QVERIFY(shows(window, 1));
+            // The last one comes first in the list. Files written in the same few milliseconds can
+            // have the same time.
+            QTest::qWait(50);
+            QVERIFY(draw(window, 1));
             // Their hosts have them.
             QVERIFY(!isAsked(window));
             QVERIFY(killHost(window.project(0)));
