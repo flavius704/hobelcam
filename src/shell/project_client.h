@@ -122,7 +122,8 @@ public:
     // for now.
     void undo(Reply reply, Seen seen = {});
     void redo(Reply reply, Seen seen = {});
-    // Whether something that this client asked for is still to be done, other than questions.
+    // Whether something that this client asked for is still to be done, other than questions. A
+    // copy for the clipboard counts, as it is for after this project too.
     bool isOccupied() const;
     // Asks the host to close, ahead of all commands. The args are those of project.close. If
     // it agrees the client ends. With `ifRevision` it refuses once the project has a newer one.

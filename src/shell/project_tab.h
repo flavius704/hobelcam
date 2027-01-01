@@ -171,10 +171,11 @@ private:
         };
         Kind kind;
         std::function<void()> act;
-        std::function<void()> giveUp = {}; // called if Undo takes it back
+        std::function<void()> giveUp = {}; // called if it is dropped
         bool isRedo = false;               // of the kind History
         bool isLeftOut = false;            // by "Close Without Waiting"
         std::optional<geom::Contour> piece = {}; // of the kind Click: what it is about
+        std::function<void()> takenBack = {};    // called if Undo takes it back
         // Only once this is over. Until then it keeps its place.
         Clipboard::Awaited awaited = {};
         bool selects = false; // something new, which orders behind it can be about

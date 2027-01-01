@@ -469,8 +469,16 @@ private slots:
         row("copy, paste, duplicate", {"first one", "Copy", "Paste", "Duplicate", "Delete"});
         row("copy, paste, group", {"first ones", "Copy", "Paste", "Group", "arrow"});
         row("copy, paste, unite", {"first ones", "Copy", "Paste", "Unite", "arrow"});
-        // Undo takes back a Paste that still waits, and then the original stays selected.
-        row("copy, paste, undo", {"first one", "Copy", "Paste", "Undo", "nothing"});
+        // Undo takes back a Paste that still waits, and then nothing is selected, as later on.
+        row("copy, paste, undo", {"first one", "Copy", "Paste", "Undo"});
+        row("copy, paste, undo, delete", {"first one", "Copy", "Paste", "Undo", "Delete"});
+        row("copy, paste, undo, arrow", {"first one", "Copy", "Paste", "Undo", "arrow"});
+        row("copy, paste, paste, undo, delete",
+            {"first one", "Copy", "Paste", "Paste", "Undo", "Delete"});
+        row("cut, paste, paste, undo, delete",
+            {"first one", "Cut", "Paste", "Paste", "Undo", "Delete"});
+        row("copy, paste, other one, undo, delete",
+            {"first one", "Copy", "Paste", "other one", "Undo", "Delete"});
         row("cut, paste, undo, undo", {"first one", "Cut", "Paste", "Undo", "Undo", "nothing"});
         row("copy, paste, other one, delete",
             {"first one", "Copy", "Paste", "other one", "Delete"});

@@ -4965,6 +4965,42 @@ private slots:
         QVERIFY(has(shop, 2));
     }
 
+    // Who copies and closes wants to paste it elsewhere.
+    void closesAfterTheCopy() {
+        Workshop shop(1);
+        onClipboard({});
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return action(shop.window, "Copy")->isEnabled(); }));
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(host.hold());
+        action(shop.window, "Copy")->trigger();
+        action(shop.window, "Close Project")->trigger();
+        QTest::qWait(200);
+        QVERIFY(host.goOn());
+        QVERIFY(until([&] { return question(shop.window) || shop.window.projectCount() == 0; }));
+        QVERIFY(QGuiApplication::clipboard()->text().contains(str("urn:hobelcam:1")));
+    }
+
+    // What waits behind something that is refused is left out, and the reason stays to be read.
+    void tellsWhyNothingWasCopied() {
+        Workshop shop(1);
+        onClipboard(str("<svg xmlns='http://www.w3.org/2000/svg' width='9mm'><path d='M0"));
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return action(shop.window, "Paste")->isEnabled(); }));
+        shop.messages.clear();
+        action(shop.window, "Paste")->trigger();
+        action(shop.window, "Copy")->trigger();
+        action(shop.window, "Paste")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        const QString told = shop.messages.join(u'|');
+        QVERIFY2(told.contains(str("Nothing was pasted.")), qPrintable(told));
+        QVERIFY2(told.contains(str("What was to follow was left out too.")), qPrintable(told));
+        QVERIFY2(!told.contains(str("did not reach")), qPrintable(told));
+    }
+
     // The Copy of one project is lost while the Paste of another one waits for it.
     void pastesNothingIfTheCopyIsLost() {
         Workshop shop(2);

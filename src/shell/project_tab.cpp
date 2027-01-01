@@ -845,11 +845,11 @@ void ProjectTab::clickInTurn(const geom::Contour& piece, std::function<void()> a
 void ProjectTab::leaveOut() {
     // Undo would take back something else than the person meant. A click is only carried out if
     // the picture still has what was clicked, and the others do not depend on what was before.
-    const bool hadHistory = dropWaiting(Waiting::Kind::History);
-    const bool hadSelected = dropWaiting(Waiting::Kind::Selected);
-    // A Paste of what may not come now.
+    // A Paste of what may not come now. First, as its Copy can be among the others.
     const bool hadPaste =
         std::erase_if(m_waiting, [](const Waiting& each) { return !each.awaited.isOver(); }) > 0;
+    const bool hadHistory = dropWaiting(Waiting::Kind::History);
+    const bool hadSelected = dropWaiting(Waiting::Kind::Selected);
     m_hasLeftOut = dropWaiting(Waiting::Kind::Order) || hadSelected || hadHistory || hadPaste;
 }
 
@@ -2703,8 +2703,16 @@ void ProjectTab::paste(Clipboard& clipboard, PasteTo to) {
             if (!m_waiting.empty() || m_closeWaits)
                 carryOutWaiting();
         });
+    const auto aim = takeAim();
+    // Undone later, what it selected would be gone. What is selected now would be taken for it.
+    const auto takenBack = [this, aim] {
+        if (!isStill(selection(), aim->what))
+            return;
+        ++m_choice;
+        m_canvas->selectOnly({});
+    };
     // An order after this one is about what is pasted, and never about what is selected now.
-    const auto act = [this, args, aim = takeAim(), coming = coming(), awaited, svg]() mutable {
+    const auto act = [this, args, aim, coming = coming(), awaited, svg]() mutable {
         const auto fail = [this](const QString& why) {
             leaveOut();
             sayRefused(why + u' ' + tr("Nothing was pasted."));
@@ -2741,7 +2749,11 @@ void ProjectTab::paste(Clipboard& clipboard, PasteTo to) {
         };
         m_copy->run(text("svg.paste"), args, reply);
     };
-    inTurn({.kind = Waiting::Kind::Edit, .act = act, .awaited = awaited, .selects = true});
+    inTurn({.kind = Waiting::Kind::Edit,
+            .act = act,
+            .takenBack = takenBack,
+            .awaited = awaited,
+            .selects = true});
 }
 
 void ProjectTab::pasted(const QJsonObject& value) {
@@ -2788,6 +2800,8 @@ void ProjectTab::undo() {
         m_waiting.erase(std::next(behind).base());
         if (last.giveUp)
             last.giveUp();
+        if (last.takenBack)
+            last.takenBack();
         return;
     }
     inTurn({Waiting::Kind::History, [this, choice = m_choice, seen = m_client->seenNow()] {
