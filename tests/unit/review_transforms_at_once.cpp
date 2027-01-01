@@ -397,7 +397,7 @@ private slots:
     }
     void moreAsWhenSlow() { compareWithSlow(); }
 
-    // The answers are there long before the picture, and one picture shows several orders.
+    // The answers to all orders are there long before the pictures, which come one by one.
     void withLatePictures_data() {
         QTest::addColumn<QStringList>("orders");
         const char* const left = "Rotate a Quarter to the Left";

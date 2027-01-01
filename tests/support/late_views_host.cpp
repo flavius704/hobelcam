@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 // The real host, but each picture waits a while before it is sent, as from a busy computer. The
-// answers and what is announced come at once, so several orders can be done in the next picture.
+// answers and what is announced come at once, so several orders are done before the first picture.
 #include "doc/commands.h"
 #include "hobel/hbl_store.h"
 #include "hobel/run_host.h"

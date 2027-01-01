@@ -1181,22 +1181,20 @@ void ProjectTab::showBroken() {
     // What follows leads to showView() again.
     Broken broken = std::move(m_broken.front());
     m_broken.pop_front();
-    if (broken.isCutShort) {
-        // The picture right after it knows them all. In a later one some can be back.
-        const proto::ViewPtr view = m_client->view();
-        IdSet left;
-        if (view->revision == broken.revision) {
-            for (const proto::ViewSheet& sheet : view->sheets)
-                for (const proto::ViewLayer& layer : sheet.layers)
-                    for (const proto::DrawablePtr& each : layer.drawables)
-                        if (broken.ids.contains(each->id))
-                            left.insert(each->id);
-        } else {
-            leaveOut();
-            sayRefused(tr("There are too many objects to select what is left of them."));
-        }
-        broken.ids = std::move(left);
+    // Some can be gone again in the same picture, by an Undo or another program.
+    IdSet there;
+    for (const proto::ViewSheet& sheet : m_copy->view()->sheets)
+        for (const proto::ViewLayer& layer : sheet.layers)
+            for (const proto::DrawablePtr& each : layer.drawables)
+                if (broken.ids.contains(each->id))
+                    there.insert(each->id);
+    // Only the picture right after it knows all that were deleted. In a later one some can be back.
+    if (broken.isCutShort && m_client->view()->revision != broken.revision) {
+        there.clear();
+        leaveOut();
+        sayRefused(tr("There are too many objects to select what is left of them."));
     }
+    broken.ids = std::move(there);
     for (const auto& each : m_aims)
         if (const auto aim = each.lock(); aim && aim->what == broken.before)
             aim->what.ids = broken.ids;
@@ -2070,6 +2068,10 @@ bool ProjectTab::followCopies() {
         for (const auto& each : m_aims)
             if (const auto aim = each.lock(); aim && isMeant(aim->what))
                 aim->what.ids = to;
+        // And what was made after them, but is not in the picture yet.
+        for (Broken& each : m_broken)
+            if (isMeant(each.before))
+                each.before.ids = to;
         if (!isMeant({now, m_choice}))
             return false;
         now = to;
