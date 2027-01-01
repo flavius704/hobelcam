@@ -9,6 +9,7 @@
 #include "shell/project_client.h"
 #include "shell/project_tab.h"
 #include "support/peer.h"
+#include "support/shown.h"
 #include "support/widget_test_main.h"
 
 #include <QAction>
@@ -86,14 +87,12 @@ struct Shop {
             qWarning() << objects() << "objects," << messages;
         return does;
     }
-    // Once everything has been answered.
+    // Once everything has been answered and is shown.
     bool settles() {
-        const auto done = std::make_shared<bool>(false);
-        const_cast<ProjectClient&>(client()).command(str("project.info"), {},
-                                                     [done](const auto&) { *done = true; });
+        const hobel::test::UpToDate all(const_cast<ProjectClient&>(client()));
         return until([&] {
             agent->pump();
-            return *done && client().view()->revision == client().seen();
+            return all.isShownBy(client());
         });
     }
     QStringList selected() const {

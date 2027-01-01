@@ -9,6 +9,7 @@
 #include "shell/project_tab.h"
 #include "shell/transform_panel.h"
 #include "support/peer.h"
+#include "support/shown.h"
 #include "support/widget_test_main.h"
 
 #include <QAction>
@@ -74,9 +75,8 @@ struct Shop {
     bool settles() {
         for (int quiet = 0; quiet < 2; ++quiet) {
             const std::int64_t before = client().seen();
-            const auto done = std::make_shared<bool>(false);
-            client().command(str("project.info"), {}, [done](const auto&) { *done = true; });
-            if (!until([&] { return *done && client().view()->revision == client().seen(); }))
+            const hobel::test::UpToDate all(client());
+            if (!until([&] { return all.isShownBy(client()); }))
                 return false;
             if (client().seen() != before)
                 quiet = -1;

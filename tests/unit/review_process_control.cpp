@@ -7,8 +7,10 @@
 #include "support/test_main.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
@@ -337,6 +339,54 @@ private slots:
             QSKIP("Nothing is refused to this user.");
         QVERIFY(!isHeldAgain);
         QVERIFY(isStill);
+#else
+        QSKIP("A signal holds all threads at once.");
+#endif
+    }
+
+    // It is tried many times and each time a part of the threads is held. None may stay so, the
+    // error told is the one of the refusal, and it ends soon after its time is up.
+    void triedManyTimes() {
+#ifdef Q_OS_WIN
+        using hobel::test::detail::owned;
+        QProcess process;
+        QVERIFY(start(process));
+        const std::vector<DWORD> threads = threadsOf(process);
+        QVERIFY(threads.size() >= 2);
+        QVERIFY(refuse(owned(::OpenThread(WRITE_DAC, FALSE, threads.back())).get()));
+        const Process other(process.processId());
+        if (owned(::OpenThread(THREAD_SUSPEND_RESUME, FALSE, threads.back()))) {
+            QVERIFY(other.kill());
+            QVERIFY(process.waitForFinished());
+            QSKIP("Nothing is refused to this user.");
+        }
+        const QRegularExpression told(
+            QStringLiteral("Windows refused, error %1$").arg(ERROR_ACCESS_DENIED));
+        QTest::ignoreMessage(QtWarningMsg, told);
+        QElapsedTimer time;
+        time.start();
+        const bool isHeld = other.hold();
+        const qint64 held = time.restart();
+        int stillHeld = 0;
+        for (const DWORD each : threads) {
+            const auto thread = owned(::OpenThread(THREAD_SUSPEND_RESUME, FALSE, each));
+            if (!thread)
+                continue;
+            stillHeld += ::SuspendThread(thread.get()) == 0 ? 0 : 1;
+            ::ResumeThread(thread.get());
+        }
+        QTest::ignoreMessage(QtWarningMsg, told);
+        time.restart();
+        const bool isGoing = other.goOn();
+        const qint64 going = time.elapsed();
+        QVERIFY(other.kill());
+        QVERIFY(process.waitForFinished());
+        QVERIFY(!isHeld);
+        QVERIFY(!isGoing);
+        QCOMPARE(stillHeld, 0);
+        // Not given up early, and far from what a test may take.
+        QVERIFY2(held >= 1900 && held < 10000, qPrintable(QString::number(held)));
+        QVERIFY2(going >= 1900 && going < 10000, qPrintable(QString::number(going)));
 #else
         QSKIP("A signal holds all threads at once.");
 #endif

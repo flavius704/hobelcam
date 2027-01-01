@@ -25,6 +25,7 @@
 #include "support/peer.h"
 #include "support/process_control.h"
 #include "support/sandbox.h"
+#include "support/shown.h"
 #include "support/small_pdf.h"
 #include "support/waiting.h"
 #include "support/widget_test_main.h"
@@ -75,6 +76,7 @@
 #include <QWindow>
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -373,18 +375,57 @@ class WindowTest : public QObject {
                     return false;
             return doneAt(Peer::content(agent->replies.at(id))) > 0;
         }
-        // Once everything has been answered.
+        // Once everything has been answered and is shown, also what others have done, and nothing
+        // that was ordered waits for its turn. With a new picture the window asks for more, the
+        // numbers of a shape for example, or selects what is new, and the answer can lead to more.
         bool settles() {
-            const auto done = std::make_shared<bool>(false);
-            project().command(str("project.info"), {}, [done](const auto&) { *done = true; });
-            return until([&] {
-                       agent->pump();
-                       return *done;
-                   }) &&
-                   until([&] {
-                       agent->pump();
-                       return project().view()->revision == project().seen();
-                   });
+            // Two questions with nothing asked in between, and both answered: then nothing is left
+            // that could lead to another one.
+            std::int64_t last = -1;
+            for (int i = 0; i < 50; ++i) {
+                if (!goesOnAlone() || !isUpToDate())
+                    return false;
+                if (m_lastAsked == last + 1)
+                    return true;
+                last = m_lastAsked;
+            }
+            qWarning() << "the window does not stop asking";
+            return false;
+        }
+        std::int64_t m_lastAsked = 0;
+        // Orders go on by themselves. The answer to a question would set going one that is stuck,
+        // and so hide a fault, so nothing is asked before.
+        bool goesOnAlone() {
+            const bool does = until([&] {
+                agent->pump();
+                return !window.project(0)->hasWaiting();
+            });
+            if (!does)
+                qWarning() << "orders still wait, and nothing sets them going";
+            return does;
+        }
+        bool isUpToDate() {
+            const auto done = std::make_shared<std::optional<std::int64_t>>();
+            m_lastAsked = project().command(str("project.info"), {}, [done](const auto& outcome) {
+                const auto* result = std::get_if<QJsonObject>(&outcome);
+                *done = result ? result->value(str("revision")).toInteger() : 0;
+            });
+            const auto isShown = [&] {
+                if (!project().view())
+                    return false;
+                const std::int64_t shown = project().view()->revision;
+                return shown >= done->value_or(shown + 1) && shown == project().seen() &&
+                       !window.project(0)->hasWaiting();
+            };
+            const bool is = until([&] {
+                agent->pump();
+                return isShown();
+            });
+            if (!is)
+                qWarning() << "does not settle: the host is at" << done->value_or(-1) << "shown is"
+                           << (project().view() ? project().view()->revision : -1) << "seen is"
+                           << project().seen() << "orders wait:" << window.project(0)->hasWaiting();
+            return is;
         }
     };
 
@@ -4495,6 +4536,7 @@ private slots:
         QVERIFY(until([&] { return frameOf(shop, 2) == str("374.50,185.00 424.50,215.00"); }));
         QCOMPARE(frameOf(shop, 0), str("175.50,185.00 225.50,215.00"));
         QCOMPARE(run(shop.project(), "layer.lock", obj({{"id", layerIds(shop)[0]}})), QString());
+        QVERIFY(shop.settles()); // the picture with the lock
         const auto locked = shop.project().view()->revision;
         QTest::keyClick(&shop.window, Qt::Key_F9);
         QVERIFY(shop.settles());
@@ -10430,7 +10472,16 @@ private slots:
         strip.enter("width", "80");
         QVERIFY(strip.becomes("nothing"));
         QCOMPARE(objectsIn(shop.project()), std::size_t(1));
-        QCOMPARE(shop.messages.size(), 1);
+        // If the refusal is here before the picture without the shape, the numbers are waiting
+        // again when it goes, and the window says that too. Together it is the same.
+        QVERIFY2(shop.messages.size() == 1 || shop.messages.size() == 2,
+                 qPrintable(shop.messages.join(u'\n')));
+        QCOMPARE(
+            shop.messages.join(u' '),
+            str("Another program changed this meanwhile: v1. Nothing was changed. What you have "
+                "typed about the shape is not applied yet. It is there again when you select "
+                "the shape with Change Shape. If it is deleted or of another kind now, use "
+                "Undo or Redo first. If it is in a group, ungroup it first."));
         // Nothing of it lands in the next one.
         shop.click({110, 20});
         QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
@@ -19039,12 +19090,15 @@ private slots:
     // second one is made on a picture that has both. The first is refused, and so must be the
     // second: its numbers are of an outline that never was.
     void editOnARefusedOne() {
+        int left = 3000; // outlives the window, which answers what is open when it goes
         Workshop shop(1);
         takeNodes(shop);
         QVERIFY(shop.settles());
         shop.click({10, 40});
-        for (int i = 0; i < 300; ++i) // a slow check or the like
-            shop.project().command(str("project.info"), {}, [](const auto&) {});
+        // A slow check or the like. So many that the picture comes before the last answer, on a
+        // slow computer too.
+        for (int i = left; i > 0; --i)
+            shop.project().command(str("project.info"), {}, [&](const auto&) { --left; });
         shop.key(Qt::Key_P); // the start: 10,40 10,10 60,10 60,40
         QVERIFY(Nodes{shop}.shows("10,40 10,10 60,10 60,40"));
         const auto before = shop.project().seen();
@@ -19052,6 +19106,7 @@ private slots:
             "node.move",
             obj({{"object", "v1"}, {"nodes", QJsonArray{2}}, {"by", QJsonArray{50, 50}}})));
         QVERIFY(until([&] { return shop.project().seen() > before; }));
+        QVERIFY2(left > 0, "the picture came too late for this test");
         QCOMPARE(shop.messages, QStringList{}); // so the first still waits
         shop.click({60, 10});                   // the third in the picture
         shop.key(Qt::Key_D);
@@ -19230,24 +19285,94 @@ private slots:
 
     // The same, and what is there before is the step of another program.
     void undoOfWhatWasDroppedByAnother() {
+        int left = 300; // outlives the window, which answers what is open when it goes
         Workshop shop(1);
         takeNodes(shop);
         QVERIFY(shop.settles());
         shop.click({10, 40});
         for (int i = 0; i < 300; ++i) // a slow check or the like
-            shop.project().command(str("project.info"), {}, [](const auto&) {});
+            shop.project().command(str("project.info"), {}, [&](const auto&) { --left; });
         shop.key(Qt::Key_P);
         const auto before = shop.project().seen();
         QVERIFY(shop.isDoneUnseen(
             "node.move",
             obj({{"object", "v1"}, {"nodes", QJsonArray{2}}, {"by", QJsonArray{50, 50}}})));
         QVERIFY(until([&] { return shop.project().seen() > before; }));
-        QCOMPARE(shop.messages, QStringList{});
+        // On a slow computer the picture can come after all the waiting commands. Then the edit is
+        // already refused, and the undo has only one to think of.
+        QVERIFY2(shop.messages.isEmpty() ||
+                     (left == 0 && shop.messages.size() == 1 &&
+                      shop.messages[0].startsWith(str("Another program changed this"))),
+                 qPrintable(shop.messages.join(u'|')));
         shop.click({60, 10});
         shop.key(Qt::Key_D);
         action(shop.window, "Undo")->trigger();
         QVERIFY(shop.settles() && shop.settles());
         QCOMPARE(Nodes::of(shop.project().view()), str("10,10 60,10 110,90 10,40"));
+    }
+
+    // What the other tests count on: once settles() says so, nothing changes any more, whatever was
+    // ordered and whatever another program did.
+    void nothingComesAfterSettling_data() {
+        QTest::addColumn<unsigned>("seed");
+        for (unsigned seed = 1; seed <= 12; ++seed)
+            QTest::addRow("%u", seed) << seed;
+    }
+    void nothingComesAfterSettling() {
+        QFETCH(const unsigned, seed);
+        std::mt19937 random(seed);
+        Workshop shop(3);
+        savedOnce(shop);
+        if (seed % 2 == 0)
+            action(shop.window, "Change Shape")->trigger();
+        const ShapeStrip strip{shop};
+        for (int round = 0; round < 6; ++round) {
+            QStringList story;
+            action(shop.window, "Select All")->trigger();
+            for (int i = 0; i < 5; ++i) {
+                constexpr std::array kOrders{"Delete",
+                                             "Undo",
+                                             "Redo",
+                                             "Duplicate",
+                                             "Save",
+                                             "Centre on Sheet",
+                                             "Select All",
+                                             "Group",
+                                             "Ungroup",
+                                             "Unite",
+                                             "Rotate a Quarter to the Left"};
+                const std::size_t which = random() % (kOrders.size() + 3);
+                if (which < kOrders.size()) {
+                    story << str(kOrders[which]);
+                    action(shop.window, kOrders[which])->trigger();
+                } else if (which == kOrders.size()) {
+                    story << str("another draws");
+                    QVERIFY(shop.isDoneUnseen("draw.rectangle", rectangle(300 + 5 * round)));
+                } else if (which == kOrders.size() + 1) {
+                    story << str("click");
+                    shop.click({10, 25});
+                } else {
+                    story << str("another selects");
+                    // Refused once there is no such shape.
+                    shop.agent->command("selection.set", obj({{"select", "v1"}}));
+                }
+            }
+            QVERIFY2(shop.settles(), qPrintable(story.join(u',')));
+            const auto state = [&] {
+                return str("revision %1 objects %2 selected %3 messages %4 strip %5 occupied %6 "
+                           "waits %7")
+                    .arg(shop.project().view()->revision)
+                    .arg(objectsIn(shop.project()))
+                    .arg(shop.selected().join(u'+'), shop.messages.join(u'|'), strip.shows())
+                    .arg(int(shop.project().isOccupied()))
+                    .arg(int(shop.window.project(0)->hasWaiting()));
+            };
+            const QString then = state();
+            QTest::qWait(100);
+            shop.agent->pump();
+            QVERIFY2(state() == then,
+                     qPrintable(story.join(u',') + u'\n' + then + u'\n' + state()));
+        }
     }
 
     // The second of three edits is refused and takes the third with it. Each undo is still meant
@@ -19267,9 +19392,14 @@ private slots:
                 {});
         };
         const auto settles = [&] {
-            const auto done = std::make_shared<bool>(false);
-            c->command(str("project.info"), {}, [done](const auto&) { *done = true; });
-            return until([&] { return *done && !copy.isBehind(); });
+            // The copy shows its own edits at once, but the host's picture is looked at here.
+            const auto done = std::make_shared<std::optional<std::int64_t>>();
+            c->command(str("project.info"), {}, [done](const auto& outcome) {
+                const auto* result = std::get_if<QJsonObject>(&outcome);
+                *done = result ? result->value(str("revision")).toInteger() : 0;
+            });
+            return until(
+                [&] { return *done && c->view()->revision >= **done && !copy.isBehind(); });
         };
         QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
         QVERIFY(until([&] { return objectsIn(*c) == 1 && copy.view() == c->view(); }));
@@ -19391,9 +19521,8 @@ private slots:
     // ---- Review of f150df9
 
     static bool answersAll(ProjectClient& c) {
-        const auto done = std::make_shared<bool>(false);
-        c.command(str("project.info"), {}, [done](const auto&) { *done = true; });
-        return until([&] { return *done && c.view()->revision == c.seen(); });
+        const hobel::test::UpToDate all(c);
+        return until([&] { return all.isShownBy(c); });
     }
 
     // Steps, refused and dropped ones, questions, previews and any undo and redo, all asked for
@@ -19883,7 +20012,8 @@ private slots:
                             {"size", QJsonArray{50, 30}}}),
                        [&isAnswered](const auto&) { isAnswered = true; });
         };
-        int left = 150;
+        constexpr int kMany = 1500; // the picture has to come before the last answer
+        int left = kMany;
         const auto slow = [&](int n) {
             for (int i = 0; i < n; ++i)
                 c->command(str("project.info"), {}, [&](const auto&) { --left; });
@@ -19891,15 +20021,15 @@ private slots:
         bool isAnswered = false;
         if (isKnown)
             refused(isAnswered);
-        slow(150);
+        slow(kMany);
         if (!isKnown)
             refused(isAnswered);
         c->command(str("project.info"), {}, nothing);
         const std::int64_t id = agent->sendCommand("draw.rectangle", rectangle(200));
         QVERIFY(until([&] { return objectsIn(*c) == 3 && c->seen() == c->view()->revision; }));
         QVERIFY(!isKnown || until([&] { return isAnswered; }));
+        QVERIFY2(left > 0, "the picture came too late for this test");
         QCOMPARE(isAnswered, isKnown);
-        QVERIFY(left > 0);
         c->undo(nothing);
         QVERIFY(answersAll(*c));
         QVERIFY(std::holds_alternative<QJsonObject>(agent->reply(id).outcome));
@@ -20133,7 +20263,7 @@ private slots:
         QVERIFY(std::holds_alternative<QJsonObject>(agent->reply(id).outcome));
         QVERIFY2(codes == QStringList({str("no_history"), str("revision_conflict")}),
                  qPrintable(codes.join(u' ')));
-        QCOMPARE(objectsIn(*c), before + 1);
+        QVERIFY(until([&] { return objectsIn(*c) == before + 1; }));
         agent.reset();
         QVERIFY(until([&] { return c->others().empty(); }));
     }

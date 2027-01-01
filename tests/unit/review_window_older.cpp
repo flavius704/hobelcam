@@ -12,6 +12,7 @@
 #include "shell/shape_panel.h"
 #include "support/peer.h"
 #include "support/process_control.h"
+#include "support/shown.h"
 #include "support/widget_test_main.h"
 
 #include <QAbstractButton>
@@ -40,6 +41,7 @@
 #include <QTreeWidget>
 #include <QWheelEvent>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <random>
@@ -273,10 +275,9 @@ class ReviewWindowOlder : public QObject {
             };
             for (int quiet = 0; quiet < 2; ++quiet) {
                 const std::int64_t before = project().seen();
-                const auto done = std::make_shared<bool>(false);
-                project().command(str("project.info"), {}, [done](const auto&) { *done = true; });
-                if (!comes([&] { return *done; }) ||
-                    !comes([&] { return project().view()->revision == project().seen(); }))
+                const hobel::test::UpToDate all(project());
+                if (!comes([&] { return all.isAnswered(); }) ||
+                    !comes([&] { return all.isShownBy(project()); }))
                     return false;
                 if (project().seen() != before)
                     quiet = -1;
@@ -2221,7 +2222,11 @@ private slots:
         QPointer<QMessageBox> box;
         QVERIFY(until([&] { return (box = question(shop.window)) != nullptr; }));
         QVERIFY(box->text().startsWith(str("Save the changes")));
-        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        // The question does not wait for the picture, but for what was given before it.
+        const std::int64_t known = shop.project().seen();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        QCOMPARE(shop.project().view()->revision, known);
+        QVERIFY(box);
         QVERIFY(ReviewWindowOlder::press(box, "Save"));
         QVERIFY(until([&] { return !shop.window.project(0); }));
         QVERIFY(contentOf("p.hbl") != before);

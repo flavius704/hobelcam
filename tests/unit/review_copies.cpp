@@ -10,6 +10,7 @@
 #include "shell/project_tab.h"
 #include "shell/transform_panel.h"
 #include "support/peer.h"
+#include "support/shown.h"
 #include "support/widget_test_main.h"
 
 #include <QAction>
@@ -27,6 +28,7 @@
 
 #include <cmath>
 #include <csignal>
+#include <cstdint>
 #include <memory>
 #include <numbers>
 #include <optional>
@@ -96,14 +98,12 @@ struct Shop {
             qWarning() << objects() << "objects," << messages;
         return does;
     }
-    // Once everything has been answered.
+    // Once everything has been answered and is shown.
     bool settles() {
-        const auto done = std::make_shared<bool>(false);
-        const_cast<ProjectClient&>(client()).command(str("project.info"), {},
-                                                     [done](const auto&) { *done = true; });
+        const hobel::test::UpToDate all(const_cast<ProjectClient&>(client()));
         return until([&] {
             agent->pump();
-            return *done && client().view()->revision == client().seen();
+            return all.isShownBy(client());
         });
     }
     QStringList selected() const {
@@ -660,13 +660,8 @@ private slots:
         }));
         reopen->click();
         const auto answered = [&] {
-            const auto done = std::make_shared<bool>(false);
-            const_cast<ProjectClient&>(tab->client())
-                .command(str("project.info"), {}, [done](const auto&) { *done = true; });
-            return until([&] {
-                return *done && tab->client().view() &&
-                       tab->client().view()->revision == tab->client().seen();
-            });
+            const hobel::test::UpToDate all(const_cast<ProjectClient&>(tab->client()));
+            return until([&] { return all.isShownBy(tab->client()); });
         };
         QVERIFY(until([&] {
             return tab->client().state() == ProjectClient::State::Ready && tab->client().view();
@@ -763,15 +758,23 @@ private slots:
             QTest::mouseClick(&shop.button("copyBy"), Qt::LeftButton);
         shop.act("Close Project");
         // Only the last answer can say whether there is something to save.
+        // If that takes long, the window first offers to close without waiting for it, and takes
+        // the offer back by itself.
+        const auto saves = [](const QAbstractButton* each) {
+            return each->text().remove(u'&') == u"Save";
+        };
         QMessageBox* asked = nullptr;
         QVERIFY(until([&] {
             shop.agent->pump();
             for (QMessageBox* box : shop.window.findChildren<QMessageBox*>())
-                if (box->isVisible())
+                if (box->isVisible() && std::ranges::any_of(box->buttons(), saves))
                     asked = box;
             return asked != nullptr;
         }));
-        QCOMPARE(shop.objects(), std::size_t(6));
+        // The picture may come after the answer, but no copy may be made after the question.
+        const std::int64_t known = shop.client().seen();
+        QVERIFY(shop.has(6));
+        QCOMPARE(shop.client().view()->revision, known);
         QTest::mouseClick(asked->button(QMessageBox::Cancel), Qt::LeftButton);
         QVERIFY(shop.settles());
         QCOMPARE(shop.window.projectCount(), 1);

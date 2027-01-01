@@ -70,6 +70,8 @@ public:
     const ProjectClient& client() const { return *m_client; }
     Canvas& canvas() { return *m_canvas; }
     bool isReady() const { return m_client->state() == ProjectClient::State::Ready; }
+    // Whether something that was ordered has yet to be sent.
+    bool hasWaiting() const { return !m_waiting.empty(); }
 
     void save();   // asks for a path if it has none
     void saveAs(); // always asks
