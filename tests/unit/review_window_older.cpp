@@ -41,6 +41,7 @@
 #include <QTreeWidget>
 #include <QWheelEvent>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <random>
@@ -2221,8 +2222,10 @@ private slots:
         QPointer<QMessageBox> box;
         QVERIFY(until([&] { return (box = question(shop.window)) != nullptr; }));
         QVERIFY(box->text().startsWith(str("Save the changes")));
-        // The question does not wait for the picture.
+        // The question does not wait for the picture, but for what was given before it.
+        const std::int64_t known = shop.project().seen();
         QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        QCOMPARE(shop.project().view()->revision, known);
         QVERIFY(box);
         QVERIFY(ReviewWindowOlder::press(box, "Save"));
         QVERIFY(until([&] { return !shop.window.project(0); }));

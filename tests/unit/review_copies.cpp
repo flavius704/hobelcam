@@ -28,6 +28,7 @@
 
 #include <cmath>
 #include <csignal>
+#include <cstdint>
 #include <memory>
 #include <numbers>
 #include <optional>
@@ -770,8 +771,10 @@ private slots:
                     asked = box;
             return asked != nullptr;
         }));
-        // The picture may come after the answer.
+        // The picture may come after the answer, but no copy may be made after the question.
+        const std::int64_t known = shop.client().seen();
         QVERIFY(shop.has(6));
+        QCOMPARE(shop.client().view()->revision, known);
         QTest::mouseClick(asked->button(QMessageBox::Cancel), Qt::LeftButton);
         QVERIFY(shop.settles());
         QCOMPARE(shop.window.projectCount(), 1);

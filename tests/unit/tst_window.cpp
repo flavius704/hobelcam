@@ -19648,8 +19648,8 @@ private slots:
         const std::int64_t id = agent->sendCommand("draw.rectangle", rectangle(200));
         QVERIFY(until([&] { return objectsIn(*c) == 3 && c->seen() == c->view()->revision; }));
         QVERIFY(!isKnown || until([&] { return isAnswered; }));
+        QVERIFY2(left > 0, "the picture came too late for this test");
         QCOMPARE(isAnswered, isKnown);
-        QVERIFY(left > 0);
         c->undo(nothing);
         QVERIFY(answersAll(*c));
         QVERIFY(std::holds_alternative<QJsonObject>(agent->reply(id).outcome));
