@@ -417,6 +417,10 @@ private slots:
         row("copy twice, undo, undo", {"take the tool", again, again, "Undo", "Undo"});
         row("copy, undo, redo, arrow", {"copy", "Undo", "Redo", "arrow"});
         row("duplicate, undo, delete", {"Duplicate", "Undo", "Delete"});
+    }
+    void withLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+    void chosenWithLatePictures_data() {
+        QTest::addColumn<QStringList>("orders");
         // What the person selects meanwhile stays selected.
         row("unite, other one", {"Unite", "other one"});
         row("unite, nothing", {"Unite", "nothing"});
@@ -424,6 +428,16 @@ private slots:
         row("unite, other one, draw", {"Unite", "other one", "draw"});
         row("copy, undo, other one", {"copy", "Undo", "other one"});
         row("group, other one, delete", {"Group", "other one", "Delete"});
+        // Another program takes what was made, or one of what it was made of.
+        const char* const gone = "another deletes v1";
+        row("unite, gone, delete", {"Unite", gone, "Delete"});
+        row("unite, gone, draw, delete", {"Unite", gone, "draw", "Delete"});
+        row("draw, gone, delete", {"draw", gone, "Delete"});
+        row("copy, gone, delete", {"copy", gone, "Delete"});
+    }
+    void chosenWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+    void drawnWithLatePictures_data() {
+        QTest::addColumn<QStringList>("orders");
         // What was drawn right after the copies, which are followed in another way.
         row("copy, draw", {"copy", "draw"});
         row("copy, draw, delete", {"copy", "draw", "Delete"});
@@ -439,14 +453,8 @@ private slots:
         row("unite, undo, draw, delete", {"Unite", "Undo", "draw", "Delete"});
         row("unite, draw, undo, undo, delete", {"Unite", "draw", "Undo", "Undo", "Delete"});
         row("unite, draw, nothing, draw", {"Unite", "draw", "nothing", "draw"});
-        // Another program takes what was made, or one of what it was made of.
-        const char* const gone = "another deletes v1";
-        row("unite, gone, delete", {"Unite", gone, "Delete"});
-        row("unite, gone, draw, delete", {"Unite", gone, "draw", "Delete"});
-        row("draw, gone, delete", {"draw", gone, "Delete"});
-        row("copy, gone, delete", {"copy", gone, "Delete"});
     }
-    void withLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+    void drawnWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
 
     // Copies, drawn shapes and the results of tools among each other, where one wrong step makes
     // the Delete behind them take the wrong ones. A copy or another tool waits for the picture, and
@@ -469,6 +477,12 @@ private slots:
             {"copy", "shown", "Undo", "shown", "Redo", "draw", "Undo", "Delete"});
         row("copy, draw, undo", {"copy", "draw", "Undo", "Delete"});
         row("copy, draw, two undos", {"copy", "draw", "Undo", "Undo", "Delete"});
+    }
+    void mixedWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+    void moreMixedWithLatePictures_data() {
+        QTest::addColumn<QStringList>("orders");
+        const char* const again = "copy with it";
+        const char* const tool = "take the tool";
         row("copy, draw, undo, redo", {"copy", "draw", "Undo", "shown", "Redo", "Delete"});
         row("copy, draw, draw, undo", {"copy", "draw", "draw", "Undo", "Delete"});
         row("copy, draw, copy, undo",
@@ -481,7 +495,7 @@ private slots:
         row("unite, copy, undo, draw", {"Unite", "shown", tool, again, "Undo", "draw", "Delete"});
         row("draw, copy, two undos", {"draw", "shown", tool, again, "Undo", "Undo", "Delete"});
     }
-    void mixedWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+    void moreMixedWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
 
     // And the window never sees what was there in between.
     void inOnePicture_data() {
