@@ -448,6 +448,41 @@ private slots:
     }
     void withLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
 
+    // Copies, drawn shapes and the results of tools among each other, where one wrong step makes
+    // the Delete behind them take the wrong ones. A copy or another tool waits for the picture, and
+    // an Undo would take back what still waits. So it is shown before, where the step itself is
+    // meant.
+    void mixedWithLatePictures_data() {
+        QTest::addColumn<QStringList>("orders");
+        const char* const again = "copy with it";
+        const char* const tool = "take the tool";
+        row("two copies, draw", {tool, again, "shown", again, "draw", "Delete"});
+        row("two copies, undo, draw", {tool, again, again, "Undo", "draw", "Delete"});
+        row("two copies, draw, two undos",
+            {tool, again, "shown", again, "draw", "Undo", "Undo", "Delete"});
+        row("two copies, two undos, redo, draw, undo",
+            {tool, again, again, "Undo", "Undo", "Redo", "draw", "Undo", "Delete"});
+        row("two copies, shown, two undos, draw",
+            {tool, again, again, "shown", "Undo", "Undo", "draw", "Delete"});
+        row("copy of copies, undo, draw", {tool, again, "shown", again, "Undo", "draw", "Delete"});
+        row("copy, undo, redo, draw, undo",
+            {"copy", "shown", "Undo", "shown", "Redo", "draw", "Undo", "Delete"});
+        row("copy, draw, undo", {"copy", "draw", "Undo", "Delete"});
+        row("copy, draw, two undos", {"copy", "draw", "Undo", "Undo", "Delete"});
+        row("copy, draw, undo, redo", {"copy", "draw", "Undo", "shown", "Redo", "Delete"});
+        row("copy, draw, draw, undo", {"copy", "draw", "draw", "Undo", "Delete"});
+        row("copy, draw, copy, undo",
+            {tool, again, "draw", "shown", tool, again, "Undo", "Delete"});
+        row("copy, delete, undo", {"copy", "shown", "Delete", "Undo", "Delete"});
+        row("copy, unite, two undos, draw",
+            {"copy", "shown", "Unite", "Undo", "Undo", "draw", "Delete"});
+        row("copy, duplicate, two undos", {"copy", "shown", "Duplicate", "Undo", "Undo", "Delete"});
+        row("unite, copy, draw", {"Unite", "shown", tool, again, "draw", "Delete"});
+        row("unite, copy, undo, draw", {"Unite", "shown", tool, again, "Undo", "draw", "Delete"});
+        row("draw, copy, two undos", {"draw", "shown", tool, again, "Undo", "Undo", "Delete"});
+    }
+    void mixedWithLatePictures() { compareWithSlow(HOBEL_LATE_VIEWS_HOST); }
+
     // And the window never sees what was there in between.
     void inOnePicture_data() {
         QTest::addColumn<QStringList>("orders");
