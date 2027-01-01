@@ -944,7 +944,13 @@ private slots:
                                                 obj({{"objects", all}, {"by", QJsonArray{1, 0}}}));
             QVERIFY(gui->socket().bytesToWrite() == 0 ||
                     gui->until([&] { return gui->socket().bytesToWrite() == 0; }));
+#ifdef Q_OS_MACOS
+            // Its sockets hold 8 KiB: the host may still be reading when everything is sent, and
+            // of two messages that it finds at the same moment either can be the first.
+            QTest::qWait(20);
+#else
             QTest::qWait(1);
+#endif
             const auto small = mcp->sendCommand(
                 "layer.rename", obj({{"id", "l1"}, {"name", QString::number(round)}}));
             QCOMPARE(revisionOf(Peer::content(gui->reply(large))), 2 * round + 1);

@@ -213,6 +213,16 @@ bool tellsOfAChange(const QJsonObject& reply) {
            });
 }
 
+// Whether `told` is the path as the host was given it.
+bool isAsGiven(const QJsonValue& told, const ProjectPath& path) {
+#ifdef Q_OS_MACOS // where QProcess takes the letters of arguments apart
+    return told.toString().normalized(QString::NormalizationForm_C) ==
+           path.toPass().normalized(QString::NormalizationForm_C);
+#else
+    return told == path.toPass();
+#endif
+}
+
 // Whether `reply` is right for what happened in `w`, which then also learns the new ids.
 bool isTold(World& w, const Call& call, Outcome outcome, const std::vector<SlotPtr>& made) {
     const QJsonObject& reply = *call.reply;
@@ -224,7 +234,7 @@ bool isTold(World& w, const Call& call, Outcome outcome, const std::vector<SlotP
         return false;
     const QByteArray name = call.action.name; // project.close can save, too
     if ((name == "project.save" || name == "project.save-as") &&
-        reply.value(str("value"))[str("path")] != w.path.toPass())
+        !isAsGiven(reply.value(str("value"))[str("path")], w.path))
         return false;
     // The order of the sheets belongs to the project itself, which has no id to list.
     if (call.action.kind == Action::Kind::Edit && !call.action.isDry && name != "sheet.reorder" &&
@@ -355,6 +365,11 @@ struct HostDeath {
     HostDeath& operator=(const HostDeath&) = delete;
 };
 
+// The name the host tells is the one it was started with.
+bool isShown(const QJsonObject& told, const ProjectPath& path) {
+    return isAsGiven(told.value(str("shown")), path);
+}
+
 } // namespace
 
 class KillingRecoveryTest : public QObject {
@@ -417,8 +432,7 @@ class KillingRecoveryTest : public QObject {
              str("a new host already has a project"));
         // Every client is told after hello, also before anything is loaded.
         const auto told = peer->next("session.file");
-        need(told && told->value(str("path")) == path.shared() &&
-                 told->value(str("shown")) == path.toPass() &&
+        need(told && told->value(str("path")) == path.shared() && isShown(*told, path) &&
                  told->value(str("saved_revision")).isNull(),
              str("wrong session.file after hello: %1").arg(told ? text(*told) : str("none")));
         return peer;
@@ -827,8 +841,7 @@ class KillingRecoveryTest : public QObject {
     // Empty if the note is right.
     static QString wrongIn(const QJsonObject& told, const World& w) {
         const QJsonValue saved = told.value(str("saved_revision"));
-        if (told.value(str("path")) == w.path.shared() &&
-            told.value(str("shown")) == w.path.toPass() &&
+        if (told.value(str("path")) == w.path.shared() && isShown(told, w.path) &&
             (w.saved ? saved == QJsonValue(qint64(*w.saved)) : saved.isNull()))
             return {};
         return str("wrong session.file: %1, expected %2 saved at %3")

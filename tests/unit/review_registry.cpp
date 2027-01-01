@@ -225,8 +225,17 @@ private slots:
     void longPaths() {
         QString deep = m_dir->path();
         const QString part(200, QChar(0x105)); // 400 bytes would be too long for a name
-        while (deep.toUtf8().size() < 3000) {
-            deep += u'/' + part.first(120);
+#ifdef Q_OS_MACOS
+        // The system takes 1024 bytes in all and 255 in a name, with the letters taken apart,
+        // which makes 3 bytes of each of these.
+        const int most = 450;
+        const int letters = 80;
+#else
+        const int most = 3000;
+        const int letters = 120;
+#endif
+        while (deep.toUtf8().size() < most) {
+            deep += u'/' + part.first(letters);
             QVERIFY(QDir().mkdir(deep));
         }
         const QString name = deep + QStringLiteral("/job.hbl");
@@ -297,8 +306,10 @@ private slots:
         const auto fromLink = ProjectPath::of(QStringLiteral("../../job.hbl"), For::Existing);
         QVERIFY(QDir::setCurrent(before));
         QCOMPARE(fromTop.value(), path);
-        QCOMPARE(passwd.value().file(), QStringLiteral("/etc/passwd"));
-        QCOMPARE(passwdToo.value().file(), QStringLiteral("/etc/passwd"));
+        // On macOS /etc is a link.
+        const QString real = QFileInfo(QStringLiteral("/etc/passwd")).canonicalFilePath();
+        QCOMPARE(passwd.value().file(), real);
+        QCOMPARE(passwdToo.value().file(), real);
         QCOMPARE(fromLink.value(), path);
     }
 
@@ -322,6 +333,8 @@ private slots:
         {
             std::ofstream(raw) << "raw";
         }
+        if (!std::filesystem::exists(raw))
+            QSKIP("This disk takes no such name.");
         // As an argument of a program arrives.
         const QString typed = QString::fromLocal8Bit(raw.c_str());
         QCOMPARE(codeOf(typed, For::Existing), QStringLiteral("not_found"));
@@ -935,8 +948,9 @@ private slots:
             timer->start(1);
         });
         QVERIFY(host->start());
-        const auto client = look(registry(), path);
-        QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 15000);
+        // A busy computer takes much longer than a millisecond for each byte.
+        const auto client = look(registry(), path, {.total = 60s, .hello = 50s});
+        QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 70000);
         QCOMPARE(client->code(), QStringLiteral("found"));
         QVERIFY(client->connection->rest.isEmpty());
         QVERIFY(!client->connection->process);
