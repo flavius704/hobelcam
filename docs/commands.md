@@ -2118,7 +2118,7 @@ SVG of svg.copy keeps everything. A live shape or text that another program chan
 |---|---|---|---|
 | `total` | integer | required | How many top-level objects were pasted. |
 | `ids` | id | required, can be repeated | The first 1024 of them. |
-| `layers` | object | required, can be repeated | The first 1024 layers that got something, for each one of the SVG: id, name, new, visible, and objects, the number of them. |
+| `layers` | object | required, can be repeated | The first 1024 layers that got something: id, name, new, visible, and objects, the number of them. |
 | `layers_total` | integer | required | How many of these there are. |
 | `notes` | object | required, can be repeated | The first 1024 kinds of things that are not as they were in the SVG: code, what, count and message. |
 | `notes_total` | integer | required | How many kinds there are. |
