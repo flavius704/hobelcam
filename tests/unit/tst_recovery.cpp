@@ -321,8 +321,8 @@ private slots:
         QCOMPARE(
             doneAt(gui.peer->command("transform.array", obj({{"objects", "all"},
                                                              {"kind", "grid"},
-                                                             {"columns", 50},
-                                                             {"rows", 50},
+                                                             {"columns", 100},
+                                                             {"rows", 100},
                                                              {"spacing", QJsonArray{60, 40}}}))),
             2);
         for (int i = 3; i <= 10; ++i)
@@ -335,7 +335,7 @@ private slots:
         gui = connected(path("job.hbl"), Mode::Recover);
         QVERIFY(gui.peer);
         const auto recovery = gui.peer->sendCommand("project.recover");
-        QTest::qWait(30); // it is reading
+        QTest::qWait(10); // it is reading
         QCOMPARE(gui.peer->call("cancel", obj({{"id", qint64(recovery)}})),
                  obj({{"accepted", true}}));
         QCOMPARE(codeOf(Peer::content(gui.peer->reply(recovery))), str("cancelled"));

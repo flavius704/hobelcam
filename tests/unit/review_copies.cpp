@@ -11,6 +11,7 @@
 #include "shell/transform_panel.h"
 #include "support/peer.h"
 #include "support/shown.h"
+#include "support/waiting.h"
 #include "support/widget_test_main.h"
 
 #include <QAction>
@@ -44,7 +45,7 @@ using hobel::test::str;
 namespace {
 
 template <typename Condition> bool until(Condition condition) {
-    return QTest::qWaitFor(condition, hobel::test::kIsSanitized ? 120000 : 20000);
+    return hobel::test::waitUntil(condition, hobel::test::kIsSanitized ? 120000 : 20000);
 }
 
 // A window with a project of rectangles of 50 x 30 mm, v1 from (10, 10), v2 from (110, 10) and so
