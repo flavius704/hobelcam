@@ -61,7 +61,12 @@ jobs:
           key: linux-${{ github.sha }}-${{ github.run_attempt }}
       # Those with other last digits have a job of their own.
       - name: Test
-        run: ctest --preset dev -j 2 --no-tests=error -LE last-digits
+        run: |
+          result=0
+          ctest --preset dev -j 2 --no-tests=error -LE last-digits || result=$?
+          echo "== What was left out, and why"
+          sh .github/left-out.sh < build/dev/Testing/Temporary/LastTest.log
+          exit "$result"
 
   # What is worked out may not depend on the last digit of a number, as that differs from system to
   # system: tests/support/last_digits.cpp. The window has no part in it.
@@ -213,7 +218,7 @@ jobs:
           result=0
           ctest --preset dev -j 2 --no-tests=error || result=$?
           echo "== What was left out, and why"
-          cat test-output/*.txt | tr -d '\r' | grep -a '^SKIP' | cut -c1-300 | sort | uniq -c | head -n 300 || true
+          cat test-output/*.txt | sh .github/left-out.sh
           if [ "$result" = 0 ]; then exit 0; fi
           for file in test-output/*.txt; do
             tr -d '\r' < "$file" > one.txt
@@ -293,5 +298,5 @@ jobs:
           result=0
           ctest --preset dev -j 2 --no-tests=error || result=$?
           echo "== What was left out, and why"
-          grep -a '^SKIP' build/dev/Testing/Temporary/LastTest.log | cut -c1-300 | sort | uniq -c | head -n 300 || true
+          sh .github/left-out.sh < build/dev/Testing/Temporary/LastTest.log
           exit "$result"
